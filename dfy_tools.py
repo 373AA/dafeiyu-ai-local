@@ -78,6 +78,21 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_search",
+        "label": "查记忆",
+        "desc": "翻自己的长期记忆。用户问「我之前跟你说过什么」「工作任务里定过什么」「把 DSH 那边的记忆调出来」时用它，不要凭印象答。scope 可选 all（默认）/ dsh（只翻 DSH 工作区）/ global（只翻全局）",
+        "level": "read",
+        "timeout": 10,
+        "params": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "要找的内容关键词，比如「液冷机房」「Revit 课程」"},
+                "scope": {"type": "string", "description": "all / dsh / global，默认 all"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "take_screenshot",
         "label": "截屏",
         "desc": "截取当前屏幕，用户问“我屏幕上这是什么”或需要看界面状态时用。",

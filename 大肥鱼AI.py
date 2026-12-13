@@ -2723,6 +2723,56 @@ def memory_rank(query, top=8):
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
+def memory_search(query, scope=None, top=8):
+    """给模型用的记忆检索：把匹配到的记忆**原文**交回去。
+
+    memory_rank 只回 id+分数（前端自己拿本地副本对文本），模型看不到内容。
+    这条是「用户问『我之前跟你说过什么 / 工作任务里定过什么』」时走的路：
+    默认翻全部（含 DSH 池），也可以只要 scope=dsh 单独翻工作区那摞。
+    """
+    try:
+        q = str(query or "").strip()
+        mem = load_memory()
+        want = str(scope or "all").strip().lower()
+        def _keep(it):
+            s = str(it.get("scope") or "global")
+            if want in ("", "all"):
+                return True
+            if want == "dsh":
+                return s == "dsh"
+            if want == "global":
+                return s == "global"
+            if want.startswith("proj:"):
+                return s == want
+            return True
+        cand = [it for it in mem["items"] if it.get("text") and _keep(it)]
+        if not cand:
+            return {"ok": True, "items": [], "total": 0}
+        vec = {}
+        if q:
+            r = memory_rank(q, top=60)
+            if r.get("ok"):
+                vec = {x["id"]: float(x.get("score") or 0) for x in r["items"]}
+        def _score(it):
+            if it["id"] in vec:
+                return vec[it["id"]]
+            # 画像/偏好不参与向量排序（memory_rank 只挑 fact/topic/project），这里用字面兜底
+            return _mem_sim(q, it["text"]) if q else 0.0
+        ranked = sorted(cand, key=_score, reverse=True)
+        if q:
+            # 有关键词时，分数为 0 的（完全不相干）不要占名额——除非用户就想看全部
+            ranked = [x for x in ranked if _score(x) > 0.02] or ranked
+        out = []
+        for it in ranked[:max(1, min(20, int(top or 8)))]:
+            out.append({"text": it["text"], "kind": it.get("kind") or "fact",
+                        "scope": it.get("scope") or "global", "pin": bool(it.get("pin")),
+                        "ts": it.get("ts") or 0, "score": round(_score(it), 3)})
+        dsh_n = len([x for x in mem["items"] if (x.get("scope") or "") == "dsh"])
+        return {"ok": True, "items": out, "total": len(cand), "dsh_total": dsh_n}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def _sync_pet_memory(mem):
     """把主窗口长期记忆同步进桌宠人格，让两边是同一个大肥鱼。"""
     pet_cfg = os.path.join(os.environ.get("APPDATA", ""), "dsh-pet-standalone", "config.json")
@@ -2964,6 +3014,9 @@ def _reflect_memory_locked(conv_text, scope="global"):
         proj_sc = str(scope or "").strip()
         if not proj_sc.startswith("proj:"):
             proj_sc = ""
+        # DSH 工作区来的：挂项目的走项目（proj:<id>），没挂项目的落进 DSH 池（scope=dsh）。
+        # 池子里的东西默认不进主对话——工作里说的细节不该变成闲聊的人设。
+        dsh_pool = (not proj_sc) and str(scope or "").strip() == "dsh"
         # 以前这里把"已记录"的十几条整个塞进 prompt，小模型会把它当模板原样复述一遍（
         # 12 条旧记忆照抄出来，新的一句没有），去重后 added:0，等于白跑。
         # 去重本来就有 _mem_sim 兜底，提示词里不再列旧记忆。
@@ -3034,6 +3087,13 @@ def _reflect_memory_locked(conv_text, scope="global"):
                     k, sc = "profile", "global"
                 else:
                     k, sc = "project", proj_sc
+            elif dsh_pool:
+                # DSH 池：人本身的东西（画像、长期偏好）仍然全局——换到主对话也该记得他这个人；
+                # 任务上下文（做了什么、定了什么）只留在 DSH 池里，主对话默认看不到。
+                if k in ("profile", "pref"):
+                    sc = "global"
+                else:
+                    k, sc = "fact", "dsh"
             else:
                 sc = "global"
             # 画像/偏好重复了也认，但不许堆：同一类超过 12 条就丢最老的
@@ -4435,6 +4495,14 @@ def dshwork_task(task="", images=None, model=""):
                 nm = str(s.get("t") or "").split(" ")[0]
                 if nm and nm not in used:
                     used.append(nm)
+        # DSH 工作区里干过的活，进 DSH 记忆池（主对话默认看不到，要翻得用 memory_search）
+        try:
+            _ans = (r.get("answer") or "").strip()
+            if _ans and len(str(task or "")) >= 6:
+                _conv = "我：" + str(task or "")[:900] + "\n大肥鱼：" + _ans[:900]
+                threading.Thread(target=lambda: reflect_memory(_conv, scope="dsh"), daemon=True).start()
+        except Exception:
+            pass
         return {
             "ok": True,
             "answer": (r.get("answer") or "").strip()[:3000],
@@ -4714,6 +4782,8 @@ def _agent_impls():
         "open_path": lambda a: open_folder(str(a.get("path") or "") or None),
         # 主对话派活给 DSH 工作区：多步骤的活、要看图、要用市场插件时走这条
         "dsh_task": lambda a: dshwork_task(str(a.get("task") or ""), a.get("images")),
+        # 记忆检索：用户问"我之前说过什么""DSH 里定过什么"时翻库，返回原文
+        "memory_search": lambda a: memory_search(str(a.get("query") or ""), a.get("scope") or "all"),
     }
 
 
