@@ -88,3 +88,5 @@ node_modules/
 # DSH home 里是会话、profile、运行时（含 token 与三方依赖），一律不进仓库
 dsh_web/dshhome/
 dsh_web/node_modules/
+
+dsh_host/bin/store/
