@@ -1,14 +1,21 @@
 # -*- coding: utf-8 -*-
-"""DSH 原生界面托管：按需启动、返回带 token 的地址、关闭即释放。
+"""DSH 原生界面接入（第 125 块：DSH 保持原版，大肥鱼只接端口）
 
-大肥鱼里点「DSH 原生界面」，实际打开的就是 DSH 自己的 Web 前端（插件市场 + 插件管理）。
-它 boot 的是 dfyweb profile —— 和大肥鱼宿主共用同一个 DSH home 与同一份 node_modules，
-所以在 DSH 界面里装/卸的插件，宿主重启后能看到同一批。
+定位变了：以前大肥鱼既当"启动器"又当前端宿主，还往 DSH 里塞改版 dist；
+现在 DSH 就是原版 DSH，谁起的都行 —— 大肥鱼只做一件事：**拿到它的地址，嵌进来**。
 
-性能考量：
-- 只在用户点开时启动，不做常驻；关掉页面就结束进程，不在后台留 node
-- 启动输出写文件，不占用主进程的 stdout（主进程 stdio 被重定向到 _crash.log）
-- 复用已有实例：先探端口 + 读日志里的 token 地址，能复用就不重启
+接入优先（attach first）：
+- 端口上已经有 DSH（用户自己开的、启动脚本开的、或上次没关）→ 直接读地址接上，不启动、不重启、不校验 node。
+- 端口没活 → 才由大肥鱼拉起一份原版 DSH（不注入任何前端 dist / patch）。
+
+带 token 的地址不能猜，只能拿到：DSH 每次启动现生成 token，打在
+`dsh web: http://127.0.0.1:PORT/?token=...` 这行日志里。所以地址走三处：
+① 内存 _url ② `<DATA>/dsh_url.txt`（启动脚本写、大肥鱼也会补写）③ 启动日志。
+这样 DSH 用 `npm i @deepseek-ai/dsh@latest` 升级后，只要用同一个脚本重起，
+大肥鱼一读文件就接上，代码不用改一行。
+
+生命周期：大肥鱼点「← 回到大肥鱼」只断开（detach），不杀 DSH —— 升级/重启
+DSH 不再被大肥鱼的开关牵着走。真要停，用 stop_server()。
 """
 import os
 import re
@@ -20,6 +27,8 @@ import time
 BASE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.environ.get("DFY_CACHE_DIR") or os.path.join(BASE, "cache")
 LOG = os.path.join(CACHE, "_dshui.log")
+DATA = os.environ.get("DFY_DATA_DIR") or os.path.join(BASE, "data")
+URL_FILE = os.path.join(DATA, "dsh_url.txt")
 # 注意：不要读环境里的 DSH_HOME —— 这台机器上它被设成了旧的 E:\DSH-home，
 # 而大肥鱼宿主读到的是 D 盘这份，跟着它走就会又变成"两个 home、两份插件清单"。
 DSH_HOME = os.environ.get("DFY_DSH_UI_HOME") or os.path.join(BASE, "dsh_web", "dshhome")
@@ -70,12 +79,14 @@ NODE = _pick_node()
 CLI = os.path.join(BASE, "dsh_web", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
 CWD = os.path.join(BASE, "dsh_web")
 PROFILE = "dfyweb"
-PORT = 6811
-# 内置修改版前端：node 进程托管这份（已改品牌），而不是官方 dsh-web-frontend。
-# 由 dfy_dsh_build.py 生成；dsh-web-app 补丁读这个环境变量定位 dist。
-DFY_DIST = os.path.join(BASE, "dsh_host", "dfy-dsh", "dist")
+# 端口可用 DFY_DSH_PORT 改：想跟官方 DSH 默认端口或别的实例对齐时不用改代码。
+try:
+    PORT = int(os.environ.get("DFY_DSH_PORT") or 6811)
+except Exception:
+    PORT = 6811
 # doctor 生成的 pnpm 垫片目录：必须前置到 PATH，否则 DSH 子进程会抓到
 # 别处的 pnpm（例如 12.x），主版本一漂 node_modules 就会被重写。
+# 这是给 DSH 的**外部环境**，不改 DSH 本身。
 SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
 
 _lock = threading.Lock()
@@ -103,9 +114,8 @@ def _doctor_fix():
 def _child_env():
     env = dict(os.environ)
     env["DSH_HOME"] = DSH_HOME
-    # 让 dsh-web-app 托管修改版 dist（大肥鱼品牌），不再返回官方前端
-    if os.path.isdir(DFY_DIST):
-        env["DFY_DSH_DIST"] = DFY_DIST
+    # 明确不注入任何前端覆盖：DSH 跑官方 dist，升级 npm 包即生效。
+    env.pop("DFY_DSH_DIST", None)
     # 垫片前置：保证 dsh plugin / 市场子进程用的是运行时那版 pnpm
     if os.path.isdir(SHIM_DIR):
         env["PATH"] = SHIM_DIR + os.pathsep + env.get("PATH", "")
@@ -135,6 +145,47 @@ def _read_url_from_log():
         return ""
     m = re.findall(r"dsh web: (http://127\.0\.0\.1:%d/?\?token=[A-Za-z0-9_\-]+)" % PORT, txt)
     return m[-1] if m else ""
+
+
+def _read_url_file():
+    # utf-8-sig：启动脚本可能是 PowerShell 5.1 写的（带 BOM），
+    # 用 utf-8 读会得到 "\ufeffhttp://…"，startswith("http") 直接判假。
+    try:
+        with open(URL_FILE, "r", encoding="utf-8-sig", errors="ignore") as f:
+            u = f.read().strip()
+    except Exception:
+        return ""
+    return u if u.startswith("http") else ""
+
+
+def _write_url_file(u):
+    """把带 token 的地址落盘：DSH 独立重启后大肥鱼才有东西可接。"""
+    try:
+        os.makedirs(os.path.dirname(URL_FILE), exist_ok=True)
+        with open(URL_FILE, "w", encoding="utf-8") as f:
+            f.write((u or "").strip() + "\n")
+    except Exception:
+        pass
+
+
+def _clear_url_file():
+    try:
+        if os.path.isfile(URL_FILE):
+            _write_url_file("")
+    except Exception:
+        pass
+
+
+def _resolve_url():
+    """找接入地址：内存 → 落盘文件。
+
+    不再拿启动日志当兜底：日志是历史累积的，最后一个 token 很可能已经过期，
+    接上去就是 401。日志只在 _start_once 内部用来确认"这一次真的起来了"。
+    """
+    for u in (_url, _read_url_file()):
+        if u:
+            return u
+    return ""
 
 
 def _log_tail(n=8):
@@ -210,8 +261,14 @@ def _kill_port():
 
 
 def status():
-    return {"running": bool(_proc and _proc.poll() is None) or _port_alive(),
-            "url": _url if _url else _read_url_from_log(),
+    alive = _port_alive()
+    spawner = bool(_proc and _proc.poll() is None)
+    return {"ok": True,
+            "running": alive,
+            "attached": alive and bool(_resolve_url()),
+            "spawned": spawner,
+            "url": _resolve_url() if alive else "",
+            "urlFile": URL_FILE,
             "port": PORT,
             "probe": dict(_probe_state)}
 
@@ -325,40 +382,56 @@ def _probe_bg(force=False):
 
 
 def open_ui():
-    """启动（或复用）DSH Web 前端。
+    """接入（或必要时拉起）DSH Web，返回 {ok, url, mode}。
 
-    界面优先：拿到带 token 的地址就立刻返回，市场 pnpm 探针扔后台验
-    （以前它挡在前面，点一下要等 40–60 秒，最坏 120 秒）。
+    顺序就一条：**能接就接**——
+    ① 端口活 + 有 token 地址 → 直接接（不启动、不重启、不验 node）；
+    ② 端口活 + 没地址 → 不杀它，让用户用启动脚本重起一次（token 只能从它自己嘴里问到）；
+    ③ 端口没活 → 拉一份原版 DSH，地址落盘。
     """
     global _proc, _url
     with _lock:
-        # ① 已有实例能复用就复用（带着 token 的地址就够用，不必重启）
         if _port_alive():
-            u = _url or _read_url_from_log()
+            u = _resolve_url()
             if u:
                 _url = u
                 _probe_bg()
-                return {"ok": True, "url": u, "reused": True,
+                return {"ok": True, "url": u, "mode": "attach",
                         "marketPnpm": _probe_state["ok"], "probe": _probe_state["info"]}
-            # 端口被占但拿不到 token（日志被清过/是别人的实例）→ 只清自己的实例
-        if _port_alive():
-            _kill_port()
-            if _port_alive():
-                return {"ok": False, "error": "端口 %d 被其它程序占用，先关掉占用它的程序再试" % PORT}
+            return {"ok": False, "mode": "attach-no-url",
+                    "error": "端口 %d 上有 DSH 在跑，但没拿到它的 token 地址。"
+                             "用「启动DSH服务.ps1」重起一次（会把地址写到 %s）" % (PORT, URL_FILE)}
 
         res = _start_once()
         if not res.get("ok"):
+            res["mode"] = "spawn-failed"
             return res
 
+        _write_url_file(res.get("url") or "")
         # ② 市场探针后台验：结果写进 _probe_state，status() 可查
         _probe_bg(force=True)
         res["marketPnpm"] = _probe_state["ok"]
         res["probe"] = _probe_state["info"]
+        res["mode"] = "spawn"
         return res
 
 
 def close_ui():
-    """结束 DSH Web 进程，把内存还给系统，并把界面里装过的插件同步回宿主。"""
+    """断开界面：只丢 iframe 与内存地址，**不杀 DSH 进程**。
+
+    以前关界面就把 6811 干掉，DSH 自己的升级/调试每次都被掐断；
+    现在 DSH 常驻，断开只是大肥鱼不看了。要停服务请调 stop_server()。
+    """
+    global _url
+    with _lock:
+        _url = ""
+        synced = _sync_back()
+        return {"ok": True, "detached": True, "stopped": False,
+                "running": _port_alive(), "synced": synced}
+
+
+def stop_server():
+    """真把 DSH 服务停掉（只认自己这份 bin.js / dfyweb，不乱杀别人的 node）。"""
     global _proc, _url
     with _lock:
         stopped = False
@@ -377,8 +450,8 @@ def close_ui():
         if _port_alive():
             stopped = _kill_port() or stopped
         _url = ""
-        synced = _sync_back()
-        return {"ok": True, "stopped": stopped, "synced": synced}
+        _clear_url_file()
+        return {"ok": True, "stopped": stopped, "running": _port_alive()}
 
 
 def _sync_back():

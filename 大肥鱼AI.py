@@ -3719,10 +3719,17 @@ def dsh_ui_open():
 
 
 def dsh_ui_close():
-    """关掉 DSH 界面进程，把内存还回去。"""
+    """断开 DSH 界面（不杀进程）：DSH 常驻，升级/重启不跟着大肥鱼走。"""
     if _dshui is None:
         return {"ok": False}
     return _dshui.close_ui()
+
+
+def dsh_ui_stop():
+    """真停 DSH 服务（只认自己那份 bin.js / dfyweb）。"""
+    if _dshui is None:
+        return {"ok": False}
+    return _dshui.stop_server()
 
 
 def dsh_ui_status():
@@ -4010,7 +4017,7 @@ window.expose(*([_safe_api(_f) for _f in (
               tool_schemas, tool_list, tool_policy_get, tool_policy_set, tool_trust,
               audit_tool, audit_tail, audit_open, audit_stats,
               agent_run, agent_send, agent_cancel,
-              dsh_ui_open, dsh_ui_close, dsh_ui_status, log_ui_error,
+              dsh_ui_open, dsh_ui_close, dsh_ui_stop, dsh_ui_status, log_ui_error,
               load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
