@@ -13428,6 +13428,21 @@ try:
 except Exception:
     pass
 
+# 本机小模型服务（8081 轻量对话 / 8082 向量）：CPU 跑，不占显存，没起就拉起来
+def _boot_small_models():
+    try:
+        import dfy_smallsvc
+        got = dfy_smallsvc.ensure(log_dir=os.path.join(os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache"))
+        print("[小模型] 新起：%s；状态：%s" % (got or "无", dfy_smallsvc.status()))
+    except Exception as _e:
+        print("[小模型] 启动失败：%r" % (_e,))
+
+
+try:
+    threading.Thread(target=_boot_small_models, daemon=True, name="small-models").start()
+except Exception:
+    pass
+
 # 托盘：点关闭不退出，缩到系统托盘；真要退从托盘菜单选「退出」
 try:
     import dfy_tray

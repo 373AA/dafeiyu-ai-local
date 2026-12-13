@@ -43,33 +43,33 @@ DEFAULTS = {
         "vision": {"enabled": True, "api": "openai",
                    "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
                    "max_tokens": 512, "temperature": 0.1, "timeout": 90},
-        # 对话标题（十几个字，短、快）
+        # 对话标题（十几个字，短、快）—— 走 CPU 上的 Qwen3-1.7B，不占显存
         "title": {"enabled": True, "api": "openai",
-                  "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
-                  "max_tokens": 48, "temperature": 0.2, "timeout": 40, "reasoning": "none"},
+                  "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
+                  "max_tokens": 48, "temperature": 0.2, "timeout": 40, "no_think": True},
         # 记忆提炼（后台静默跑，宁可慢点也别占前台）
         "memory": {"enabled": True, "api": "openai",
-                   "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
-                   "max_tokens": 300, "temperature": 0.2, "timeout": 90, "reasoning": "none"},
+                   "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
+                   "max_tokens": 320, "temperature": 0.2, "timeout": 90, "no_think": True},
         # 桌宠碎碎念 / 人格生成
         "persona": {"enabled": True, "api": "openai",
                     "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
                     "max_tokens": 400, "temperature": 0.9, "timeout": 90},
         # 联网前的三分类（闲聊/创作/实时），只要几个字，压到最短
         "classify": {"enabled": True, "api": "openai",
-                     "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
-                     "max_tokens": 64, "temperature": 0.0, "timeout": 25, "reasoning": "none"},
+                     "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
+                     "max_tokens": 64, "temperature": 0.0, "timeout": 25, "no_think": True},
         # Query 改写（2~5 个关键词）
         "rewrite": {"enabled": True, "api": "openai",
-                    "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
-                    "max_tokens": 48, "temperature": 0.0, "timeout": 25, "reasoning": "none"},
+                    "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
+                    "max_tokens": 48, "temperature": 0.0, "timeout": 25, "no_think": True},
         # AI 创作里的文案/提示词
         "create": {"enabled": True, "api": "openai",
                    "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
                    "max_tokens": 1024, "temperature": 0.9, "timeout": 120},
-        # 向量：Basalt 没有 /embeddings，先关；以后接了本地 embedding 再打开
-        "embed": {"enabled": False, "api": "openai",
-                  "base_url": "http://127.0.0.1:8090/v1", "model": "",
+        # 向量：本机 Qwen3-Embedding-0.6B（CPU，1024 维，与百炼 text-embedding-v4 同维）
+        "embed": {"enabled": True, "api": "openai",
+                  "base_url": "http://127.0.0.1:8082/v1", "model": "Qwen3-Embedding-0.6B-Q8_0.gguf",
                   "timeout": 30},
     },
 }
@@ -142,6 +142,11 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
     r = route(scene)
     if not r.get("enabled", True):
         return ""
+    # 关思考的两种写法：Basalt 认 reasoning_effort=none；llama.cpp(Qwen3) 只认模板参数
+    # enable_thinking=false —— 实测对 llama-server 传 reasoning_effort 会被无视，
+    # 1.7B 硬想 15 秒还把 max_tokens 吃光、正文变空。场景里写 no_think: true 即可。
+    if r.get("no_think") and not r.get("chat_template_kwargs"):
+        r["chat_template_kwargs"] = {"enable_thinking": False}
     api = str(r.get("api") or "openai").lower()
     base = str(r.get("base_url") or "").rstrip("/")
     model = str(r.get("model") or "")
@@ -164,17 +169,22 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
             })
         messages = list(messages[:-1]) + [msg]
 
+    ctk = r.get("chat_template_kwargs")
     if api == "ollama":
         body = {"model": model, "messages": messages, "stream": False,
                 "options": {"num_predict": int(mt), "temperature": float(tp)}}
         if think is not None:
             body["think"] = bool(think)
+        if isinstance(ctk, dict) and ctk:
+            body["chat_template_kwargs"] = ctk
         url = base + "/api/chat"
     else:
         body = {"model": model, "messages": messages, "stream": False,
                 "max_tokens": int(mt), "temperature": float(tp)}
         if reasoning:
             body["reasoning_effort"] = str(reasoning)
+        if isinstance(ctk, dict) and ctk:
+            body["chat_template_kwargs"] = ctk
         url = base + "/chat/completions"
 
     headers = {"Content-Type": "application/json"}
