@@ -96,6 +96,10 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
   config:
     policy: never
 
+# 工作任务的行为规则（先规划/todo、产物落文件、工具偏好、删除走回收站）。
+# 正文在 dfy-work-rules.md，ensure_profile() 读入后内联到 personaSuffix。
+__DFY_WORK_RULES__
+
 # 官方 server 只把 session/prompt 接到 followup（下一轮），steer（下一步）没暴露。
 # 停用官方那行，挂同源码的本地 fork，多两个方法：
 #   session/steer     引导：投进 next-step 槽，当前这一步跑完立刻并进去
@@ -114,6 +118,22 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
       name: './dfy-delete-guard/lib/index.js'
       inject: [tools]
 """
+
+
+def _rules_yaml() -> str:
+    """把 dfy-work-rules.md 包成 system-prompt.personaSuffix 的 YAML 段。
+
+    用块标量 |- 内联，正文里的引号/冒号/反引号都不用转义；统一缩进到 6 空格，
+    空行保持为空，避免被 YAML 当成块结束。
+    """
+    try:
+        text = (HERE / "dfy-work-rules.md").read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+    body = "\n".join(("      " + ln) if ln.strip() else "" for ln in text.splitlines())
+    return ("- id: system-prompt\n"
+            "  config:\n"
+            "    personaSuffix: |-\n" + body + "\n")
 
 
 def _sync_fork() -> None:
@@ -173,7 +193,7 @@ def ensure_profile() -> dict:
         if not cy.exists():
             cy.write_text("[]\n", encoding="utf-8")
         pf = PROFILE_DIR / "cordis.patch.yml"
-        want = _PATCH
+        want = _PATCH.replace("__DFY_WORK_RULES__", _rules_yaml())
         if not pf.exists() or want != pf.read_text(encoding="utf-8"):
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
