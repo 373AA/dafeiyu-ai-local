@@ -838,7 +838,7 @@ def repo_search(query, engine="duckduckgo", model="qwen3:4b", history=None, forc
     force=True（手动开关打开）：跳过判断，直接用用户原话搜。
     """
     query = (query or "").strip()
-    out = {"ok": False, "status": "off", "query": "", "results": [], "injected": "", "detail": ""}
+    out = {"ok": False, "status": "off", "query": "", "results": [], "injected": "", "detail": "", "tag": ""}
     if not (force or auto):
         out["status"] = "off"; out["detail"] = "联网已关闭"
         return out
@@ -846,6 +846,7 @@ def repo_search(query, engine="duckduckgo", model="qwen3:4b", history=None, forc
     if force:
         q = query[:60] or query
         out["status"] = "forced"
+        out["tag"] = "实时"          # 用户手动开联网，按"要事实"处理
     else:
         # 一级：关键词规则初筛（0 成本）。命中就必搜，rules_hit=True。
         recent = ""
@@ -874,6 +875,9 @@ def repo_search(query, engine="duckduckgo", model="qwen3:4b", history=None, forc
         want = (tag == "实时") or (rules_hit and tag != "闲聊" and tag != "创作")
         if chit and tag != "实时":
             want = False
+        # 分类结果给前端用：实时/知识类把采样收严，创作类放开，闲聊保持人格温度。
+        # 三类之外（空串）前端不调整，维持默认。
+        out["tag"] = tag or ("创作" if chit else "")
         if not want:
             out["status"] = "skipped"
             out["detail"] = "无需联网，直接回答" + ("（%s）" % tag if tag else "")
