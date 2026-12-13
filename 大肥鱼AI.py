@@ -3738,6 +3738,130 @@ def dsh_ui_status():
     return _dshui.status()
 
 
+# ===== AI 创作（豆包式一级入口：说一句出图）=====
+try:
+    import dfy_create as _create
+except Exception as _e:
+    _create = None
+    try:
+        sys.stderr.write("[create] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+
+def _create_guard():
+    if _create is None:
+        return {"ok": False, "error": "dfy_create 模块没加载"}
+    return None
+
+
+def create_info():
+    g = _create_guard()
+    if g:
+        return g
+    return _create.info()
+
+
+def create_t2i(prompt, ratio="1:1", model="turbo", n=1):
+    g = _create_guard()
+    if g:
+        return g
+    return _create.generate(str(prompt or ""), str(ratio or "1:1"),
+                            str(model or "turbo"), n)
+
+
+def create_list(limit=60):
+    g = _create_guard()
+    if g:
+        return g
+    return _create.listing(limit)
+
+
+def create_image(name):
+    g = _create_guard()
+    if g:
+        return g
+    return _create.image_b64(str(name or ""))
+
+
+def create_thumbs(limit=12):
+    g = _create_guard()
+    if g:
+        return g
+    return _create.thumbs(limit)
+
+
+def create_open():
+    g = _create_guard()
+    if g:
+        return g
+    return _create.open_dir()
+
+
+# ===== DSH 工作区（DSH 内核直跑任务，插件生态可用）=====
+try:
+    import dfy_dshwork as _dsw
+except Exception as _e:
+    _dsw = None
+    try:
+        sys.stderr.write("[dshwork] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+
+def _dsw_guard():
+    if _dsw is None:
+        return {"ok": False, "error": "dfy_dshwork 模块没加载"}
+    return None
+
+
+def dshwork_info():
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.info()
+
+
+def dshwork_run(task, session_id=""):
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.submit(str(task or ""), str(session_id or ""))
+
+
+def dshwork_poll(jid, since=0):
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.poll(str(jid or ""), int(since or 0))
+
+
+def dshwork_cancel(jid):
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.cancel(str(jid or ""))
+
+
+def dshwork_hist(limit=20):
+    g = _dsw_guard()
+    if g:
+        return []
+    return _dsw.history(int(limit or 20))
+
+
+def dshwork_open():
+    g = _dsw_guard()
+    if g:
+        return g
+    p = _dsw.open_dir()
+    try:
+        os.startfile(p)
+    except Exception:
+        pass
+    return {"ok": True, "dir": p}
+
+
 # ===== 定时任务（豆包式一级入口：几点、周期、做什么）=====
 try:
     import dfy_cron as _cron
@@ -4162,6 +4286,8 @@ window.expose(*([_safe_api(_f) for _f in (
               cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, cron_history,
               load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
+              create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
+              dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
