@@ -2444,12 +2444,67 @@ def qq_set_autostart(on):
         return {"ok": False, "error": str(e)}
 
 
-# ============ 跨对话长期记忆 ============
+# ============ 跨对话长期记忆（第 145 块：分层 + 作用域 + 相关性） ============
+# 老结构只有 {"user","relationship","facts":["一句话",...]}：所有记忆一个池子，
+# 每轮把最后 12 条整段灌进提示词。换个话题就漂移——问 Revit 能把「湛江烂尾楼」扯出来，
+# 新对话一开口就被上一个任务的细节带偏。
+# 现在每条记忆带 kind / scope / ts，注入侧（prompt.ts）按类型取：
+#   profile 画像（称呼/职业/所在地）→ 永久、全量
+#   pref    长期偏好（风格/习惯/技术栈）→ 全量
+#   project 项目记忆（scope=proj:<id>）→ 只在那个项目下给
+#   fact    其他长期事实 → 按当前话题相关性取 top 几条
+#   topic   时事/热点 → 只保留 7 天，且必须相关才给（聊完就过期）
+# facts 字段保留为「text 列表」的只读投影，桌宠同步、摘要面板等老调用点照旧能用。
+MEM_KINDS = ("profile", "pref", "project", "fact", "topic")
+_MEM_KIND_RULES = (
+    ("profile", re.compile(r"称呼|叫他|昵称|名字叫|是.{0,14}(工程师|设计师|程序员|经理|老板|学生|老师|医生)"
+                           r"|在广州|在深圳|在上海|在湛江|职业|行业|年龄|岁")),
+    ("pref", re.compile(r"希望|要求|喜欢|不喜欢|讨厌|偏好|不要|别用|别太|风格|语气|习惯|简洁|直接|详细|称呼他")),
+    ("topic", re.compile(r"新闻|时事|热点|关税|维权|政策|事件|楼市|股价")),
+    ("fact", re.compile(r"正在|在做|项目|关注|学习|研究|开发")),
+)
+
+def _mem_kind_of(text):
+    s = str(text or "")
+    for k, rx in _MEM_KIND_RULES:
+        if rx.search(s):
+            return k
+    return "fact"
+
+_MEM_CHITCHAT = re.compile(r"辛苦|谢谢|晚安|早安|早上好|加油|么么|抱抱|爱你|在吗$")
+
 def _default_memory():
-    return {"user": "", "relationship": "", "facts": [], "updated": ""}
+    return {"user": "", "relationship": "", "facts": [], "items": [], "updated": ""}
+
+def _mem_migrate(m):
+    """老数据（只有 facts）升级成 items：按内容猜类型，不丢记忆。
+
+    顺手丢掉寒暄空壳（「用户薛先生辛苦啦」这种不是事实，留着每轮都往提示词里塞）。
+    """
+    items = m.get("items")
+    if isinstance(items, list) and items:
+        return m
+    old = [str(x).strip() for x in (m.get("facts") or []) if str(x).strip()]
+    now = int(time.time() * 1000)
+    items = []
+    for i, t in enumerate(old):
+        if _MEM_CHITCHAT.search(t) and not re.search(r"称呼|工程师|职业|偏好|喜欢|要求", t):
+            continue
+        items.append({"id": "m%d%02d" % (now, i), "text": t[:120], "kind": _mem_kind_of(t),
+                      "scope": "global", "tags": [], "ts": now - (len(old) - i) * 86400000,
+                      "src": "migrated"})
+    m["items"] = items
+    m["facts"] = [it["text"] for it in items]
+    if not m.get("user"):
+        for it in items:
+            mm = re.search(r"称呼(?:他|她)?(?:为)?「?([\u4e00-\u9fffA-Za-z0-9_]{1,10})」?", it["text"])
+            if mm:
+                m["user"] = mm.group(1).strip()
+                break
+    return m
 
 def load_memory():
-    """读取跨对话长期记忆，不存在则初始化。"""
+    """读取跨对话长期记忆；老格式在内存里升级成 items。"""
     try:
         if os.path.exists(memory_file):
             with open(memory_file, "r", encoding="utf-8-sig") as f:   # 容 BOM，否则记忆会静默读空
@@ -2458,15 +2513,50 @@ def load_memory():
                 m.setdefault("user", "")
                 m.setdefault("relationship", "")
                 m.setdefault("facts", [])
+                had_items = bool(m.get("items"))
+                m = _mem_migrate(m)
+                # 首次从老格式升级后落盘一次：文件里能直接看到类型，出问题也能手工改
+                if not had_items and m.get("items"):
+                    try:
+                        tmp = memory_file + ".tmp"
+                        with open(tmp, "w", encoding="utf-8") as wf:
+                            json.dump(m, wf, ensure_ascii=False, indent=2)
+                        os.replace(tmp, memory_file)
+                    except Exception:
+                        pass
                 return m
         return _default_memory()
     except Exception:
         return _default_memory()
 
+def _mem_norm_items(items):
+    out = []
+    for it in (items or []):
+        if not isinstance(it, dict):
+            continue
+        t = str(it.get("text") or "").strip()
+        if not t:
+            continue
+        k = str(it.get("kind") or "")
+        if k not in MEM_KINDS:
+            k = _mem_kind_of(t)
+        out.append({
+            "id": str(it.get("id") or ("m%d" % int(time.time() * 1000))),
+            "text": t[:120], "kind": k,
+            "scope": str(it.get("scope") or "global")[:60],
+            "tags": [str(x)[:20] for x in (it.get("tags") or []) if str(x).strip()][:8],
+            "ts": int(it.get("ts") or int(time.time() * 1000)),
+            "src": str(it.get("src") or "")[:40],
+        })
+    return out[:120]
+
 def save_memory(mem):
     try:
         os.makedirs(os.path.dirname(memory_file), exist_ok=True)
-        import datetime
+        mem = dict(mem or {})
+        mem["items"] = _mem_norm_items(mem.get("items") or [])
+        # facts 是投影，不是第二个真源：老调用点（桌宠同步、摘要面板）读它
+        mem["facts"] = [it["text"] for it in mem["items"]]
         mem["updated"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         tmp = memory_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -2479,6 +2569,56 @@ def save_memory(mem):
         return "ok"
     except Exception as e:
         return str(e)
+
+def memory_add(text, kind=None, scope="global", tags=None):
+    """手动加一条记忆；和已有条目太像就返回已有的。"""
+    t = (text or "").strip()
+    if not t:
+        return {"ok": False, "error": "empty"}
+    m = load_memory()
+    for it in m["items"]:
+        if _mem_sim(t, it["text"]) >= 0.62:
+            return {"ok": True, "dup": True, "item": it}
+    k = kind if kind in MEM_KINDS else _mem_kind_of(t)
+    it = {"id": "m%d" % int(time.time() * 1000), "text": t[:120], "kind": k,
+          "scope": (scope or "global")[:60],
+          "tags": [str(x)[:20] for x in (tags or [])][:8],
+          "ts": int(time.time() * 1000), "src": "manual"}
+    m["items"].append(it)
+    if len(m["items"]) > 60:
+        # 淘汰只动 fact/topic：画像和偏好是身份，不能因为聊得多被挤掉
+        keep = [x for x in m["items"] if x["kind"] in ("profile", "pref")]
+        soft = [x for x in m["items"] if x["kind"] not in ("profile", "pref")]
+        soft.sort(key=lambda x: x.get("ts") or 0)
+        m["items"] = (keep + soft[-40:])[:60]
+    save_memory(m)
+    return {"ok": True, "item": it}
+
+def memory_delete(mid):
+    m = load_memory()
+    n = len(m["items"])
+    m["items"] = [x for x in m["items"] if str(x.get("id")) != str(mid)]
+    if len(m["items"]) == n:
+        return {"ok": False, "error": "not_found"}
+    save_memory(m)
+    return {"ok": True, "left": len(m["items"])}
+
+def memory_update(mid, text=None, kind=None):
+    m = load_memory()
+    hit = None
+    for x in m["items"]:
+        if str(x.get("id")) == str(mid):
+            hit = x
+            break
+    if not hit:
+        return {"ok": False, "error": "not_found"}
+    if text is not None and str(text).strip():
+        hit["text"] = str(text).strip()[:120]
+    if kind in MEM_KINDS:
+        hit["kind"] = kind
+    hit["ts"] = int(time.time() * 1000)
+    save_memory(m)
+    return {"ok": True, "item": hit}
 
 def _sync_pet_memory(mem):
     """把主窗口长期记忆同步进桌宠人格，让两边是同一个大肥鱼。"""
@@ -2498,19 +2638,14 @@ def _sync_pet_memory(mem):
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 def remember_fact(text):
-    """手动追加一条长期记忆（去重）。"""
+    """手动追加一条长期记忆（去重）。走 memory_add，保证进 items 而不是只进 facts 投影。"""
     text = (text or "").strip()
     if not text:
         return "empty"
-    m = load_memory()
-    for f in m["facts"]:
-        if text in f or f in text:
-            return "dup"
-    m["facts"].append(text[:120])
-    if len(m["facts"]) > 60:
-        m["facts"] = m["facts"][-60:]
-    save_memory(m)
-    return "ok"
+    r = memory_add(text)
+    if not r.get("ok"):
+        return "empty"
+    return "dup" if r.get("dup") else "ok"
 
 _MEM_JUNK = re.compile(
     r"记忆整理器|提炼出|只输出|输出规则|这段对话|下面的对话|已记录|要求我作为|需要提炼"
@@ -2564,24 +2699,28 @@ def _mem_clean(line):
     return ("用户" + s)[:60]
 
 
-def reflect_memory(conv_text, model=None):
+def reflect_memory(conv_text, model=None, scope="global"):
     """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。
 
     模型由 dfy_models 的 memory 场景决定（关思考，避免推理吃掉 200 token 名额）。
+    每条带类型前缀：P=身份画像、F=长期偏好、T=其他长期事实——注入侧按类型决定给不给。
     """
     try:
         conv_text = (conv_text or "")[:2500]
         if len(conv_text) < 20:
             return "skip"
         cur = load_memory()
-        facts_now = "；".join(cur["facts"][-15:])
+        facts_now = "；".join(it["text"] for it in cur["items"][-15:])
         prompt = (
             "你是大肥鱼的记忆整理器。从下面这段对话里，提炼【值得跨会话长期记住】的关于用户的事实。\n"
             "只记长期有效的东西：称呼、身份职业、长期偏好、习惯、正在做的项目、重要的人和关系、在意的事。\n"
-            "不要记一次性的事：今天加班到几点、今天很累、今天吃了什么、刚刚说了哪句话——这些过一天就没意义。\n"
+            "不要记一次性的事：今天加班到几点、今天很累、今天吃了什么、刚刚说了哪句话、今天聊到哪条新闻。\n"
             "只记用户明确说过的事，不要从行为推测偏好（用户说「加班到十点」不等于「用户喜欢十点前睡觉」）。\n"
-            "每行一条，必须以「用户」开头，10~40 字；不要编号，不要写分析过程，不要复述对话，"
-            "不要解释你在做什么，不要输出规则或思考。\n"
+            "每行一条，必须以类型前缀开头：\n"
+            "  P| 身份画像：称呼、职业、所在城市、家庭关系\n"
+            "  F| 长期偏好：回复风格、技术栈、做事习惯、明确要求过的规矩\n"
+            "  T| 其他长期事实：正在做的项目、长期关注的方向\n"
+            "每条 10~40 字，不要编号，不要写分析过程，不要复述对话，不要解释你在做什么。\n"
             "已经记录过的不要重复；如果没有新的长期事实，只输出 NONE。\n"
             "已记录：" + (facts_now or "无") + "\n\n对话：\n" + conv_text
         )
@@ -2591,17 +2730,36 @@ def reflect_memory(conv_text, model=None):
             return "none"
         added = 0
         for line in out.split("\n"):
-            s = _mem_clean(line)
+            raw = line.strip()
+            kind = None
+            mm = re.match(r"^([PFTpft])\s*[|｜:：]\s*(.+)$", raw)
+            if mm:
+                kind = {"p": "profile", "f": "pref", "t": "fact"}[mm.group(1).lower()]
+                raw = mm.group(2)
+            s = _mem_clean(raw)
             if not s:
                 continue
-            # 同一件事说法的细微差别也要算重："用户加班到十点，感到疲惫" vs "用户在对话中提到加班到十点"
-            if any(_mem_sim(s, f) >= 0.62 for f in cur["facts"]):
+            # 同一件事说法的细微差别也要算重
+            if any(_mem_sim(s, it["text"]) >= 0.62 for it in cur["items"]):
                 continue
-            cur["facts"].append(s)
+            k = kind or _mem_kind_of(s)
+            # 画像/偏好重复了也认，但不许堆：同一类超过 12 条就丢最老的
+            cur["items"].append({"id": "m%d_%d" % (int(time.time() * 1000), added),
+                                 "text": s[:120], "kind": k,
+                                 "scope": (scope or "global")[:60], "tags": [],
+                                 "ts": int(time.time() * 1000), "src": "reflect"})
             added += 1
-        if len(cur["facts"]) > 40:
-            cur["facts"] = cur["facts"][-40:]
         if added:
+            for k in ("profile", "pref"):
+                same = [it for it in cur["items"] if it["kind"] == k]
+                if len(same) > 12:
+                    drop = set(id(x) for x in same[:-12])
+                    cur["items"] = [x for x in cur["items"] if id(x) not in drop]
+            if len(cur["items"]) > 60:
+                keep = [x for x in cur["items"] if x["kind"] in ("profile", "pref")]
+                soft = [x for x in cur["items"] if x["kind"] not in ("profile", "pref")]
+                soft.sort(key=lambda x: x.get("ts") or 0)
+                cur["items"] = (keep + soft[-40:])[:60]
             save_memory(cur)
         return "added:%d" % added
     except Exception as e:
@@ -4520,7 +4678,7 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               path_exists,
-              load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,
+              load_memory, save_memory, remember_fact, reflect_memory, memory_add, memory_delete, memory_update, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
               get_api_base, cloud_config_get, cloud_config_save, cloud_test,
