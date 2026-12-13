@@ -59,10 +59,10 @@ DEFAULTS = {
         "classify": {"enabled": True, "api": "openai",
                      "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
                      "max_tokens": 64, "temperature": 0.0, "timeout": 25, "no_think": True},
-        # Query 改写（2~5 个关键词）
+        # Query 改写（2~5 个关键词）—— 用 4B：1.7B 会把「烂尾」写成「砚尾」，改写错了整轮召回都歪
         "rewrite": {"enabled": True, "api": "openai",
-                    "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
-                    "max_tokens": 48, "temperature": 0.0, "timeout": 25, "no_think": True},
+                    "base_url": "http://127.0.0.1:8083/v1", "model": "Qwen3-4B-Q4_K_M.gguf",
+                    "max_tokens": 48, "temperature": 0.0, "timeout": 40, "no_think": True},
         # AI 创作里的文案/提示词
         "create": {"enabled": True, "api": "openai",
                    "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",

@@ -17,9 +17,11 @@ LLAMA_EXE = os.path.join(LLAMA_DIR, "llama-server.exe")
 MODEL_DIR = os.path.join(LLAMA_DIR, "models", "small")
 
 SMALL = os.path.join(MODEL_DIR, "Qwen3-1.7B-Q4_K_M.gguf")
+BIG = os.path.join(MODEL_DIR, "Qwen3-4B-Q4_K_M.gguf")
 EMBED = os.path.join(MODEL_DIR, "Qwen3-Embedding-0.6B-Q8_0.gguf")
 
-# 端口约定：8081 轻量对话，8082 向量（和 models.json 里的 base_url 对应，改一起改）
+# 端口约定：8081 轻量对话，8082 向量，8083 改写专用 4B
+# （和 models.json / search_config.json 里的 base_url 对应，改一起改）
 SERVICES = [
     {
         "name": "small",
@@ -32,6 +34,14 @@ SERVICES = [
         "port": 8082,
         "model": EMBED,
         "args": ["--embeddings", "--pooling", "last", "--ctx-size", "2048", "--threads", "2"],
+    },
+    {
+        # 4B 只干一件事：把口语问句压成检索词。1.7B 会出同音错字（烂尾→砚尾），
+        # 改写错了整轮召回都歪，所以这里宁可多花两秒。
+        "name": "rewrite",
+        "port": 8083,
+        "model": BIG,
+        "args": ["--ctx-size", "4096", "--threads", "4", "--jinja"],
     },
 ]
 
