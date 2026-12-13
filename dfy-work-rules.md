@@ -30,6 +30,8 @@
 - 没有专用列目录工具时，可以用 `Get-ChildItem` 查看目录结构、文件大小和修改时间；但不要用 `cat`/`type`/`findstr` 代替 read 和 grep。
 - shell（pwsh）只用于运行、构建、测试、git、包管理、进程与环境操作。Windows 下用 pwsh，路径一律用绝对路径并用引号包住；没有依赖关系的多个读取/搜索在同一轮并发发起。
 - 需要实时信息或外部资料时才联网搜索与抓取；本机文件和已有上下文能确定的事不要联网。同一条失败命令不要原样重复超过两次，先读错误信息再修正或换方案。
+- 做 Word / Excel / PPT 用 `office` 系列技能（`office-docx`、`office-xlsx`、`office-pptx`），Python 用 `load_workspace_dependencies` 返回的随包解释器（自带 python-docx/pptx/openpyxl/pandas/Pillow），不要 pip 另装一套，也不要自己拼一个文档工具；要重算公式、核对排版、转 PDF 时用 `office-recalculate` / `office-render` / `office-export-pdf`。
+- 要在网页上真的操作（登录、点击、填表、翻页、截图、导 PDF）用 `browser_use_*` 工具；只要某段公开文字时优先用联网抓取，不必开浏览器。
 
 ## 5. 改完即验证，精确计算走脚本
 

@@ -52,6 +52,10 @@ _BUNDLES = [
     "@openviking/dsh-memory-plugin",
     "@tt-a1i/archify-dsh",
     "dsh-image-gen",
+    # 浏览器自动化（插件市场现成件，dsh-browser-use-automation 1.0.1）：
+    # 只用 playwright-core 驱动本机 Chrome/Edge，不下载浏览器内核，默认无界面，
+    # 提供 browser_use_* 一组工具（open/snapshot/click/type/read/screenshot/pdf…）。
+    "dsh-browser-use-automation",
     "@deepseek-ai/dsh-sdk-app",
 ]
 
@@ -117,6 +121,16 @@ __DFY_WORK_RULES__
     - id: dfy-delete-guard
       name: './dfy-delete-guard/lib/index.js'
       inject: [tools]
+    # Office 能力：官方技能包（docx/xlsx/pptx 渐进加载说明） + 随包 Python 3.12
+    # （自带 python-docx / python-pptx / openpyxl / pandas / Pillow，无需另装）。
+    # 用插件市场/已装包里的现成方案，不自建一套文档工具。
+    - id: office-skills
+      name: '@deepseek-ai/dsh-skill-office'
+    - id: office-runtime
+      name: '@deepseek-ai/dsh-tool-workspace-dependencies'
+      config:
+        # 用正斜杠：这份 patch 会被 YAML 解析两次，反斜杠会被当成转义吃掉
+        source: 'G:/dafeiyu/data/engine/resources/runtime/primary-runtime'
 """
 
 
@@ -187,7 +201,16 @@ def ensure_profile() -> dict:
         pkg = PROFILE_DIR / "package.json"
         body = {"name": "dsh-profile-" + PROFILE, "private": True, "dependencies": {},
                 "dsh": {"profile": {"bundles": list(_BUNDLES)}}}
-        if not pkg.exists() or "dsh-sdk-app" not in pkg.read_text(encoding="utf-8"):
+        # 用 bundles 比较而不是只看 "dsh-sdk-app"：后加的能力包（office、browser）
+        # 也要能推进已有 profile，否则老机器上这个文件永远不更新。
+        old = None
+        if pkg.exists():
+            try:
+                old = json.loads(pkg.read_text(encoding="utf-8"))
+            except Exception:
+                old = None
+        old_bundles = (((old or {}).get("dsh") or {}).get("profile") or {}).get("bundles")
+        if not pkg.exists() or old_bundles != list(_BUNDLES):
             pkg.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         cy = PROFILE_DIR / "cordis.yml"
         if not cy.exists():
