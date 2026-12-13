@@ -3,6 +3,7 @@ import webview
 import os
 import ctypes
 import threading
+import functools
 import time
 import json
 import urllib.request
@@ -243,8 +244,17 @@ def _safe_api(fn):
     所以包装函数必须保留同名参数，不能写成 (*args, **kwargs)，否则 JS 调用会丢参数、
     所有接口失效（踩过这个坑）。"""
     import inspect
+    # 被 functools.wraps 包过的接口（memory_add/delete/update 都套了 _mem_locked 串行化）
+    # 自身签名是 (*a, **k)，照它生成的 JS 接口会是零参数，一调用就
+    # "_w() takes 0 positional arguments but 4 were given"。要顺着 __wrapped__ 找到原函数。
+    src = fn
+    for _ in range(4):
+        nxt = getattr(src, "__wrapped__", None)
+        if nxt is None or nxt is src:
+            break
+        src = nxt
     try:
-        spec = inspect.getfullargspec(fn)
+        spec = inspect.getfullargspec(src)
         args = list(spec.args)
         defaults = list(spec.defaults or ())
     except Exception:
@@ -2547,6 +2557,9 @@ def _mem_norm_items(items):
             "tags": [str(x)[:20] for x in (it.get("tags") or []) if str(x).strip()][:8],
             "ts": int(it.get("ts") or int(time.time() * 1000)),
             "src": str(it.get("src") or "")[:40],
+            # pin = 用户特意要求记住的那几条：不受话题相关性淘汰，每轮都带。
+            # 必须在这里显式重建，save_memory 会把 items 过一遍本函数，漏字段等于写不进去。
+            "pin": bool(it.get("pin")),
         })
     return out[:120]
 
@@ -2570,25 +2583,33 @@ def save_memory(mem):
     except Exception as e:
         return str(e)
 
-def memory_add(text, kind=None, scope="global", tags=None):
-    """手动加一条记忆；和已有条目太像就返回已有的。"""
+def memory_add(text, kind=None, scope="global", tags=None, pin=True):
+    """手动加一条记忆；和已有条目太像就返回已有的。
+
+    pin 默认 True：能走到这个入口的（面板手写、设置页添加）都是用户主动要记的，
+    性质上就该每轮都带，不该被"和这句话题不相关"淘汰。
+    """
     t = (text or "").strip()
     if not t:
         return {"ok": False, "error": "empty"}
     m = load_memory()
     for it in m["items"]:
         if _mem_sim(t, it["text"]) >= 0.62:
+            # 已经存在的条目，用户又主动说了一次，就地升级成"特意记住"
+            if pin and not it.get("pin"):
+                it["pin"] = True
+                save_memory(m)
             return {"ok": True, "dup": True, "item": it}
     k = kind if kind in MEM_KINDS else _mem_kind_of(t)
     it = {"id": "m%d" % int(time.time() * 1000), "text": t[:120], "kind": k,
           "scope": (scope or "global")[:60],
           "tags": [str(x)[:20] for x in (tags or [])][:8],
-          "ts": int(time.time() * 1000), "src": "manual"}
+          "ts": int(time.time() * 1000), "src": "manual", "pin": bool(pin)}
     m["items"].append(it)
     if len(m["items"]) > 60:
-        # 淘汰只动 fact/topic：画像和偏好是身份，不能因为聊得多被挤掉
-        keep = [x for x in m["items"] if x["kind"] in ("profile", "pref")]
-        soft = [x for x in m["items"] if x["kind"] not in ("profile", "pref")]
+        # 淘汰只动 fact/topic：画像、偏好、以及用户特意要求记住的，不能因为聊得多被挤掉
+        keep = [x for x in m["items"] if x["kind"] in ("profile", "pref") or x.get("pin")]
+        soft = [x for x in m["items"] if x["kind"] not in ("profile", "pref") and not x.get("pin")]
         soft.sort(key=lambda x: x.get("ts") or 0)
         m["items"] = (keep + soft[-40:])[:60]
     save_memory(m)
@@ -2603,7 +2624,7 @@ def memory_delete(mid):
     save_memory(m)
     return {"ok": True, "left": len(m["items"])}
 
-def memory_update(mid, text=None, kind=None, scope=None):
+def memory_update(mid, text=None, kind=None, scope=None, pin=None):
     m = load_memory()
     hit = None
     for x in m["items"]:
@@ -2614,6 +2635,9 @@ def memory_update(mid, text=None, kind=None, scope=None):
         return {"ok": False, "error": "not_found"}
     if text is not None and str(text).strip():
         hit["text"] = str(text).strip()[:120]
+    if pin is not None:
+        # 面板上的「标为重要」：打开后不管聊什么都会带上
+        hit["pin"] = bool(pin)
     if kind in MEM_KINDS:
         hit["kind"] = kind
         # 类型换了作用域也要跟着换，否则「项目」记忆会永远挂在一个错的项目上
@@ -2628,11 +2652,15 @@ def memory_update(mid, text=None, kind=None, scope=None):
     return {"ok": True, "item": hit}
 
 def _mem_locked(fn):
-    """记忆的读-改-写必须串行：面板手动改和后端后台提炼撞一起时会互相覆盖。"""
+    """记忆的读-改-写必须串行：面板手动改和后端后台提炼撞一起时会互相覆盖。
+
+    用 functools.wraps 而不是手写 __name__：_safe_api 要靠 __wrapped__ 找到原签名，
+    否则暴露给 JS 的接口会变成零参数，面板上的「改类型 / 标为重要」全部调不通。
+    """
+    @functools.wraps(fn)
     def w(*a, **k):
         with _MEM_LOCK:
             return fn(*a, **k)
-    w.__name__ = getattr(fn, "__name__", "w")
     return w
 
 memory_add = _mem_locked(memory_add)
@@ -2726,6 +2754,19 @@ _MEM_JUNK = re.compile(
 # 一次性的事 vs 长期偏好：命中前者又没命中后者就不入库
 _MEM_EVENT = re.compile(r"(加班到|吃了|去了|遇到|感到|被骂|考了|看完|刚才|刚刚|今天|昨天|昨晚|今晚|今早|前天|上周|这次)")
 _MEM_PREF = re.compile(r"(喜欢|不喜欢|讨厌|习惯|总是|经常|一般|通常|每天|常常|偏好|在意|重视|想学|打算|一直)")
+
+# 用户亲口要求"记住这条"的信号。命中的对话里提炼出来的条目会打 pin，
+# 之后不受话题相关性淘汰、每轮都带——这是用户自己给的权重，不该被算法磨掉。
+_MEM_EXPLICIT = re.compile(r"(记住|记一下|记下来|记一下这个|记着|别忘了|别忘记|以后都|以后要|今后都|要记得|帮我记住)")
+
+
+def _mem_explicit_pin(conv_text):
+    """只看用户自己那几行，大肥鱼复述「我记住了」不算。"""
+    for line in str(conv_text or "").split("\n"):
+        s = line.strip()
+        if (s.startswith("我：") or s.startswith("我:")) and _MEM_EXPLICIT.search(s):
+            return True
+    return False
 
 
 def _mem_key(s):
@@ -2826,6 +2867,7 @@ def _reflect_memory_locked(conv_text, scope="global"):
             "每条必须是用户亲口说过或明确同意的内容；可以压缩措辞，但不许补充、不许推测、不许编造。\n"
             "不要编号，不要写分析过程，不要复述对话，不要解释你在做什么。\n"
             "只要对话里出现了上面这些类别的信息就写出来，哪怕只有一条、哪怕很短，不要因为拿不准就输出 NONE。\n"
+            "如果用户明确说了「记住」「以后都」「别忘了」这类要求长期记住的话，务必把那件事写出来。\n"
             "只写这段对话里新出现的、具体的内容；不要写空泛的通用描述，不要复述常见常识。\n"
             "如果确实没有任何长期事实，才输出 NONE。\n\n对话：\n" + conv_text
         )
@@ -2834,6 +2876,8 @@ def _reflect_memory_locked(conv_text, scope="global"):
         if not out or out.upper().startswith("NONE"):
             return "none"
         added = 0
+        # 这一段对话里用户有没有说过「记住…」：有的话，这次提炼出来的都算他亲自交代的
+        pinned = _mem_explicit_pin(conv_text)
         for line in out.split("\n"):
             raw = line.strip()
             kind = None
@@ -2863,7 +2907,8 @@ def _reflect_memory_locked(conv_text, scope="global"):
             cur["items"].append({"id": "m%d_%d" % (int(time.time() * 1000), added),
                                  "text": s[:120], "kind": k,
                                  "scope": sc, "tags": [],
-                                 "ts": int(time.time() * 1000), "src": "reflect"})
+                                 "ts": int(time.time() * 1000), "src": "reflect",
+                                 "pin": pinned})
             added += 1
         if added:
             for k in ("profile", "pref"):
@@ -2872,8 +2917,9 @@ def _reflect_memory_locked(conv_text, scope="global"):
                     drop = set(id(x) for x in same[:-12])
                     cur["items"] = [x for x in cur["items"] if id(x) not in drop]
             if len(cur["items"]) > 60:
-                keep = [x for x in cur["items"] if x["kind"] in ("profile", "pref")]
-                soft = [x for x in cur["items"] if x["kind"] not in ("profile", "pref")]
+                # pin 的条目等同画像/偏好：用户特意交代的事不能因为聊得多被挤掉
+                keep = [x for x in cur["items"] if x["kind"] in ("profile", "pref") or x.get("pin")]
+                soft = [x for x in cur["items"] if x["kind"] not in ("profile", "pref") and not x.get("pin")]
                 soft.sort(key=lambda x: x.get("ts") or 0)
                 cur["items"] = (keep + soft[-40:])[:60]
             save_memory(cur)
