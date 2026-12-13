@@ -3339,6 +3339,12 @@ def _jump_start_tab():
         _ui_push("boot",
                  "setTimeout(function(){try{hubMarketOpen()}catch(e){"
                  "document.title='ERR '+e.message}},2500)")
+    # DFY_DEVJS=<js>：调试探针，启动 2.2 秒把这段 JS 丢进页面跑一次（查点击被谁挡住之类）
+    _devjs = os.environ.get("DFY_DEVJS")
+    if _devjs:
+        _ui_push("boot", "setTimeout(function(){try{%s}catch(e){"
+                         "try{window.pywebview.api.log_ui_error('devjs','ERR '+e.message)}catch(_){}}},2200)"
+                 % _devjs)
 
 
 try:
