@@ -3862,6 +3862,55 @@ def dshwork_open():
     return {"ok": True, "dir": p}
 
 
+def dshwork_plugins():
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.plugins()
+
+
+def dshwork_install_folder():
+    g = _dsw_guard()
+    if g:
+        return g
+    try:
+        picked = window.create_file_dialog(webview.FOLDER_DIALOG)
+    except Exception as e:
+        return {"ok": False, "error": "对话框打不开：%s" % e}
+    if not picked:
+        return {"ok": False, "error": "取消了"}
+    return _dsw.install_dir(picked[0])
+
+
+def dshwork_install_file():
+    g = _dsw_guard()
+    if g:
+        return g
+    try:
+        picked = window.create_file_dialog(
+            webview.OPEN_DIALOG,
+            file_types=("插件包 (*.tgz;*.zip)", "所有文件 (*.*)"))
+    except Exception as e:
+        return {"ok": False, "error": "对话框打不开：%s" % e}
+    if not picked:
+        return {"ok": False, "error": "取消了"}
+    return _dsw.install_file(picked[0])
+
+
+def dshwork_uninstall(name):
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.uninstall(str(name or ""))
+
+
+def dshwork_install_path(path):
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dsw.install_path(str(path or ""))
+
+
 # ===== 定时任务（豆包式一级入口：几点、周期、做什么）=====
 try:
     import dfy_cron as _cron
@@ -4288,6 +4337,7 @@ window.expose(*([_safe_api(_f) for _f in (
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open,
+              dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,

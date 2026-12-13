@@ -295,3 +295,239 @@ def history(limit: int = 30) -> list:
 
 def open_dir() -> str:
     return str(ROOT)
+
+
+# ---------------------------------------------------------------- 插件管理
+#
+# 为什么不走 `dsh plugin add`：本机 pnpm 建目录符号链接直接 EBADF（管理员也不行），
+# 市场那条安装链路必然失败。cordis 插件本质就是「一个能被 require 到的包 + 一条
+# bundle 挂载」，所以手动把包装进 profiles/<p>/node_modules 再写进 bundles 等价。
+
+PROFILE_DIR = DSH_HOME / "profiles" / PROFILE
+NM_DIR = PROFILE_DIR / "node_modules"
+PROFILE_PKG = PROFILE_DIR / "package.json"
+
+
+def _read_pkg() -> dict:
+    try:
+        return json.loads(PROFILE_PKG.read_text(encoding="utf-8"))
+    except Exception:
+        return {"name": "dsh-profile-" + PROFILE, "private": True,
+                "dependencies": {}, "dsh": {"profile": {"bundles": []}}}
+
+
+def _write_pkg(pkg: dict) -> None:
+    PROFILE_PKG.parent.mkdir(parents=True, exist_ok=True)
+    PROFILE_PKG.write_text(json.dumps(pkg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _bundles(pkg: dict = None) -> list:
+    pkg = pkg if pkg is not None else _read_pkg()
+    try:
+        return list(pkg["dsh"]["profile"]["bundles"])
+    except Exception:
+        return []
+
+
+def _pkg_dir(name: str) -> pathlib.Path:
+    return NM_DIR.joinpath(*name.split("/"))
+
+
+def _read_plugin_pkg(name: str) -> dict:
+    for cand in (_pkg_dir(name) / "package.json", NM_DIR / name / "package.json"):
+        try:
+            return json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+    return {}
+
+
+def plugins() -> dict:
+    rows = []
+    for name in _bundles():
+        if name.startswith("@deepseek-ai/"):
+            continue
+        node = _read_plugin_pkg(name)
+        rows.append({
+            "name": name,
+            "version": node.get("version") or "",
+            "desc": (node.get("description") or "")[:120],
+            "mounted": True,
+        })
+    # node_modules 里有、但没进 bundles 的（装了一半或纯依赖）
+    extra = []
+    try:
+        for ent in NM_DIR.iterdir():
+            if not ent.is_dir() or ent.name.startswith("."):
+                continue
+            if ent.name.startswith("@"):
+                for sub in ent.iterdir():
+                    nm = ent.name + "/" + sub.name
+                    if _pkg_dir(nm).exists() and nm not in _bundles():
+                        extra.append(nm)
+            elif ent.name not in _bundles():
+                extra.append(ent.name)
+    except Exception:
+        pass
+    for name in extra:
+        node = _read_plugin_pkg(name)
+        rows.append({"name": name, "version": node.get("version") or "",
+                     "desc": (node.get("description") or "")[:120], "mounted": False})
+    return {"ok": True, "profile": PROFILE, "dir": str(NM_DIR), "rows": rows}
+
+
+def _to_recycle(path: pathlib.Path) -> bool:
+    """走 Windows 回收站，不做硬删。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _OP(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                        ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_uint16),
+                        ("fAnyOperationsAborted", wintypes.BOOL),
+                        ("hNameMappings", ctypes.c_void_p),
+                        ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+        op = _OP()
+        op.wFunc = 3  # FO_DELETE
+        op.pFrom = str(path.resolve()) + "\0\0"
+        op.fFlags = 0x40 | 0x10  # ALLOWUNDO | NOCONFIRMATION
+        return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+    except Exception:
+        return False
+
+
+def _stage() -> pathlib.Path:
+    p = ROOT / "_stage"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def install_dir(src: str, mount: bool = True) -> dict:
+    """把一个本地插件目录装进当前 profile。"""
+    s = pathlib.Path(src)
+    if not s.exists():
+        return {"ok": False, "error": "目录不存在：%s" % src}
+    pkg_file = s / "package.json"
+    if not pkg_file.exists():
+        # 允许「选中的是上层目录，插件在某个子目录里」
+        subs = [d for d in s.iterdir() if d.is_dir() and (d / "package.json").exists()]
+        if len(subs) == 1:
+            s = subs[0]
+            pkg_file = s / "package.json"
+        else:
+            return {"ok": False, "error": "这里没有 package.json，不像一个插件包"}
+
+    try:
+        meta = json.loads(pkg_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": "package.json 解析失败：%s" % exc}
+
+    name = (meta.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "package.json 缺 name"}
+    if _pkg_dir(name).exists():
+        return {"ok": False, "error": "已装过同名插件：%s（先卸载再装）" % name}
+
+    dst = _pkg_dir(name)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(s, dst, ignore=shutil.ignore_patterns(".git", ".github", "*.log"),
+                        dirs_exist_ok=False)
+    except Exception as exc:
+        return {"ok": False, "error": "复制失败：%s" % exc}
+
+    needs_mount = bool((meta.get("dsh") or {}).get("bundle"))
+    pkg = _read_pkg()
+    bundles = _bundles(pkg)
+    if needs_mount and mount and name not in bundles:
+        # 插在最后一个内核包（@deepseek-ai/*）之前，让 headless 始终收尾
+        idx = 0
+        for i, b in enumerate(bundles):
+            if b.startswith("@deepseek-ai/"):
+                idx = i
+        bundles.insert(idx, name)
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bundles
+        _write_pkg(pkg)
+
+    return {
+        "ok": True, "name": name, "version": meta.get("version") or "",
+        "mounted": name in _bundles(_read_pkg()),
+        "needs_mount": needs_mount,
+        "dir": str(dst),
+        "note": "" if needs_mount else "这个包没有 dsh.bundle 声明，当依赖装好了，但不会被自动挂载",
+    }
+
+
+def install_file(path: str) -> dict:
+    """支持 .tgz（npm pack）/ .zip：解到 _stage 再按目录装。"""
+    p = pathlib.Path(path)
+    if not p.exists():
+        return {"ok": False, "error": "文件不存在：%s" % path}
+    work = _stage() / ("pkg-" + uuid.uuid4().hex[:8])
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        if p.suffix.lower() in (".tgz", ".tar", ".gz"):
+            import tarfile
+            with tarfile.open(p, "r:gz") as tf:
+                tf.extractall(work)
+        elif p.suffix.lower() == ".zip":
+            import zipfile
+            with zipfile.ZipFile(p) as zf:
+                zf.extractall(work)
+        else:
+            return {"ok": False, "error": "只支持 .tgz / .zip；目录请用「选文件夹」"}
+    except Exception as exc:
+        return {"ok": False, "error": "解压失败：%s" % exc}
+
+    # npm pack 出来是 package/ 一层
+    cand = work / "package" if (work / "package" / "package.json").exists() else work
+    r = install_dir(str(cand))
+    r["from"] = p.name
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+    except Exception:
+        pass
+    return r
+
+
+def install_path(path: str) -> dict:
+    """按路径装：目录 → install_dir，文件 → install_file。不弹对话框，粘路径最稳。"""
+    p = (path or "").strip().strip('"').strip("'")
+    if not p:
+        return {"ok": False, "error": "先填一个路径"}
+    q = pathlib.Path(p)
+    if q.is_dir():
+        return install_dir(p)
+    if q.is_file():
+        return install_file(p)
+    return {"ok": False, "error": "路径不存在：%s" % p}
+
+
+def uninstall(name: str) -> dict:
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "error": "没给包名"}
+    if name.startswith("@deepseek-ai/"):
+        return {"ok": False, "error": "DSH 自带的内核包不能卸"}
+
+    pkg = _read_pkg()
+    bundles = _bundles(pkg)
+    changed = False
+    if name in bundles:
+        bundles = [b for b in bundles if b != name]
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bundles
+        _write_pkg(pkg)
+        changed = True
+
+    d = _pkg_dir(name)
+    if not d.exists():
+        return {"ok": True, "name": name, "removed": False,
+                "note": "只在 bundles 里去掉了，目录本来就不存在" if changed else "没找到这个插件"}
+
+    ok = _to_recycle(d)
+    if not ok:
+        return {"ok": False, "error": "移入回收站失败：%s" % d}
+    return {"ok": True, "name": name, "removed": True, "from_bundles": changed}
