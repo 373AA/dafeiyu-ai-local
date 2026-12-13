@@ -3738,6 +3738,146 @@ def dsh_ui_status():
     return _dshui.status()
 
 
+# ===== 定时任务（豆包式一级入口：几点、周期、做什么）=====
+try:
+    import dfy_cron as _cron
+except Exception as _e:
+    _cron = None
+    try:
+        sys.stderr.write("[cron] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+
+def _cron_guard():
+    if _cron is None:
+        return {"ok": False, "error": "dfy_cron 模块没加载"}
+    return None
+
+
+def cron_list():
+    g = _cron_guard()
+    if g:
+        return g
+    r = _cron.list_jobs()
+    try:
+        r["defaultModel"] = _cron_default_model()
+    except Exception:
+        r["defaultModel"] = ""
+    return r
+
+
+def cron_add(data):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.add_job(data or {})
+
+
+def cron_update(jid, patch):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.update_job(jid, patch or {})
+
+
+def cron_remove(jid):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.remove_job(jid)
+
+
+def cron_toggle(jid, enabled=None):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.toggle_job(jid, enabled)
+
+
+def cron_run(jid):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.run_now(jid)
+
+
+def cron_history(limit=30):
+    g = _cron_guard()
+    if g:
+        return g
+    return _cron.history(int(limit or 30))
+
+
+def _cron_default_model():
+    """定时任务没指定模型时用谁。
+
+    **优先云端**：定时任务多半在后台跑，本地 Ollama 可能根本没起（本机 11434
+    就长期没开），用本地默认模型会直接连接失败；云模型有 key、有 11435 自愈代理。
+    """
+    try:
+        p = os.path.join(base, "cloud_config.json")
+        with open(p, encoding="utf-8") as f:
+            c = json.load(f)
+        if c.get("enabled") and c.get("model"):
+            return str(c["model"])
+    except Exception:
+        pass
+    try:
+        return str(load_setting("model") or "")
+    except Exception:
+        return ""
+
+
+def _cron_runner(prompt, model, auto=True):
+    """定时任务的执行体：跑一轮带工具的 agent。
+
+    auto=True 是必须的——到点了没人坐在屏幕前点"允许"，不自动就等于永不执行。
+    """
+    # 时间必须由程序给：模型自己「算」出来的钟点全是编的（实测给过 14:27:36）。
+    _now = time.strftime("%Y-%m-%d %H:%M:%S")
+    _wd = "周" + "一二三四五六日"[int(time.strftime("%w"))]
+    system = ("你是大肥鱼AI的定时任务执行者。现在是本机时间 %s（%s）。"
+              "现在按预设要求把事做完，直接给结论：不要反问、不要寒暄、不要说明你在执行什么任务。"
+              "凡是要时间、要机器状态、要外部事实的，必须用工具取真实值；工具拿不到就直说拿不到，"
+              "绝对不许编造数字。全文控制在 800 字以内。" % (_now, _wd))
+    r = agent_run(
+        [{"role": "system", "content": system},
+         {"role": "user", "content": "[触发于 %s]\n%s" % (_now, prompt)}],
+        model=(model or _cron_default_model() or None), max_steps=6, auto=True)
+    # 没有正文时别让用户看到一片空白：把 stopped / 步骤摘要写进去，
+    # 出问题时一眼能看出是模型空转、被预算掐断、还是工具全挂了。
+    try:
+        ans = str(r.get("answer") or "").strip()
+        if not ans:
+            steps = r.get("steps") or []
+            bits = ["%s(%s)" % (s.get("name") or "?", "ok" if s.get("ok") else "fail")
+                    for s in steps[-4:]]
+            ans = "（模型没给出正文；stopped=%s，steps=%d %s%s）" % (
+                r.get("stopped"), len(steps), " ".join(bits),
+                ("；error=" + str(r.get("error"))) if r.get("error") else "")
+            r["answer"] = ans
+    except Exception:
+        pass
+    try:
+        cache = os.environ.get("DFY_CACHE_DIR") or os.path.join(base, "cache")
+        with open(os.path.join(cache, "cron_debug.log"), "a", encoding="utf-8") as f:
+            f.write("[%s] prompt=%.40s ok=%s stopped=%s steps=%d ans=%.60s\n" % (
+                time.strftime("%H:%M:%S"), prompt, r.get("ok"), r.get("stopped"),
+                len(r.get("steps") or []), (r.get("answer") or "")))
+    except Exception:
+        pass
+    return r
+
+
+def _boot_cron():
+    try:
+        r = _cron.start(_cron_runner)
+        print("[cron] %s" % (r,))
+    except Exception as _e:
+        print("[cron] 启动失败：%r" % (_e,))
+
+
 def log_ui_error(kind, message, detail=""):
     """前端未捕获异常落盘：G:\\dafeiyu\\logs\\ui-error.log（不阻塞、不抛错）。"""
     try:
@@ -3896,7 +4036,8 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None):
                            max_steps=int(max_steps or 4), cancel=_AGENT_CANCEL, ask=ask,
                            budget=_agent_budget())
         return {"ok": True, "answer": r["answer"], "steps": r["steps"],
-                "stopped": r["stopped"], "messages": r["messages"]}
+                "stopped": r["stopped"], "messages": r["messages"],
+                "error": r.get("error") or ""}
     except Exception as e:
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
@@ -4018,6 +4159,7 @@ window.expose(*([_safe_api(_f) for _f in (
               audit_tool, audit_tail, audit_open, audit_stats,
               agent_run, agent_send, agent_cancel,
               dsh_ui_open, dsh_ui_close, dsh_ui_stop, dsh_ui_status, log_ui_error,
+              cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, cron_history,
               load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
@@ -13006,6 +13148,12 @@ def _boot_dsh_host():
 
 try:
     threading.Thread(target=_boot_dsh_host, daemon=True, name="dsh-host").start()
+except Exception:
+    pass
+
+# 定时任务：后台 tick 线程，到点把 prompt 丢给 agent 跑（数据在 <DATA>/cron_jobs.json）
+try:
+    threading.Thread(target=_boot_cron, daemon=True, name="cron-boot").start()
 except Exception:
     pass
 
