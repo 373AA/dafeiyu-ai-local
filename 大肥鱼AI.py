@@ -13447,6 +13447,14 @@ try:
 except Exception:
     pass
 
+# 工作区采样中转（11437 → 8090）：DSH 内核不传 temperature，这里补齐
+try:
+    import dfy_sampling_proxy as _smp
+    print("[采样中转] 新起：%s" % _smp.ensure(log_dir=os.path.join(
+        os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache")))
+except Exception as _e:
+    print("[采样中转] 启动失败：%r" % (_e,))
+
 # 托盘：点关闭不退出，缩到系统托盘；真要退从托盘菜单选「退出」
 try:
     import dfy_tray
