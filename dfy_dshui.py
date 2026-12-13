@@ -23,7 +23,50 @@ LOG = os.path.join(CACHE, "_dshui.log")
 # 注意：不要读环境里的 DSH_HOME —— 这台机器上它被设成了旧的 E:\DSH-home，
 # 而大肥鱼宿主读到的是 D 盘这份，跟着它走就会又变成"两个 home、两份插件清单"。
 DSH_HOME = os.environ.get("DFY_DSH_UI_HOME") or os.path.join(BASE, "dsh_web", "dshhome")
-NODE = os.environ.get("DFY_NODE") or r"C:\Program Files\nodejs\node.exe"
+
+
+def _pick_node():
+    """挑一个能跑 DSH 的 node：DFY_NODE 优先，其次随包带的 24.x，最后系统 PATH。
+
+    系统那份（C:\\Program Files\\nodejs）是 22.11，低于 DSH 依赖要求的 22.19；
+    版本不够时 CLI 不报错、退出码 0、一个字都不输出，表现成"点了没反应"，
+    所以这里不仅挑路径，启动前还要验版本（见 _node_version）。
+    """
+    cands = [
+        os.environ.get("DFY_NODE") or "",
+        r"G:\dafeiyu\node\node.exe",
+        r"C:\Program Files\nodejs\node.exe",
+    ]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return "node"
+
+
+MIN_NODE = (22, 19)
+
+
+def _node_version(path):
+    try:
+        p = subprocess.run([path, "-v"], capture_output=True, text=True, timeout=10,
+                           creationflags=(0x08000000 if sys.platform.startswith("win") else 0))
+        return (p.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def _node_ok(path):
+    v = _node_version(path).lstrip("v")
+    try:
+        parts = v.split(".")
+        if (int(parts[0]), int(parts[1])) >= MIN_NODE:
+            return True, v
+    except Exception:
+        pass
+    return False, (v or "未知")
+
+
+NODE = _pick_node()
 CLI = os.path.join(BASE, "dsh_web", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
 CWD = os.path.join(BASE, "dsh_web")
 PROFILE = "dfyweb"
@@ -189,8 +232,14 @@ def _probe_market():
 def _start_once():
     """拉起一次 6811（假定端口已清干净），返回 {ok,url,reused} 或 {ok:False,error}。"""
     global _proc, _url
-    if not os.path.isfile(CLI) or not os.path.isfile(NODE):
+    if not os.path.isfile(CLI):
         return {"ok": False, "error": "DSH Web 组件缺失，路径不对"}
+    if not os.path.isfile(NODE) and NODE != "node":
+        return {"ok": False, "error": "找不到 node：%s" % NODE}
+    okv, ver = _node_ok(NODE)
+    if not okv:
+        return {"ok": False, "error": "Node 版本太低（%s），DSH 需要 >= %d.%d；"
+                                      "放一份 24.x 到 G:\\dafeiyu\\node 或设 DFY_NODE" % (ver, MIN_NODE[0], MIN_NODE[1])}
 
     os.makedirs(CACHE, exist_ok=True)
     try:

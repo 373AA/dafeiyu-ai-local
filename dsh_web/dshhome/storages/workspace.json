@@ -5,11 +5,24 @@
   },
   "global": {
     "initialized": true,
-    "workspaceIds": [],
+    "workspaceIds": [
+      "dee3ac6c-2a58-4e5f-b5a6-6a4e8c791894"
+    ],
     "archivedSessionIds": [],
-    "pinnedSessionIds": []
+    "pinnedSessionIds": [],
+    "defaultWorkspaceId": "dee3ac6c-2a58-4e5f-b5a6-6a4e8c791894"
   },
   "tables": {
-    "workspaces": {}
+    "workspaces": {
+      "dee3ac6c-2a58-4e5f-b5a6-6a4e8c791894": {
+        "path": "C:\\Users\\27303\\Documents\\deepseek-harness\\default-workspace",
+        "title": "default-workspace",
+        "sessionIds": [
+          "session-9a7d8418-7498-4625-afc3-ebe80146d067"
+        ],
+        "createdAt": "2026-12-13T03:58:07.840Z",
+        "updatedAt": "2026-12-13T03:58:07.966Z"
+      }
+    }
   }
 }
