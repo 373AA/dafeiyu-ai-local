@@ -3847,6 +3847,58 @@ def dshwork_run(task, session_id=""):
     return _dsw.submit(str(task or ""), str(session_id or ""))
 
 
+def dshwork_task(task="", images=None):
+    """主对话把一件活派给 DSH 工作区（同步等结果，最多 130 秒）。
+
+    images 只收本机绝对路径：把路径写进任务，内核用 read_image 自己看
+    （免费车道的 deepseek-v4.1-flash-free 支持图片输入，实测能准确描述界面）。
+    """
+    g = _dsw_guard()
+    if g:
+        return g
+    try:
+        t = str(task or "").strip()
+        if not t:
+            return {"ok": False, "error": "任务不能为空"}
+        imgs = []
+        if isinstance(images, (list, tuple)):
+            for p in images:
+                p = str(p or "").strip()
+                if p and p not in imgs:
+                    imgs.append(p)
+        elif images:
+            imgs = [str(images).strip()]
+        imgs = imgs[:6]
+        if imgs:
+            t = (t + "\n\n这几张图就在本机，直接用 read_image 逐个看，不要猜：\n"
+                 + "\n".join("- " + p for p in imgs))
+        _dsw.ensure_profile()
+        r = _dsw.run_sync(t, timeout=130)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "工作区没跑起来"}
+        state = r.get("state") or ""
+        if state == "err":
+            return {"ok": False, "error": (r.get("error") or "工作区报错")[:300]}
+        steps = r.get("steps") or []
+        used = []
+        for s in steps:
+            if s.get("k") == "tool":
+                nm = str(s.get("t") or "").split(" ")[0]
+                if nm and nm not in used:
+                    used.append(nm)
+        return {
+            "ok": True,
+            "answer": (r.get("answer") or "").strip()[:3000],
+            "steps": len(steps),
+            "tools": used[:12],
+            "ms": r.get("ms") or 0,
+            "sid": r.get("sid") or "",
+            "note": "来自 DSH 工作区内核" + ("（沿用了工作区当前会话）" if r.get("sid") else ""),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def dshwork_poll(jid, since=0):
     g = _dsw_guard()
     if g:
@@ -4110,6 +4162,8 @@ def _agent_impls():
         "run_python": lambda a: run_python(str(a.get("code") or "")),
         "take_screenshot": lambda a: shot_for_model(),
         "open_path": lambda a: open_folder(str(a.get("path") or "") or None),
+        # 主对话派活给 DSH 工作区：多步骤的活、要看图、要用市场插件时走这条
+        "dsh_task": lambda a: dshwork_task(str(a.get("task") or ""), a.get("images")),
     }
 
 
@@ -4298,9 +4352,28 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
             _agent_push("meta", m)
 
         # HTTP 与 NDJSON 解析都在 dfy_llm 里；这里只管参数和事件推送
-        return _dfy_llm.chat_stream(api_base.url("/api/chat"), body, timeout=300,
-                                    opener=_LOCAL_OPENER, on_delta=on_delta,
-                                    on_meta=_meta)
+        _u = api_base.url("/api/chat")
+        try:
+            return _dfy_llm.chat_stream(_u, body, timeout=300,
+                                        opener=_LOCAL_OPENER, on_delta=on_delta,
+                                        on_meta=_meta)
+        except Exception as _e:
+            # 排障用：把目标地址、模型名和上游响应体记一行，只记不拦
+            try:
+                _rb = ""
+                if hasattr(_e, "read"):
+                    try:
+                        _rb = _e.read().decode("utf-8", "replace")[:800]
+                    except Exception:
+                        _rb = ""
+                _log = os.path.join(os.environ.get("DFY_CACHE_DIR") or ".", "_agent_err.log")
+                with open(_log, "a", encoding="utf-8") as _f:
+                    _f.write("%s url=%s model=%r opts=%r msgs=%d err=%s: %s body=%s\n" % (
+                        time.strftime("%H:%M:%S"), _u, body.get("model"), body.get("options"),
+                        len(msgs), type(_e).__name__, _e, _rb))
+            except Exception:
+                pass
+            raise
 
     def on_event(kind, kw):
         if kind == "delta":
@@ -4354,7 +4427,7 @@ window.expose(*([_safe_api(_f) for _f in (
               load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
-              dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open,
+              dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,

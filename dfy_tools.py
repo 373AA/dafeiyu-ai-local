@@ -97,6 +97,32 @@ TOOLS = [
             "required": ["path"],
         },
     },
+    {
+        "name": "dsh_task",
+        "label": "派给工作区",
+        "desc": (
+            "把一件多步骤的活派给本机的 DSH 工作区内核：它在独立进程里跑，能读文件、跑命令、"
+            "用装好的市场插件（读图、生成图、画架构图等）。适合“整理这个文件夹”“看这几张图说结论”"
+            "“跑个多步任务”；一句话就能答的简单问题不要派。"
+        ),
+        "level": "exec",
+        "timeout": 140,
+        "params": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": "交给工作区的完整任务描述：目标、涉及的文件或目录路径、期望产出，一次说清楚",
+                },
+                "images": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "要一起看的本地图片绝对路径（可选，最多 6 张）",
+                },
+            },
+            "required": ["task"],
+        },
+    },
 ]
 
 MAX_READ_BYTES = 4 * 1024 * 1024   # read_file 单次最多读这么多字节
@@ -815,4 +841,7 @@ def default_impls():
         "run_python": _impl_run_python,
         "take_screenshot": _impl_take_screenshot,
         "open_path": _impl_open_path,
+        # dsh_task 只有宿主能真跑（要起 DSH 内核），这里只给个明确提示
+        "dsh_task": lambda a: {"ok": False,
+                               "error": "dsh_task 需要由主程序执行（宿主没注入实现）"},
     }
