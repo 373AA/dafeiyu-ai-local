@@ -461,6 +461,24 @@ def _stage() -> pathlib.Path:
     return p
 
 
+def _write_pkg_patch_bundle(name: str, on: bool) -> dict:
+    """只改挂载列表（不动目录）：on=True 插到内核包之前，False 摘掉。"""
+    pkg = _read_pkg()
+    bs = _bundles(pkg)
+    if on:
+        if name not in bs:
+            idx = 0
+            for i, b in enumerate(bs):
+                if b.startswith("@deepseek-ai/"):
+                    idx = i
+            bs.insert(idx, name)
+    else:
+        bs = [b for b in bs if b != name]
+    pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bs
+    _write_pkg(pkg)
+    return {"ok": True, "bundles": bs}
+
+
 def _module_imports(name: str) -> tuple:
     """能不能在 profile 里被 Node 解析并加载（抓缺依赖，不抓服务缺失）。"""
     node = _pick_node()

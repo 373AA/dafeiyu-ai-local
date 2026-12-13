@@ -1866,6 +1866,22 @@ def qq_dsh_install(name=""):
 
 def qq_dsh_toggle(name="", enabled=True):
     try:
+        name = str(name or "").strip()
+        # 市场装的插件现在落在 DSH 工作区（dfyheadless），开关要改那边的 bundles，
+        # 不能写进 dsh_host 名单（那套宿主在本机根本没启动）。
+        try:
+            import dfy_dshwork as _dsw
+            rows = (_dsw.plugins().get("rows") or [])
+            if any((r.get("name") or "") == name for r in rows):
+                if enabled:
+                    if name not in _dsw._bundles(_dsw._read_pkg()):
+                        _dsw._write_pkg_patch_bundle(name, True)
+                    return {"ok": True, "note": "这个插件已在 DSH 工作区启用，跑任务时自动加载"}
+                # 关掉只是从挂载列表摘下来，包还留着，开回来即用（不删目录）
+                _dsw._write_pkg_patch_bundle(name, False)
+                return {"ok": True, "note": "已从 DSH 工作区挂载列表移除（包还在）"}
+        except Exception as _e:
+            _log_api_err(lambda: None, _e)
         import dfy_dsh
         return dfy_dsh.toggle_plugin(name, bool(enabled))
     except Exception as e:
