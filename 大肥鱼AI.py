@@ -3390,7 +3390,9 @@ def plugin_list():
         import dfy_market as _mk
         rows = _mk.installed() or {}
         for name, v in rows.items():
-            on = bool(v.get("host_enabled"))
+            # 工作区（dfyheadless）里的插件没有宿主名单，enabled 字段就是「已挂载」，
+            # 所以两处任一为真都算开着，否则市场装完会显示「已关」。
+            on = bool(v.get("host_enabled") or v.get("enabled"))
             loaded = bool(v.get("loaded"))
             err = (v.get("load_error") or "").strip()
             present = bool(v.get("present"))

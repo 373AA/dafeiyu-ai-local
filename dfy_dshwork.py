@@ -78,7 +78,62 @@ def _profile_model() -> str:
     return ""
 
 
+_DEFAULT_PATCH = """# DSH 工作区（headless）覆盖层。
+# 官方 headless bundle 故意关掉 credentials / authorization（"one-shot jobs use
+# launch-time credentials"），但市场插件（如图像生成）普遍 inject `credentials`，
+# 关着就 pending。这里打开本地凭据 provider：它读 $DSH_HOME/.env 与进程环境，
+# 不带交互 UI，一次性任务也能用。
+- id: credentials
+  disabled: false
+
+- id: agent-default-model
+  config:
+    provider: our-free-model
+    model: deepseek-v4.1-flash-free
+"""
+
+_DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "dsh-our-free-model", "@deepseek-ai/dsh-headless"]
+
+
+def ensure_profile() -> dict:
+    """确保工作区 profile 存在，并且带齐关键覆盖（幂等，可反复调用）。
+
+    dsh_web/dshhome 在 .gitignore 里，重装/换机会丢，所以不能靠手工建一次。
+    """
+    try:
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        if not PROFILE_PKG.exists():
+            _write_pkg({"name": "dsh-profile-" + PROFILE, "private": True,
+                        "dependencies": {},
+                        "dsh": {"profile": {"bundles": list(_DEFAULT_BUNDLES)}}})
+        else:
+            pkg = _read_pkg()
+            if not _bundles(pkg):
+                pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = list(_DEFAULT_BUNDLES)
+                _write_pkg(pkg)
+        cy = PROFILE_DIR / "cordis.yml"
+        if not cy.exists():
+            cy.write_text("[]\n", encoding="utf-8")
+        pf = PROFILE_DIR / "cordis.patch.yml"
+        if not pf.exists():
+            pf.write_text(_DEFAULT_PATCH, encoding="utf-8")
+        else:
+            s = pf.read_text(encoding="utf-8")
+            add = []
+            if "id: credentials" not in s:
+                add.append("- id: credentials\n  disabled: false")
+            if "id: agent-default-model" not in s:
+                add.append("- id: agent-default-model\n  config:\n"
+                           "    provider: our-free-model\n    model: deepseek-v4.1-flash-free")
+            if add:
+                pf.write_text(s.rstrip() + "\n\n" + "\n\n".join(add) + "\n", encoding="utf-8")
+        return {"ok": True, "dir": str(PROFILE_DIR)}
+    except Exception as exc:
+        return {"ok": False, "error": "初始化 profile 失败：%s" % exc}
+
+
 def info() -> dict:
+    ensure_profile()
     return {
         "ok": True,
         "profile": PROFILE,
@@ -217,6 +272,7 @@ def submit(task: str, session_id: str = "") -> dict:
         return {"ok": False, "error": "任务不能为空"}
     if not DSH_BIN.exists():
         return {"ok": False, "error": "DSH 内核不存在：%s" % DSH_BIN}
+    ensure_profile()
     jid = uuid.uuid4().hex[:12]
     job = {"id": jid, "task": task, "sid": session_id or "", "state": "run",
            "steps": [], "answer": "", "error": "", "think": "", "ms": 0, "proc": None}
@@ -405,6 +461,39 @@ def _stage() -> pathlib.Path:
     return p
 
 
+def _module_imports(name: str) -> tuple:
+    """能不能在 profile 里被 Node 解析并加载（抓缺依赖，不抓服务缺失）。"""
+    node = _pick_node()
+    code = ("import(%s).then(()=>process.exit(0),"
+            "e=>{console.error(String((e&&e.message)||e));process.exit(1)})") % json.dumps(name)
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        p = subprocess.run([node, "--input-type=module", "-e", code],
+                           cwd=str(PROFILE_DIR), capture_output=True, text=True,
+                           timeout=60, encoding="utf-8", errors="replace",
+                           creationflags=flags)
+    except Exception as exc:
+        return False, "自检没跑起来：%s" % exc
+    if p.returncode == 0:
+        return True, ""
+    return False, (((p.stderr or "") + (p.stdout or "")).strip()[:400]
+                   or "退出码 %s" % p.returncode)
+
+
+def _rollback(name: str) -> None:
+    """自检没过时把刚装的包整段撤掉（目录进回收站）。"""
+    try:
+        pkg = _read_pkg()
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = \
+            [b for b in _bundles(pkg) if b != name]
+        _write_pkg(pkg)
+    except Exception:
+        pass
+    d = _pkg_dir(name)
+    if d.exists():
+        _to_recycle(d)
+
+
 def install_dir(src: str, mount: bool = True) -> dict:
     """把一个本地插件目录装进当前 profile。"""
     s = pathlib.Path(src)
@@ -451,6 +540,15 @@ def install_dir(src: str, mount: bool = True) -> dict:
         bundles.insert(idx, name)
         pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bundles
         _write_pkg(pkg)
+
+    # 装完做一次「能不能被 Node 解析」自检。tarball 里不带 dependencies，
+    # 缺依赖的包会让整个内核起不来 —— 这里拦掉并回滚，别把工作区搞挂。
+    if needs_mount and mount:
+        good, why = _module_imports(name)
+        if not good:
+            _rollback(name)
+            return {"ok": False, "name": name,
+                    "error": "插件加载自检失败，已自动回滚：%s" % why}
 
     return {
         "ok": True, "name": name, "version": meta.get("version") or "",

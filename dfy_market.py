@@ -598,6 +598,31 @@ def installed():
             "load_error": (st.get("error") or "")[:300] if st else "",
             "description": (meta.get("description") or "")[:200],
         }
+
+    # 再并上 DSH 工作区（dfyheadless profile）里的插件。
+    # 现在安装主路径是 tarball 直落，落在工作区那份 profile 上，
+    # 市场页面必须认它，否则装完还显示「未安装」。
+    try:
+        import dfy_dshwork
+        for row in (dfy_dshwork.plugins().get("rows") or []):
+            nm = row.get("name") or ""
+            if not nm or nm in out:
+                continue
+            out[nm] = {
+                "name": nm,
+                "version": row.get("version") or "",
+                "spec": nm,
+                "present": True,
+                "enabled": bool(row.get("mounted")),
+                "patch_id": "dshwork",
+                "host_enabled": False,
+                "loaded": bool(row.get("mounted")),
+                "load_error": "",
+                "description": row.get("desc") or "",
+                "in_dshwork": True,
+            }
+    except Exception as _e:
+        log("合并 DSH 工作区插件失败（不致命）：%r" % _e, "WARN")
     return out
 
 
@@ -1017,13 +1042,135 @@ def _install_via_engine(cli, spec, name_hint=""):
             "tail": out[-400:]}
 
 
+# ---------------------------------------------------------------- tarball 直落
+#
+# 本机 pnpm 建目录符号链接会 EBADF（管理员也一样），所以「引擎原生安装」在这台
+# 机器上必然失败。绕开它：直接从 registry 下 tarball、解包、按目录装进 DSH 工作
+# 区的 profile。cordis 插件本质是「能 require 到的包 + 一条 bundle 挂载」，不需要 pnpm。
+
+
+def _split_spec(spec):
+    """'@scope/name@1.2.3' / 'name@1.2.3' / 'name' → (name, version|None)。"""
+    s = (spec or "").strip()
+    if not s or s.startswith(("github:", "git+", "http://", "https://", "file:")) or s.startswith("."):
+        return "", None
+    if s.startswith("@"):
+        body = s[1:]
+        if "@" in body:
+            nm, ver = body.rsplit("@", 1)
+            return "@" + nm, ver or None
+        return s, None
+    if "@" in s:
+        nm, ver = s.rsplit("@", 1)
+        return nm, ver or None
+    return s, None
+
+
+def _http_json(url, timeout=25):
+    req = urllib.request.Request(url, headers={"Accept": "application/json",
+                                               "User-Agent": "DaFeiYu/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _download(url, dest, timeout=240, max_mb=300):
+    req = urllib.request.Request(url, headers={"User-Agent": "DaFeiYu/1.0"})
+    total = 0
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as f:
+        while True:
+            chunk = resp.read(262144)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_mb * 1024 * 1024:
+                raise RuntimeError("包太大（超过 %d MB）" % max_mb)
+            f.write(chunk)
+    return total
+
+
+def _install_via_tarball(spec, name_hint=""):
+    name, ver = _split_spec(spec)
+    if not name:
+        return {"ok": False,
+                "error": "这里只认 registry 包名（如 dsh-image-gen）；"
+                         "github: / http 链接请在 DSH 工作区「📦 插件 → 按路径装」里用本地目录"}
+    quoted = urllib.parse.quote(name, safe="@")
+    try:
+        doc = _http_json("%s/%s" % (NPM_REGISTRY.rstrip("/"), quoted))
+    except Exception as exc:
+        return {"ok": False, "error": "查 registry 失败：%s" % exc}
+
+    versions = doc.get("versions") or {}
+    if not ver:
+        ver = (doc.get("dist-tags") or {}).get("latest") or ""
+    if not ver or ver not in versions:
+        return {"ok": False, "error": "registry 上没有 %s@%s" % (name, ver or "latest")}
+
+    dist = versions[ver].get("dist") or {}
+    url = dist.get("tarball") or ""
+    if not url:
+        return {"ok": False, "error": "这个版本没有 tarball 地址"}
+    # 走镜像，别回 npmjs.org（国内基本超时）
+    if "registry.npmjs.org" in url:
+        url = url.replace("registry.npmjs.org", "registry.npmmirror.com")
+
+    stage = os.path.join(_data_root(), "dshwork", "_stage")
+    os.makedirs(stage, exist_ok=True)
+    safe = name.replace("/", "_").replace("@", "")
+    tgz = os.path.join(stage, "%s-%s.tgz" % (safe, ver))
+    try:
+        size = _download(url, tgz)
+    except Exception as exc:
+        return {"ok": False, "error": "下载失败：%s" % exc}
+
+    work = os.path.join(stage, "unpack-%s-%d" % (safe, int(time.time())))
+    r = {"ok": False, "error": "解包失败"}
+    try:
+        import tarfile
+        os.makedirs(work, exist_ok=True)
+        with tarfile.open(tgz, "r:gz") as tf:
+            tf.extractall(work)
+        pkg_dir = os.path.join(work, "package")
+        if not os.path.isdir(pkg_dir):
+            subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
+            pkg_dir = os.path.join(work, subs[0]) if len(subs) == 1 else work
+        import dfy_dshwork
+        r = dfy_dshwork.install_dir(pkg_dir)
+    except Exception as exc:
+        r = {"ok": False, "error": "解包/落地失败：%s" % exc}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            os.remove(tgz)
+        except Exception:
+            pass
+
+    if r.get("ok"):
+        r["engine"] = "tarball"
+        r["from"] = "%s@%s" % (name, ver)
+        r["bytes"] = size
+    return r
+
+
 def install(spec, name_hint=""):
-    """装一个插件。优先走内置引擎原生链路，失败才回退暂存+自测链路。"""
+    """装一个插件。首选 tarball 直落（本机 pnpm 必挂），不行再走引擎 / 暂存链路。"""
     spec = _guarded_spec(spec)
     if not spec:
         return {"ok": False, "error": "安装目标不合法：%s" % (spec or "(空)")}
 
-    # ---------- 首选：内置引擎原生安装（100% 兼容，含 UI 槽位类插件）----------
+    # ---------- 首选：registry tarball → 解包 → 装进 DSH 工作区 profile ----------
+    try:
+        tr = _install_via_tarball(spec, name_hint)
+    except Exception as _e:
+        tr = {"ok": False, "error": "tarball 直落异常：%r" % (_e,)}
+    if tr.get("ok"):
+        tr["need_restart"] = False
+        tr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % "dfyheadless"
+        log("tarball 直落成功：%s（%.1f MB）" % (tr.get("from"), (tr.get("bytes") or 0) / 1048576.0))
+        return tr
+    log("tarball 直落未成功，回退引擎链路：%s" % str(tr.get("error"))[:200], "WARN")
+
+    # ---------- 次选：内置引擎原生安装（100% 兼容，含 UI 槽位类插件）----------
     cli, _root = _find_engine_cli()
     if cli:
         r = _install_via_engine(cli, spec, name_hint)
@@ -1159,6 +1306,18 @@ def uninstall(name):
     if not name or not re.match(r"^(@[a-z0-9-._~]+/)?[a-z0-9-._~]+$", name, re.I):
         return {"ok": False, "error": "包名不合法"}
 
+    # 先看 DSH 工作区（dfyheadless）里有没有它 —— 市场安装的主路径就落在那里
+    try:
+        import dfy_dshwork
+        rows = (dfy_dshwork.plugins().get("rows") or [])
+        if any((r.get("name") or "") == name for r in rows):
+            r = dfy_dshwork.uninstall(name)
+            if r.get("ok"):
+                r["note"] = "已从 DSH 工作区卸载"
+            return r
+    except Exception as _e:
+        log("工作区卸载检查失败：%r" % _e, "WARN")
+
     d = _read_json(PROFILE_PKG, {}) or {}
     deps = dict(d.get("dependencies") or {})
     deps.pop(name, None)
@@ -1230,6 +1389,14 @@ def bring_window():
 
 def open_window():
     """弹市场窗口（单实例）。返回 {ok, pid, already}。"""
+    # 一律走主窗口内嵌市场（和豆包一样在应用里开，不再起独立 pywebview 窗口：
+    # 那个窗口会被主窗口挡住，点击「插件市场」看起来就像没反应）。
+    # 前端收到 embedded=True 会 openPluginHub() + hubShow('market')，用的是同一套 market_* 接口。
+    return {"ok": True, "embedded": True}
+
+
+def _open_window_legacy():
+    """保留原来的独立窗口实现，备用（当前不调用）。"""
     # 安装版（frozen）：没有独立 python.exe 与松散 .py 脚本，子进程方式必然
     # 报「找不到市场窗口脚本」。改走主窗口内嵌市场（同一套 market_* 接口），
     # 前端收到 embedded 后直接切到应用内市场视图。
