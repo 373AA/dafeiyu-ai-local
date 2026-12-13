@@ -82,6 +82,12 @@ _lock = threading.Lock()
 _proc = None
 _url = ""
 
+# 市场 pnpm 探针是"锦上添花"：它要拉起 pnpm 跑一次，最坏 120 秒。
+# 以前它挡在 open_ui 返回之前，点一下要等 40–60 秒才出画面；
+# 现在改成后台线程验，界面先给出去，结论后补（status() 可查）。
+_probe_lock = threading.Lock()
+_probe_state = {"ok": None, "info": {}, "at": 0.0, "busy": False}
+
 
 def _doctor_fix():
     """启动前自愈：只修配置类（不替用户开代理），失败也不阻塞拉起。"""
@@ -206,7 +212,8 @@ def _kill_port():
 def status():
     return {"running": bool(_proc and _proc.poll() is None) or _port_alive(),
             "url": _url if _url else _read_url_from_log(),
-            "port": PORT}
+            "port": PORT,
+            "probe": dict(_probe_state)}
 
 
 def _probe_market():
@@ -296,8 +303,33 @@ def _stop_own():
     _url = ""
 
 
+def _probe_bg(force=False):
+    """后台验一次市场 pnpm，立刻返回。
+
+    结论 5 分钟内有效，force=True 时无条件重验（新拉起的实例必须重验：
+    市场那边把 probe 结果缓存在进程里，重启才会清）。
+    """
+    with _probe_lock:
+        if _probe_state["busy"]:
+            return
+        if (not force) and _probe_state["at"] and time.time() - _probe_state["at"] < 300:
+            return
+        _probe_state["busy"] = True
+
+    def run():
+        okp, info = _probe_market()
+        with _probe_lock:
+            _probe_state.update({"ok": bool(okp), "info": info, "at": time.time(), "busy": False})
+
+    threading.Thread(target=run, daemon=True, name="dfy-dsh-probe").start()
+
+
 def open_ui():
-    """启动（或复用）DSH Web 前端，并验一次市场 pnpm 探针。"""
+    """启动（或复用）DSH Web 前端。
+
+    界面优先：拿到带 token 的地址就立刻返回，市场 pnpm 探针扔后台验
+    （以前它挡在前面，点一下要等 40–60 秒，最坏 120 秒）。
+    """
     global _proc, _url
     with _lock:
         # ① 已有实例能复用就复用（带着 token 的地址就够用，不必重启）
@@ -305,11 +337,9 @@ def open_ui():
             u = _url or _read_url_from_log()
             if u:
                 _url = u
-                okp, info = _probe_market()
-                if okp:
-                    return {"ok": True, "url": u, "reused": True, "marketPnpm": True, "probe": info}
-                # 复用到的实例探针是死的：缓存只有重启才清，停掉重起
-                _stop_own()
+                _probe_bg()
+                return {"ok": True, "url": u, "reused": True,
+                        "marketPnpm": _probe_state["ok"], "probe": _probe_state["info"]}
             # 端口被占但拿不到 token（日志被清过/是别人的实例）→ 只清自己的实例
         if _port_alive():
             _kill_port()
@@ -320,16 +350,10 @@ def open_ui():
         if not res.get("ok"):
             return res
 
-        # ② 拉起后必须验市场探针：false 说明这次启动探针就挂了（缓存不会自愈）
-        okp, info = _probe_market()
-        if not okp:
-            _stop_own()
-            res = _start_once()
-            if not res.get("ok"):
-                return res
-            okp, info = _probe_market()
-        res["marketPnpm"] = okp
-        res["probe"] = info
+        # ② 市场探针后台验：结果写进 _probe_state，status() 可查
+        _probe_bg(force=True)
+        res["marketPnpm"] = _probe_state["ok"]
+        res["probe"] = _probe_state["info"]
         return res
 
 

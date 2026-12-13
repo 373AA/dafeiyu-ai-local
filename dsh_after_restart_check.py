@@ -47,10 +47,22 @@ def doctor():
 
 
 def open_ui():
+    import time
     import dfy_dshui
     r = dfy_dshui.open_ui()
-    ok = bool(r.get("ok")) and bool(r.get("marketPnpm"))
-    return {"ok": ok, "detail": json.dumps({k: v for k, v in r.items() if k != "probe"},
+    ok_port = bool(r.get("ok"))
+    ok_probe = bool(r.get("marketPnpm"))
+    # 市场探针已经改到后台跑（界面先给出去），这里等它出结论，最多 130 秒
+    deadline = time.time() + 130
+    while ok_port and not ok_probe and time.time() < deadline:
+        time.sleep(2)
+        st = dfy_dshui.status().get("probe") or {}
+        if st.get("ok") is not None and not st.get("busy"):
+            ok_probe = bool(st.get("ok"))
+            r["marketPnpm"] = ok_probe
+            r["probe"] = st.get("info")
+            break
+    return {"ok": bool(ok_port and ok_probe), "detail": json.dumps({k: v for k, v in r.items() if k != "probe"},
                                           ensure_ascii=False), "probe": r.get("probe")}
 
 
