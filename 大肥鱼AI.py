@@ -2603,7 +2603,7 @@ def memory_delete(mid):
     save_memory(m)
     return {"ok": True, "left": len(m["items"])}
 
-def memory_update(mid, text=None, kind=None):
+def memory_update(mid, text=None, kind=None, scope=None):
     m = load_memory()
     hit = None
     for x in m["items"]:
@@ -2616,9 +2616,80 @@ def memory_update(mid, text=None, kind=None):
         hit["text"] = str(text).strip()[:120]
     if kind in MEM_KINDS:
         hit["kind"] = kind
+        # 类型换了作用域也要跟着换，否则「项目」记忆会永远挂在一个错的项目上
+        if kind == "project":
+            hit["scope"] = (str(scope) if scope and str(scope).startswith("proj:") else hit.get("scope") or "global")[:60]
+        else:
+            hit["scope"] = "global"
+    elif scope:
+        hit["scope"] = str(scope)[:60]
     hit["ts"] = int(time.time() * 1000)
     save_memory(m)
     return {"ok": True, "item": hit}
+
+def _mem_locked(fn):
+    """记忆的读-改-写必须串行：面板手动改和后端后台提炼撞一起时会互相覆盖。"""
+    def w(*a, **k):
+        with _MEM_LOCK:
+            return fn(*a, **k)
+    w.__name__ = getattr(fn, "__name__", "w")
+    return w
+
+memory_add = _mem_locked(memory_add)
+memory_delete = _mem_locked(memory_delete)
+memory_update = _mem_locked(memory_update)
+
+_mem_vec_cache = {}          # text -> 向量；同一句话只算一次
+
+
+def memory_rank(query, top=8):
+    """语义排序：用本机 embedding 算每条记忆和当前这句话的余弦相似度。
+
+    返回 {"ok":True,"items":[{id,score,kind,scope,ts}]}；
+    模型没起、超时、接口失败一律返回 {"ok":False}，调用方回退字面打分——语义只是加分项，不能成为单点。
+    """
+    try:
+        q = str(query or "").strip()[:300]
+        if not q:
+            return {"ok": False}
+        mem = load_memory()
+        cand = [it for it in mem["items"]
+                if it.get("kind") in ("fact", "topic", "project") and it.get("text")]
+        if not cand:
+            return {"ok": True, "items": []}
+        import hashlib
+        def _k(t):
+            return hashlib.sha1(t.encode("utf-8", "ignore")).hexdigest()
+        need = []
+        for it in cand:
+            t = it["text"]
+            if _k(t) not in _mem_vec_cache and t not in need:
+                need.append(t)
+        import dfy_models as _dm
+        if need:
+            vs = _dm.embed(need, timeout=4)
+            if not vs:
+                return {"ok": False}
+            for t, v in zip(need, vs):
+                _mem_vec_cache[_k(t)] = v
+        qv = _dm.embed([q], timeout=4)
+        if not qv:
+            return {"ok": False}
+        qv = qv[0]
+        qn = sum(a * a for a in qv) ** 0.5
+        out = []
+        for it in cand:
+            v = _mem_vec_cache.get(_k(it["text"]))
+            if not v:
+                continue
+            vn = sum(b * b for b in v) ** 0.5
+            sc = (sum(a * b for a, b in zip(qv, v)) / (qn * vn)) if qn and vn else 0.0
+            out.append({"id": it["id"], "score": round(float(sc), 4), "kind": it.get("kind"),
+                        "scope": it.get("scope") or "global", "ts": it.get("ts") or 0})
+        out.sort(key=lambda x: x["score"], reverse=True)
+        return {"ok": True, "items": out[:max(1, min(20, int(top or 8)))]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 def _sync_pet_memory(mem):
     """把主窗口长期记忆同步进桌宠人格，让两边是同一个大肥鱼。"""
@@ -2684,20 +2755,44 @@ def _mem_clean(line):
     s = re.sub(r"^(?:用户|主人)\s*[：:]\s*", "", s)
     s = re.sub(r"^(?:用户|主人)\s*", "", s)
     s = s.strip(" 　。．.,，")
+    # Qwen3-4B 习惯用第一人称转述用户（「我是一个做 Revit 的…」「我在搞插件」），
+    # 以前直接把「我」开头的整句丢掉，等于白提炼；这里换成「用户」再走后续过滤。
+    if re.match(r"^我(?!们)", s):
+        s = "用户" + s[1:]
     if not (4 <= len(s) <= 60):
         return ""
     if _MEM_JUNK.search(s):
         return ""
     if s.count("：") + s.count(":") >= 1:      # 还剩冒号，多半是对话记录/AI自我叙述
         return ""
-    if re.match(r"^(?:我|你|大肥鱼|大肥)", s):
+    if re.match(r"^(?:你|大肥鱼|大肥)", s):
         return ""
     if _MEM_EVENT.search(s) and not _MEM_PREF.search(s):
         return ""                               # "加班到十点，感到疲惫"这类一次性事件
     if not re.match(r"^[\u4e00-\u9fffA-Za-z]", s):
         return ""
+    if s.startswith(("用户", "主人")):
+        return s[:60]
     return ("用户" + s)[:60]
 
+
+def _mem_grounded(s, conv):
+    """提炼出来的一条，必须在原对话里找得到依据。
+
+    小模型最爱干的事是"补全"——对话里只有「做 Revit 插件」，它能写出「用户是建筑行业工程师，在北京」。
+    这种记忆一旦入库，每轮都会当真事实注入，比不记更糟。这里用字二元组覆盖率兜底：
+    至少两个二元组命中、且覆盖率过 0.3，才算有依据。
+    """
+    core = re.sub(r"^用户", "", str(s or ""))
+    A = _mem_key(core)
+    if not A:
+        return False
+    B = _mem_key(conv)
+    hit = len(A & B)
+    return hit >= 2 and hit / float(len(A)) >= 0.3
+
+
+_MEM_LOCK = threading.RLock()
 
 def reflect_memory(conv_text, model=None, scope="global"):
     """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。
@@ -2705,24 +2800,34 @@ def reflect_memory(conv_text, model=None, scope="global"):
     模型由 dfy_models 的 memory 场景决定（关思考，避免推理吃掉 200 token 名额）。
     每条带类型前缀：P=身份画像、F=长期偏好、T=其他长期事实——注入侧按类型决定给不给。
     """
+    # 主对话和 DSH 工作区可能几乎同时各调一次，两边都是 load→append→save，
+    # 后写的一方才保得住，先写的两条会被整个覆盖掉（实测 global 那两条就是这么没的）。
+    with _MEM_LOCK:
+        return _reflect_memory_locked(conv_text, scope)
+
+def _reflect_memory_locked(conv_text, scope="global"):
     try:
         conv_text = (conv_text or "")[:2500]
         if len(conv_text) < 20:
             return "skip"
         cur = load_memory()
-        facts_now = "；".join(it["text"] for it in cur["items"][-15:])
+        proj_sc = str(scope or "").strip()
+        if not proj_sc.startswith("proj:"):
+            proj_sc = ""
+        # 以前这里把"已记录"的十几条整个塞进 prompt，小模型会把它当模板原样复述一遍（
+        # 12 条旧记忆照抄出来，新的一句没有），去重后 added:0，等于白跑。
+        # 去重本来就有 _mem_sim 兜底，提示词里不再列旧记忆。
         prompt = (
-            "你是大肥鱼的记忆整理器。从下面这段对话里，提炼【值得跨会话长期记住】的关于用户的事实。\n"
-            "只记长期有效的东西：称呼、身份职业、长期偏好、习惯、正在做的项目、重要的人和关系、在意的事。\n"
-            "不要记一次性的事：今天加班到几点、今天很累、今天吃了什么、刚刚说了哪句话、今天聊到哪条新闻。\n"
+            "你是大肥鱼的记忆整理器。从下面这段对话里，提炼值得跨会话长期记住的关于用户的事实。\n"
+            "只记长期有效的东西：身份职业、长期偏好、习惯、正在做的项目、重要的人和关系、在意的事。\n"
+            "不要记一次性的事：今天加班到几点、今天吃了什么、刚刚说了哪句话、今天聊到哪条新闻。\n"
             "只记用户明确说过的事，不要从行为推测偏好（用户说「加班到十点」不等于「用户喜欢十点前睡觉」）。\n"
-            "每行一条，必须以类型前缀开头：\n"
-            "  P| 身份画像：称呼、职业、所在城市、家庭关系\n"
-            "  F| 长期偏好：回复风格、技术栈、做事习惯、明确要求过的规矩\n"
-            "  T| 其他长期事实：正在做的项目、长期关注的方向\n"
-            "每条 10~40 字，不要编号，不要写分析过程，不要复述对话，不要解释你在做什么。\n"
-            "已经记录过的不要重复；如果没有新的长期事实，只输出 NONE。\n"
-            "已记录：" + (facts_now or "无") + "\n\n对话：\n" + conv_text
+            "每行一条，格式严格为「P|事实」「F|事实」「T|事实」：P=身份画像，F=长期偏好或明确要求，T=其他长期事实。\n"
+            "每条必须是用户亲口说过或明确同意的内容；可以压缩措辞，但不许补充、不许推测、不许编造。\n"
+            "不要编号，不要写分析过程，不要复述对话，不要解释你在做什么。\n"
+            "只要对话里出现了上面这些类别的信息就写出来，哪怕只有一条、哪怕很短，不要因为拿不准就输出 NONE。\n"
+            "只写这段对话里新出现的、具体的内容；不要写空泛的通用描述，不要复述常见常识。\n"
+            "如果确实没有任何长期事实，才输出 NONE。\n\n对话：\n" + conv_text
         )
         import dfy_models as _dm
         out = (_dm.chat("memory", [{"role": "user", "content": prompt}]) or "").strip()
@@ -2739,14 +2844,25 @@ def reflect_memory(conv_text, model=None, scope="global"):
             s = _mem_clean(raw)
             if not s:
                 continue
+            if not _mem_grounded(s, conv_text):
+                continue
             # 同一件事说法的细微差别也要算重
             if any(_mem_sim(s, it["text"]) >= 0.62 for it in cur["items"]):
                 continue
             k = kind or _mem_kind_of(s)
+            # 项目对话里提炼出来的东西默认归这个项目——任务细节不外溢，新对话就不会被带偏。
+            # 例外：明确是"人"的属性（称呼、职业身份）才进全局画像。
+            if proj_sc:
+                if k == "profile" and re.search(r"称呼|叫他|叫他为|是.{0,14}(工程师|设计师|程序员|经理|老板|学生|老师|医生)", s):
+                    k, sc = "profile", "global"
+                else:
+                    k, sc = "project", proj_sc
+            else:
+                sc = "global"
             # 画像/偏好重复了也认，但不许堆：同一类超过 12 条就丢最老的
             cur["items"].append({"id": "m%d_%d" % (int(time.time() * 1000), added),
                                  "text": s[:120], "kind": k,
-                                 "scope": (scope or "global")[:60], "tags": [],
+                                 "scope": sc, "tags": [],
                                  "ts": int(time.time() * 1000), "src": "reflect"})
             added += 1
         if added:
@@ -4678,7 +4794,7 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               path_exists,
-              load_memory, save_memory, remember_fact, reflect_memory, memory_add, memory_delete, memory_update, pet_mutter, read_mood,
+              load_memory, save_memory, remember_fact, reflect_memory, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
               get_api_base, cloud_config_get, cloud_config_save, cloud_test,
