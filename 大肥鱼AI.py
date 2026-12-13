@@ -388,6 +388,44 @@ def save_chats(chats):
     except Exception:
         pass
 
+projects_file = os.path.join(os.path.dirname(chats_file), "projects.json")
+
+def load_projects():
+    """项目（豆包式对话分组）：与 chats.json 分开存，避免污染会话数据结构。"""
+    try:
+        with open(projects_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+def save_projects(projects):
+    """整表覆盖写，字段做白名单清洗；写临时文件再替换，避免半截文件。"""
+    try:
+        if not isinstance(projects, list):
+            return "bad"
+        os.makedirs(os.path.dirname(projects_file), exist_ok=True)
+        rows = []
+        for p in projects:
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get("id") or "").strip()
+            if not pid:
+                continue
+            rows.append({
+                "id": pid,
+                "title": str(p.get("title") or "新项目")[:80],
+                "note": str(p.get("note") or "")[:500],
+                "ts": p.get("ts") or 0,
+            })
+        tmp = projects_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rows, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, projects_file)
+        return "ok"
+    except Exception as e:
+        return str(e)
+
 def delete_chat_disk(chat_id):
     """真正从磁盘删除某条对话（前端删除时调用，配合合并式 save）。"""
     try:
@@ -4457,7 +4495,7 @@ window.expose(*([_safe_api(_f) for _f in (
               agent_run, agent_send, agent_cancel,
               dsh_ui_open, dsh_ui_close, dsh_ui_stop, dsh_ui_status, log_ui_error,
               cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, cron_history,
-              load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
+              load_chats, save_chats, delete_chat_disk, load_projects, save_projects, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
