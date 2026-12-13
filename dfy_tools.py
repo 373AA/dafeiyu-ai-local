@@ -1,0 +1,818 @@
+# -*- coding: utf-8 -*-
+"""大肥鱼 工具注册表 —— 后端单一真相源。
+
+为什么要有这个文件
+------------------
+前端 `web/src/modules/tools.ts` 里那份 TOOLS 只是副本：一旦两边的名字、参数、
+风险级别不一致，模型要的 tool 就会执行不到，而且从界面上几乎看不出来。
+这里把 名字 / 说明 / 参数 schema / 风险级别 / 超时 / 审批策略 全部收在一处：
+
+    前端  window.expose 的 tool_schemas()  <- 同一份
+    后端  agent 循环（dfy_agent.py）        <- 同一份
+
+约定
+----
+* name 必须和 cloud_proxy.py 透传的 tool_calls[].function.name 完全一致，别改名。
+* level：read 只读（默认不询问）/ exec 跑代码 / write 落地写文件、开程序。
+* 真正的执行器由宿主注入：execute(name, args, impls)，impls[name] 是
+  callable(args: dict) -> str | dict。宿主不注入时用 default_impls()（纯标准库，
+  够跑通、够测试；生产里用大肥鱼AI.py 里那几个更胖的实现）。
+"""
+import json
+import os
+import threading
+import time
+
+# ---------------------------------------------------------------- 工具清单
+
+TOOLS = [
+    {
+        "name": "read_file",
+        "label": "读文件",
+        "desc": "读取这台电脑上的文本文件（txt/md/py/json/csv/代码等，也支持 PDF 前 20 页）。用户提到具体文件时用它。",
+        "level": "read",
+        "timeout": 20,
+        "params": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "文件的绝对路径，例如 C:\\Users\\me\\Desktop\\笔记.txt"}
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "list_dir",
+        "label": "列目录",
+        "desc": "列出某个目录下的文件和文件夹。不传路径就列桌面。用户问“我桌面有什么”“这个文件夹里都有啥”时用它。",
+        "level": "read",
+        "timeout": 20,
+        "params": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "目录绝对路径，可省略（默认桌面）"}
+            },
+        },
+    },
+    {
+        "name": "web_search",
+        "label": "联网搜索",
+        "desc": "联网搜索最新的网页信息。需要时效性内容（新闻、价格、今天的事）时用它，不要靠记忆编。",
+        "level": "read",
+        "timeout": 30,
+        "params": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "搜索关键词"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "run_python",
+        "label": "跑代码",
+        "desc": "在这台电脑上执行一小段 Python，用来自动化处理文件、算数、批量改名这类活。用户明确要“帮我跑一下”再用。",
+        "level": "exec",
+        "timeout": 40,
+        "params": {
+            "type": "object",
+            "properties": {"code": {"type": "string", "description": "要执行的 Python 代码"}},
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "take_screenshot",
+        "label": "截屏",
+        "desc": "截取当前屏幕，用户问“我屏幕上这是什么”或需要看界面状态时用。",
+        "level": "read",
+        "timeout": 25,
+        "params": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "open_path",
+        "label": "打开",
+        "desc": "用系统默认程序打开一个文件或文件夹。用户说“帮我打开这个”时用。",
+        "level": "write",
+        "timeout": 15,
+        "params": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "文件或文件夹绝对路径"}},
+            "required": ["path"],
+        },
+    },
+]
+
+MAX_READ_BYTES = 4 * 1024 * 1024   # read_file 单次最多读这么多字节
+RUN_PY_SHOW = 3600                 # run_python 回填多少字（4000 上限留余量给提示行）
+RUN_PY_TIMEOUT = 30                # run_python 子进程最多跑多少秒
+LIST_MAX = 200                     # list_dir 最多列多少项
+MAX_RESULT_CHARS = 4000          # 回填给模型的单条工具结果上限
+_LOCK = threading.RLock()
+
+
+def by_name(name):
+    for t in TOOLS:
+        if t["name"] == name:
+            return t
+    return None
+
+
+def schemas():
+    """OpenAI / Basalt 通用的 tools 数组。"""
+    out = []
+    for t in TOOLS:
+        item = {
+            "type": "function",
+            "function": {"name": t["name"], "description": t["desc"]},
+        }
+        if t.get("params"):
+            item["function"]["parameters"] = t["params"]
+        out.append(item)
+    return out
+
+
+def public_list():
+    """给界面用的轻量清单（不带 schema，省得每次渲染都传一大坨）。"""
+    return [{"name": t["name"], "label": t["label"], "level": t["level"]} for t in TOOLS]
+
+
+# ---------------------------------------------------------------- 审批策略
+# policy: ask（非只读的才问）/ auto（全自动）/ deny（非只读的一律拒）
+# trusted: 本次会话已点过“本会话都允许”的工具名
+
+_DATA = {"policy": "ask", "trusted": []}
+
+
+def data_dir():
+    d = os.environ.get("DFY_DATA_DIR")
+    if not d:
+        here = os.path.dirname(os.path.abspath(__file__))
+        d = os.path.join(os.path.dirname(here), "data")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return d
+
+
+def policy_path():
+    return os.path.join(data_dir(), "tools_policy.json")
+
+
+def load_policy():
+    p = policy_path()
+    _DATA.pop("broken", None)
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict) and raw.get("policy") in ("ask", "auto", "deny"):
+                _DATA["policy"] = raw["policy"]
+            _DATA["trusted"] = [str(x) for x in ((raw.get("trusted") if isinstance(raw, dict) else None) or []) if x]
+        except Exception as e:
+            # 文件坏了不能装作没事：保留上一次的策略（首次就是 ask），
+            # 同时把原因挂出来，设置页能看见，不然表现就是「工具全被拒」还查不出为什么
+            _DATA["broken"] = "%s: %s" % (type(e).__name__, e)
+    # trusted 必须复制一份再交出去：调用方（界面/探针）拿到的是同一个 list 的话，
+    # 它一改，进程内的审批状态就被隔空改掉了
+    out = dict(_DATA)
+    out["trusted"] = list(_DATA.get("trusted") or [])
+    return out
+
+
+# 策略文件的「热加载」状态。
+# 病根：ask_allowed / needs_ask 读的是内存 _DATA，而 _DATA 只在 load_policy() 时才从磁盘读。
+# 以前 load_policy 只在前端查策略时调用，于是「手改 tools_policy.json 然后重启」这条路
+# 根本不生效——内存里还是默认的 ask，非只读工具全被拒，看起来像工具坏了。
+_STATE = {"mtime": -1.0, "loaded": False}
+
+
+def _refresh():
+    """文件 mtime 变了就重读。每次判定都调一次，getsat 一次成本可忽略。"""
+    p = policy_path()
+    try:
+        m = os.path.getmtime(p)
+    except Exception:
+        m = 0.0
+    if _STATE["loaded"] and m == _STATE["mtime"]:
+        return
+    _STATE["loaded"] = True
+    _STATE["mtime"] = m
+    load_policy()
+
+
+def save_policy():
+    p = policy_path()
+    try:
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"policy": _DATA["policy"], "trusted": _DATA["trusted"]},
+                      f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+        try:
+            _STATE["mtime"] = os.path.getmtime(p)
+            _STATE["loaded"] = True
+        except Exception:
+            _STATE["loaded"] = False
+        return True
+    except Exception:
+        return False
+
+
+def set_policy(policy):
+    if policy not in ("ask", "auto", "deny"):
+        return False
+    _DATA["policy"] = policy
+    save_policy()
+    return True
+
+
+def trust(name):
+    with _LOCK:
+        if name and name not in _DATA["trusted"]:
+            _DATA["trusted"].append(name)
+    save_policy()
+
+
+def untrust(name):
+    with _LOCK:
+        if name in _DATA["trusted"]:
+            _DATA["trusted"].remove(name)
+    save_policy()
+
+
+def needs_ask(name):
+    _refresh()
+    t = by_name(name)
+    if not t:
+        # 未知工具：放行到 execute 那一步报「没有这个工具」，比伪装成「用户拒绝」诚实
+        return False
+    if t["level"] == "read":
+        return False
+    if _DATA["policy"] == "auto":
+        return False
+    if _DATA["policy"] == "deny":
+        return True
+    return name not in _DATA["trusted"]
+
+
+def decide(name, auto=False, allowed=None):
+    """把「这次放不放行、按哪条规则」一次说清。
+
+    以前只有 ask_allowed 一个布尔：真出了「这步为什么没拦」的问题，
+    只能翻 tools_policy.json 猜。这里把判定过程摊开：
+
+        auto_grant   前端显式全权（工作模式），不看策略
+        allowlist    本次会话用户点过「允许」
+        readonly     只读工具，策略不管
+        policy_auto  策略 auto：一律不问
+        trusted      策略 ask 但在 trusted 清单里
+        unknown      工具不在注册表，放行让 execute 自己报错（比伪装成「用户拒绝」诚实）
+        policy_deny  策略 deny：非只读一律拒绝
+        untrusted    策略 ask 且不在 trusted 里
+    """
+    _refresh()
+    pol = _DATA.get("policy") or "ask"
+    trusted = list(_DATA.get("trusted") or [])
+    t = by_name(name)
+    d = {"allowed": False, "rule": "", "detail": "", "policy": pol,
+         "broken": _DATA.get("broken") or ""}
+    if auto:
+        d.update(allowed=True, rule="auto_grant", detail="工作模式显式全权")
+    else:
+        try:
+            hit = name in set(allowed or ())
+        except Exception:
+            hit = False
+        if hit:
+            d.update(allowed=True, rule="allowlist", detail="本次会话点过允许")
+        elif not t:
+            d.update(allowed=True, rule="unknown", detail="工具不在注册表，留给 execute 报错")
+        elif t["level"] == "read":
+            d.update(allowed=True, rule="readonly", detail="只读工具")
+        elif pol == "auto":
+            d.update(allowed=True, rule="policy_auto", detail="策略 auto：不询问")
+        elif pol == "deny":
+            d.update(allowed=False, rule="policy_deny", detail="策略 deny：非只读一律拒绝")
+        elif name in trusted:
+            d.update(allowed=True, rule="trusted", detail="在 trusted 清单里")
+        else:
+            d.update(allowed=False, rule="untrusted", detail="策略 ask 且不在 trusted 里")
+    if d["broken"]:
+        d["detail"] += "（策略文件损坏，沿用上次：%s）" % d["broken"]
+    return d
+
+
+def ask_allowed(name, auto=False, allowed=None, explain=False):
+    """agent 循环的审批闸门。
+
+    默认返回布尔（老调用方不用改）；explain=True 时返回 decide() 那份说明，
+    让调用方能把「按哪条规则判的」带进事件和审计。
+
+    需要问的一律返回 False（agent 循环会发 deny 事件），不做界面弹窗——
+    界面弹窗那条路是旧 pump，不走这里。
+    """
+    d = decide(name, auto=auto, allowed=allowed)
+    return d if explain else bool(d["allowed"])
+
+
+# ---------------------------------------------------------------- 执行
+
+def _as_text(v):
+    """把各种返回值压成给模型看的字符串，并截断。"""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        s = v
+    elif isinstance(v, dict):
+        # 常见的 {name, text} / {ok, content} 先挑最能读的字段
+        for k in ("text", "content", "result", "output"):
+            if isinstance(v.get(k), str) and v[k].strip():
+                s = v[k]
+                break
+        else:
+            s = json.dumps(v, ensure_ascii=False)
+    else:
+        try:
+            s = json.dumps(v, ensure_ascii=False)
+        except Exception:
+            s = str(v)
+    s = s.strip()
+    if len(s) > MAX_RESULT_CHARS:
+        s = s[:MAX_RESULT_CHARS] + "\n…（已截断，共 %d 字）" % len(s)
+    return s
+
+
+def _run_limited(fn, args, tmo):
+    """在守护线程里跑工具，最多等 tmo 秒。返回 (结果, 是否超时)。
+
+    为什么要线程：工具里有 urlopen / subprocess / 读大文件，任何一个都可能永远不返回。
+    而 agent 循环是单线程的——一次卡住就是「大肥鱼一直在想」，取消按钮也点不动。
+
+    为什么用 threading 而不是 ThreadPoolExecutor：后者的工作线程会在解释器退出时被 join，
+    一个卡死的工具会连带整个进程退不出去。守护线程不会。
+
+    超时后线程不会被强杀（Python 没有这个能力），它会继续在后台跑完。
+    所以这里的语义是「放弃等待」，不是「停止执行」——审计里照实写 timeout。
+    """
+    box = {}
+
+    def _work():
+        try:
+            box["v"] = fn(args)
+        except BaseException as e:      # 工具里连 SystemExit 都别想带走整个循环
+            box["e"] = e
+
+    th = threading.Thread(target=_work, daemon=True)
+    th.start()
+    th.join(tmo)
+    if th.is_alive():
+        return None, True
+    if "e" in box:
+        raise box["e"]
+    return box.get("v"), False
+
+
+def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
+    """跑一个工具，永远返回 {"ok":bool,"content":str,"ms":int,"error":str}，不抛。
+
+    每次调用都会往审计日志里落一行（只记录不拦截，见 dfy_audit.py）：
+    source 只是给日志标个来源（agent / legacy-pump / probe），不影响执行。
+
+    timeout：None 用工具自己在 TOOLS 里声明的值，0 表示不限时（老行为）。
+    声明了不生效是这个函数之前的毛病——六个工具都写了 timeout，一个也没用上。
+    """
+    t0 = time.time()
+    t = by_name(name)
+    if not t:
+        _audit(name, args, False, 0, source, "未知工具")
+        return {"ok": False, "content": "", "ms": 0, "error": "未知工具：%s" % name}
+    if cancel is not None and cancel.is_set():
+        _audit(name, args, False, 0, source, "cancelled")
+        return {"ok": False, "content": "（已取消）", "ms": 0, "error": "cancelled"}
+    if not isinstance(args, dict):
+        args = {}
+    table = impls if impls is not None else default_impls()
+    fn = table.get(name)
+    if not fn:
+        _audit(name, args, False, 0, source, "没有执行器")
+        return {"ok": False, "content": "", "ms": 0, "error": "工具没有执行器：%s" % name}
+    tmo = timeout if timeout is not None else t.get("timeout")
+    try:
+        if tmo and float(tmo) > 0:
+            raw, timed_out = _run_limited(fn, args, float(tmo))
+            if timed_out:
+                ms = int((time.time() - t0) * 1000)
+                note = "timeout(>%ss)" % tmo
+                _audit(name, args, False, ms, source, note)
+                return {"ok": False, "ms": ms, "error": note,
+                        "content": "（%s 超过 %s 秒没返回，已放弃等待）" % (t["label"], tmo)}
+        else:
+            raw = fn(args)
+        out = _as_text(raw)
+        ms = int((time.time() - t0) * 1000)
+        _audit(name, args, True, ms, source, "", len(out))
+        res = {"ok": True, "content": out, "ms": ms, "error": ""}
+        # 工具能顺带回一张图（现在只有 take_screenshot）：不塞进 content，
+        # 单独挂在 image 上，由 agent 循环决定怎么让模型「看见」。
+        _img = raw.get("image") if isinstance(raw, dict) else None
+        if isinstance(_img, str) and _img.strip():
+            res["image"] = _img.strip()
+        return res
+    except Exception as e:                      # 工具炸了也不能拖垮循环
+        ms = int((time.time() - t0) * 1000)
+        _audit(name, args, False, ms, source, "%s: %s" % (type(e).__name__, e))
+        return {"ok": False, "content": "", "ms": ms,
+                "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _audit(name, args, ok, ms, source, error="", chars=0, extra=None):
+    """审计是旁路：模块没装 / 出任何问题都不许影响执行。"""
+    try:
+        import dfy_audit
+        dfy_audit.record(name, args, ok=ok, ms=ms, source=source,
+                         error=error, content_chars=chars, extra=extra)
+    except Exception:
+        pass
+
+
+def record_event(name, args, ok=False, source="agent", error="", extra=None):
+    """记一次「没真正执行」的决定：被拒、被跳过、被取消。
+
+    审计要的是「它到底想动什么」，所以拒绝和重复跳过也必须留痕——
+    否则日志里只有跑成的那些，看起来像模型从来没试过危险动作。
+
+    extra 用来放「按哪条规则判的」（见 decide），出问题时能回答
+    「这一步为什么没拦」，而不是翻策略文件猜。
+    """
+    _audit(name, args, ok, 0, source, error, extra=extra)
+
+
+# ---------------------------------------------------------------- 纯标准库实现
+# 生产里由 大肥鱼AI.py 注入它那几个（支持 PDF、插件、托盘截图）的实现，
+# 这里只保证“不依赖主程序也能跑通”，方便单测和探针。
+
+def _human(n):
+    if n >= 1048576:
+        return "%.1fMB" % (n / 1048576.0)
+    if n >= 1024:
+        return "%.0fKB" % (n / 1024.0)
+    return "%dB" % n
+
+
+def _impl_read_file(args):
+    path = str(args.get("path") or "").strip().strip('"')
+    if not path:
+        return "（没给路径）"
+    if not os.path.exists(path):
+        return "（文件不存在：%s）" % path
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+            text = "\n".join((p.extract_text() or "") for p in PdfReader(path).pages[:20])
+            return {"name": os.path.basename(path), "text": text}
+        except Exception as e:
+            return "[PDF 读取失败: %s]" % e
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(min(size, MAX_READ_BYTES))
+        # 编码先看 BOM：Windows 记事本存 UTF-16 很常见，按 utf-8 读就是满屏乱码
+        enc = "utf-8"
+        if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            enc = "utf-16"
+        elif head[:3] == b"\xef\xbb\xbf":
+            enc = "utf-8-sig"
+        # 没有 BOM 又含 NUL：二进制文件读进来只会是乱码，早说一句比让模型猜好
+        elif b"\x00" in head[:8192]:
+            return {"name": os.path.basename(path),
+                    "text": "（这不是文本文件：%s，%s）" % (os.path.basename(path), _human(size))}
+        text = head.decode(enc, "ignore")
+        if size > MAX_READ_BYTES:
+            # 提示必须放最前面：结果回填时会在 4000 字处截断，放末尾等于没说
+            text = ("【大文件：只读了前 %s / 共 %s。要看全文请让人用「跑代码」分段读或先筛关键词】\n"
+                    % (_human(MAX_READ_BYTES), _human(size)) + text)
+        return {"name": os.path.basename(path), "text": text}
+    except Exception as e:
+        return "[读取失败: %s]" % e
+
+
+def _impl_list_dir(args):
+    path = str(args.get("path") or "").strip().strip('"')
+    if not path:
+        path = os.path.join(os.path.expanduser("~"), "Desktop")
+    path = os.path.abspath(path)
+    if not os.path.isdir(path):
+        return "（路径不存在：%s）" % path
+    items = []
+    more = False
+    try:
+        # 用 scandir 边迭代边取，够数就停：os.listdir 会把几十万项的目录整个枚举一遍
+        with os.scandir(path) as it:
+            for e in it:
+                if len(items) >= LIST_MAX:
+                    more = True
+                    break
+                try:
+                    if e.is_dir():
+                        items.append("[文件夹] " + e.name)
+                    else:
+                        sz = e.stat().st_size
+                        items.append("%s (%.1fMB)" % (e.name, sz / 1048576.0) if sz >= 1048576
+                                     else "%s (%.0fKB)" % (e.name, sz / 1024.0) if sz >= 1024
+                                     else "%s (%dB)" % (e.name, sz))
+                except Exception:
+                    items.append(e.name)
+    except Exception as e:
+        return "[列目录失败: %s]" % e
+    items.sort()
+    head = "目录：%s\n%s\n" % (path, ("共%d项以上，只列前%d项：" % (LIST_MAX, LIST_MAX)) if more
+                              else ("共%d项：" % len(items)))
+    return head + "\n".join(items)
+
+
+def _impl_run_python(args):
+    import subprocess
+    import sys
+    import tempfile
+    code = str(args.get("code") or "")
+    if not code.strip():
+        return "（没给代码）"
+    # 输出落到临时文件再限量读回：print 一百万行不该把进程撑爆，
+    # 超时被杀时也能把已经吐出来的部分交回去，不至于白跑一场。
+    # 回填上限 4000 字（_as_text），这里主动截到 3600 并自己报总量，
+    # 免得提示行被外面的截断吃掉。
+    timed_out = False
+    rc = 0
+    with tempfile.TemporaryFile() as fo:
+        try:
+            p = subprocess.run([sys.executable, "-c", code], stdout=fo,
+                               stderr=subprocess.STDOUT, timeout=RUN_PY_TIMEOUT)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        fo.seek(0, os.SEEK_END)
+        total = fo.tell()
+        fo.seek(0)
+        raw = fo.read(RUN_PY_SHOW * 4)
+    body = raw.decode("utf-8", "ignore").strip()
+    cut = total > len(raw) or len(body) > RUN_PY_SHOW
+    if len(body) > RUN_PY_SHOW:
+        body = body[:RUN_PY_SHOW]
+    head = ""
+    if rc != 0:
+        head += "[退出码 %d]\n" % rc
+    if timed_out:
+        head += "【超过 %d 秒被终止，以下是已产生的内容】\n" % RUN_PY_TIMEOUT
+    if cut:
+        head += "【输出共 %s，这里只显示前 %d 字】\n" % (_human(total), RUN_PY_SHOW)
+    if not head and not body:
+        return "[执行完成，无输出]"
+    return head + body
+
+
+def _http_get(url, timeout=15):
+    """先直连，失败再走系统代理重试一次。
+
+    实测这台机器直连 DDG 是通的（0.8 秒），但网络环境会变，
+    代理 127.0.0.1:7897 是已知能出墙的那条路，当兜底用。
+    """
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "ignore")
+    except Exception:
+        proxy = urllib.request.ProxyHandler({
+            "http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        return urllib.request.build_opener(proxy).open(req, timeout=timeout).read().decode("utf-8", "ignore")
+
+
+def _ddg_hits(html, limit=6):
+    """从 DuckDuckGo lite 页面里抠出 (标题, 链接, 摘要)。
+
+    为什么要结构化：这个页面是张 <table>，导航区和结果区混排，光是地区下拉列表
+    就有 "All Regions Argentina Australia Austria ..." 上千字。整页去标签转纯文本的话，
+    前 3000 字全是导航，真正的搜索结果一个字都露不出来——这就是「联网搜索·2 字」的来历。
+    好在结果项有固定 class：result-link（含 href）和 result-snippet。
+    """
+    import html as _html
+    import re
+    import urllib.parse as _up
+
+    def clean(s):
+        s = re.sub(r"<[^>]+>", "", s or "")
+        s = _html.unescape(s).replace("\xa0", " ")
+        return re.sub(r"\s+", " ", s).strip()
+
+    def unwrap(u):
+        u = _html.unescape(u or "")
+        if "uddg=" in u:
+            try:
+                q = _up.parse_qs(_up.urlparse(u if u.startswith("http") else "https:" + u).query)
+                if q.get("uddg"):
+                    return q["uddg"][0]
+            except Exception:
+                pass
+        return u if u.startswith("http") else "https:" + u
+
+    titles = []
+    for m in re.finditer(r"<a\b([^>]*?)class=['\"]result-link['\"]([^>]*)>(.*?)</a>", html, re.S):
+        attrs = (m.group(1) or "") + " " + (m.group(2) or "")
+        hm = re.search(r"href=[\"']([^\"']+)[\"']", attrs)
+        titles.append((clean(m.group(3)), unwrap(hm.group(1)) if hm else ""))
+    snips = [clean(x) for x in re.findall(
+        r"<td[^>]*class=['\"]result-snippet['\"][^>]*>(.*?)</td>", html, re.S)]
+
+    hits = []
+    for i, (title, url) in enumerate(titles[:limit]):
+        if not title:
+            continue
+        snip = snips[i] if i < len(snips) else ""
+        if len(snip) > 220:
+            snip = snip[:220] + "…"
+        hits.append((title, url, snip))
+    return hits
+
+
+def _bing_hits(html, limit=6):
+    """从 Bing 结果页抠 (标题, 链接, 摘要)。
+
+    为什么主源用 Bing 不用 DuckDuckGo：实测 DDG lite 连着请求两次就弹
+    「Select all squares containing a duck」的反爬挑战，第二问必空；
+    Bing 国内直连 0.4 秒、稳定给 10 条 b_algo。
+    """
+    import html as _html
+    import re
+
+    def clean(s):
+        s = re.sub(r"<[^>]+>", "", s or "")
+        s = _html.unescape(s).replace("\xa0", " ")
+        return re.sub(r"\s+", " ", s).strip()
+
+    hits = []
+    for part in re.split(r'<li class="b_algo"', html)[1:]:
+        m = re.search(r'<h2[^>]*>.*?<a[^>]+href="(http[^"]+)"[^>]*>(.*?)</a>', part, re.S)
+        if not m:
+            continue
+        title = clean(m.group(2))
+        if not title:
+            continue
+        url = _html.unescape(m.group(1))
+        sm = re.search(r"<p[^>]*>(.*?)</p>", part, re.S)
+        snip = clean(sm.group(1)) if sm else ""
+        if len(snip) > 220:
+            snip = snip[:220] + "…"
+        hits.append((title, url, snip))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _norm_hits(raw, limit=6):
+    """把 ddgs 的返回规范成 (标题, 链接, 摘要)，顺手剔掉不能点的。"""
+    out = []
+    for r in raw or []:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("href") or r.get("url") or "")
+        title = str(r.get("title") or "").strip()
+        # brave 这类引擎给的是 /go/v1/xxxx 跳转链，点不开，丢掉
+        if not title or not url.startswith("http"):
+            continue
+        body = " ".join(str(r.get("body") or "").split())
+        if len(body) > 220:
+            body = body[:220] + "…"
+        out.append((title, url, body))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _search_via_ddgs(query, limit=6):
+    """用 ddgs 检索。
+
+    为什么不自己解析 HTML 了：搜索引擎一改版，正则就静默归零，而且各家的
+    反爬方式还不一样（DDG 连请求两次就弹验证码）。ddgs 是 duckduckgo_search
+    改名后的 metasearch 库，引擎解析坏了它发新版，我们不用跟着改正则。
+    实测 backend="bing" 2.8 秒给 5 条真实 URL；duckduckgo/mojeek 当天被限流
+    返回空——所以按 bing → duckduckgo → brave 顺序试，谁先出结果用谁。
+    """
+    try:
+        from ddgs import DDGS
+    except Exception:
+        return []
+    for backend in ("bing", "duckduckgo", "brave"):
+        try:
+            raw = DDGS(timeout=12).text(query, max_results=limit, backend=backend)
+        except Exception:
+            continue
+        hits = _norm_hits(raw, limit)
+        if hits:
+            return hits
+    return []
+
+
+def _fmt_hits(src, hits):
+    lines = ["（%s，%d 条）" % (src, len(hits))]
+    for i, (title, link, snip) in enumerate(hits, 1):
+        lines.append("%d. %s\n   %s" % (i, title, link))
+        if snip:
+            lines.append("   " + snip)
+    return "\n".join(lines)
+
+
+def _search_v2(query, n=8):
+    """新检索链路：多引擎采集 → 相关性打分 → 垃圾过滤 → 补正文。
+
+    为什么换掉 ddgs 单引擎：查「国产 CAD 二次开发 招聘」时 Bing 给的
+    全是「国产剧集在线观看」这类 SEO 影视站，一条招聘信息都没有。
+    单引擎决定上限，而且拿到什么返回什么、完全不判断相关性。
+    新链路把 360 + Bing + ddgs 一起抓，按查询词命中率打分，娱乐站直接丢，
+    最后给前两条补上页面正文，模型才有东西可用。
+    出任何问题都返回空串，让调用方退回老链路——搜索是常用工具，
+    不能因为新模块挂了就整体不可用。
+    """
+    try:
+        import dfy_search as S
+    except Exception:
+        try:
+            import sys
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import dfy_search as S
+        except Exception:
+            return ""
+    try:
+        hits = S.search(query, n=n, timeout=9)
+        if not hits:
+            return ""
+        S.enrich(hits, top=2, max_chars=650, timeout=8)
+        txt = S.format_hits(hits, header="（联网搜索：%s，%d 条）" % (query, len(hits)))
+    except Exception:
+        return ""
+    if len(txt) > 3600:                      # 工具层 4000 字硬截断，这里留点余量
+        txt = txt[:3600].rstrip() + "\n…[结果过长已截断]"
+    return txt
+
+
+def _impl_web_search(args):
+    """注意：界面里跑的不是这个函数。
+
+    主程序 `_agent_impls()` 用自己那份 `web_search()` 覆盖了本实现，
+    所以真实调用链是 `大肥鱼AI.web_search → _dfy_search_hits → dfy_search`。
+    本函数只在「别的 agent 直接调 dfy_tools.execute」时才生效，
+    两份逻辑保持同源（都走 dfy_search），别只改一边。
+    """
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return "（没给关键词）"
+    import urllib.parse
+
+    # 开关：DFY_SEARCH_V2=0 退回旧链路，方便出问题时一行切回去
+    if os.environ.get("DFY_SEARCH_V2", "1") != "0":
+        txt = _search_v2(query)
+        if txt:
+            return txt
+
+    hits = _search_via_ddgs(query)
+    if hits:
+        return _fmt_hits("ddgs", hits)
+
+    # ddgs 没装 / 三个引擎全挂：退回自己直抓 Bing 首页结果
+    try:
+        html = _http_get("https://cn.bing.com/search?setlang=zh-CN&q=" + urllib.parse.quote(query))
+        hits = _bing_hits(html)
+        if hits:
+            return _fmt_hits("Bing 直抓", hits)
+    except Exception as e:
+        err = "%s: %s" % (type(e).__name__, e)
+        return "[搜索没有返回结果] ddgs 无结果；Bing 直抓失败（%s）。可以换个说法再搜，或直接给个网址让我去读。" % err
+
+    return "[搜索没有返回结果] ddgs 与 Bing 直抓都没拿到结果。可以换个说法再搜，或直接给个网址让我去读。"
+
+
+def _impl_take_screenshot(args):
+    try:
+        from PIL import ImageGrab
+        p = os.path.join(os.environ.get("TEMP") or ".", "dfy_tool_shot_%d.png" % int(time.time()))
+        ImageGrab.grab(all_screens=True).save(p)
+        return "截图已保存：%s" % p
+    except Exception as e:
+        return "[截图失败: %s]" % e
+
+
+def _impl_open_path(args):
+    path = str(args.get("path") or "").strip().strip('"')
+    if not path or not os.path.exists(path):
+        return "（路径不存在：%s）" % path
+    os.startfile(path)                       # noqa: S606 - 明确就是要在本机打开
+    return "已用默认程序打开：%s" % path
+
+
+def default_impls():
+    return {
+        "read_file": _impl_read_file,
+        "list_dir": _impl_list_dir,
+        "web_search": _impl_web_search,
+        "run_python": _impl_run_python,
+        "take_screenshot": _impl_take_screenshot,
+        "open_path": _impl_open_path,
+    }

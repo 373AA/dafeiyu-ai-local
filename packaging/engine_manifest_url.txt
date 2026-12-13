@@ -1,0 +1,1 @@
+https://gitee.com/liu-xingyuec/dafeiyu-ai-local/releases/download/engine-v0.2.2-rc.2/manifest.json

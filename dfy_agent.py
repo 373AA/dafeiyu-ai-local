@@ -1,0 +1,391 @@
+# -*- coding: utf-8 -*-
+"""大肥鱼 agent 循环 —— 把“模型要工具 → 执行 → 回填 → 再问”这段逻辑搬到后端。
+
+为什么搬
+--------
+现在这段循环跑在前端 JS（web/src/modules/tools.ts 的 pump）。它的毛病是：
+任何一次渲染异常、页面刷新、WebView2 重载，循环就断在半路，界面留下一个
+“工具跑着”的僵尸气泡；而且工具是否可用取决于页面有没有加载对脚本。
+放后端后，前端只负责把事件画出来，断了也只是少几条界面更新。
+
+用法（不绑定任何传输层）
+------------------------
+    from dfy_agent import run
+    def chat(messages, tools):        # 你自己实现：POST 到 11435 /api/chat
+        return {"role": "assistant", "content": "...", "tool_calls": [...]}
+    r = run(messages, chat, impls=..., ask=lambda name, args: True)
+    print(r["answer"])
+
+约定
+----
+* chat 收到的 messages 是 ollama 风格；返回的 message 也按 ollama 风格解析，
+  但 OpenAI 风格的 tool_calls（arguments 是 JSON 字符串、带 id）同样能吃。
+* ask(name, args) -> bool：仅当 dfy_tools.needs_ask(name) 为真时调用；
+  不给 ask 就等于“一律拒绝”，避免无人值守时偷偷跑代码。
+"""
+import json
+import threading
+import time
+
+import dfy_tools as T
+
+
+def _parse_calls(msg):
+    """把 message.tool_calls 统一成 [{"name":str,"args":dict,"id":str}]。"""
+    out = []
+    for c in (msg.get("tool_calls") or []):
+        if not isinstance(c, dict):
+            continue
+        fn = c.get("function") if isinstance(c.get("function"), dict) else c
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        raw = fn.get("arguments", fn.get("args", {}))
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw) if raw.strip() else {}
+            except Exception:
+                raw = {"_raw": raw}
+        if not isinstance(raw, dict):
+            raw = {}
+        out.append({"name": name, "args": raw, "id": str(c.get("id") or "")})
+    return out
+
+
+def _tool_msg(name, content, call_id=""):
+    m = {"role": "tool", "tool_name": name, "content": content}
+    if call_id:
+        m["tool_call_id"] = call_id
+    return m
+
+
+def _image_msg(name, b64):
+    """工具顺带回的图，折成一条 user 多模态消息接在工具结果后面。
+
+    为什么不塞进 role:"tool"：Ollama / Basalt 的 images 只认 user 消息，
+    挂在工具消息上会被直接忽略——模型就会说「我只看得到路径」。
+    """
+    return {"role": "user",
+            "content": "（上面 %s 的结果里带了一张图，就附在这一条里。"
+                       "直接看这张图回答，不要说你看不到画面。）" % name,
+            "images": [b64]}
+
+
+# 回传给界面用的消息裁剪：一条工具输出动辄上万字，原样塞进 JSON 会拖慢整轮响应。
+# 只保留「复现这一轮要用到的字段」，content 超长就截断并留标记，别悄悄丢结构。
+PUBLIC_KEEP = ("role", "content", "tool_name", "tool_call_id", "tool_calls", "name")
+
+
+def public_messages(msgs, cap=20000):
+    """把内部 messages 复制一份「可安全回传」的版本。
+
+    * 每条只留 PUBLIC_KEEP 里的键，其它内部字段不带出去
+    * content 超过 cap 就截断，末尾加「…（已截断 N 字）」
+    * 返回新的 list/dict，调用方原 messages 一个字节都不会被动
+    """
+    out = []
+    for m in (msgs or []):
+        if not isinstance(m, dict):
+            continue
+        row = {}
+        for k in PUBLIC_KEEP:
+            if k in m:
+                row[k] = m[k]
+        c = row.get("content")
+        if isinstance(c, str) and len(c) > cap:
+            row["content"] = c[:cap] + "…（已截断 %d 字）" % (len(c) - cap)
+            row["truncated"] = len(c) - cap
+        # 回填的图（base64 动辄几百 KB）不往界面传：换成一句占位，
+        # 否则一整轮响应光图片就能上兆。模型侧的原消息不受影响。
+        if m.get("images"):
+            row["content"] = "[已回填截图] " + str(row.get("content") or "")
+            row["has_image"] = True
+        out.append(row)
+    return out
+
+
+def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
+               on_event=None, cancel=None, ask=None):
+    """带流式的版本：每轮边收边把字吐给 on_event("delta")，工具照旧后端执行。
+
+    chat_stream(msgs, tools, on_delta) -> 最终 message dict
+        调用方在 on_delta(text) 里把增量交出去（界面上就是打字机效果）。
+    """
+    msgs = [dict(m) for m in messages]
+    tool_schemas = tools if tools is not None else T.schemas()
+    cancel = cancel or threading.Event()
+    steps = []
+    seen = set()
+    stopped = ""
+
+    def emit(kind, **kw):
+        if on_event:
+            try:
+                on_event(kind, kw)
+            except Exception:
+                pass
+
+    # LLM 挂了不能把「已经吐出去的字」一起带走：用户屏幕上已经有半句话，
+    # 这时候抛异常上去，界面只拿到一个 error，前面那段就凭空消失了。
+    #
+    # 从第八十五块起「半句话」由传输层负责（StreamBroken.partial），这里只留一份
+    # 兜底：调用方给的自定义 chat_stream 可能不抛 StreamBroken，那就用 on_delta 攒的。
+    # 注意 acc 每轮要清空——多步工具循环里，第二轮挂掉时它不能还揣着第一轮的字。
+    acc = []
+
+    def push_delta(t):
+        acc.append(t)
+        emit("delta", text=t)
+
+    llm_error = ""
+    carried_text = ""
+    for i in range(max_steps + 1):
+        if cancel.is_set():
+            stopped = "cancelled"
+            break
+        acc.clear()
+        try:
+            raw = chat_stream(msgs, tool_schemas, push_delta)
+        except Exception as e:                  # 云代理 502 / 超时 / 连接被拒
+            # 传输层给的 partial 更权威：它是在解析循环里攒的，
+            # on_delta 那一路可能因界面没就绪而少几段。
+            part = getattr(e, "partial", None)
+            name = getattr(e, "err_name", type(e).__name__)
+            text = getattr(e, "err_text", str(e))
+            llm_error = ("%s: %s" % (name, text)).strip(": ").strip()
+            emit("error", error=llm_error)
+            stopped = "llm_error"
+            carried_text = part if isinstance(part, str) and part else "".join(acc)
+            break
+        # None 和 {} 要分开：None 是「它没回话」，{} 是「回了个空」。
+        # 原来的 `or {}` 把两者抹平，None 会被当成正常结束。
+        if raw is None:
+            stopped = "bad_reply"
+            break
+        reply = raw
+        if not isinstance(reply, dict):
+            stopped = "bad_reply"
+            break
+        reply.setdefault("role", "assistant")
+        msgs.append(reply)
+        if cancel.is_set():                 # 用户在等模型时按了停止：这段回复也算数
+            stopped = "cancelled"
+            break
+        calls = _parse_calls(reply)
+        if not calls:
+            stopped = "done"
+            break
+        if i >= max_steps:
+            stopped = "max_steps"
+            break
+
+        for c in calls:
+            if cancel.is_set():
+                stopped = "cancelled"
+                break
+            key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
+            if key in seen:
+                # 跳过也要落审计：日志里只有跑成的那些，看起来才像模型从没试过危险动作
+                T.record_event(c["name"], c["args"], False, "agent", "repeat")
+                msgs.append(_tool_msg(c["name"],
+                                      "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
+                                      c["id"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
+                emit("skip", name=c["name"], args=c["args"])
+                continue
+            seen.add(key)
+
+            allowed = True
+            rule = ""
+            why = ""
+            if T.needs_ask(c["name"]):
+                dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
+                if isinstance(dec, dict):
+                    allowed = bool(dec.get("allowed"))
+                    rule = str(dec.get("rule") or "")
+                    why = str(dec.get("detail") or "")
+                else:                       # 老调用方只回布尔，别硬拆
+                    allowed = bool(dec)
+                    rule = "granted" if allowed else "denied"
+                emit("ask", name=c["name"], args=c["args"], allowed=allowed,
+                     rule=rule, why=why)
+                if not allowed:
+                    # 拒绝也要说清按哪条判的：以后问「这步为什么没拦」有据可查
+                    T.record_event(c["name"], c["args"], False, "agent", "denied",
+                                   extra={"rule": rule, "why": why})
+                    msgs.append(_tool_msg(c["name"],
+                                          "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
+                                          c["id"]))
+                    steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                                  "content": "用户拒绝", "ms": 0, "ask": "deny",
+                                  "rule": rule})
+                    emit("deny", name=c["name"], args=c["args"], rule=rule, why=why)
+                    continue
+
+            if not rule:
+                # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
+                # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
+                try:
+                    _d0 = T.decide(c["name"])
+                    rule = str(_d0.get("rule") or "")
+                    why = str(_d0.get("detail") or "")
+                except Exception:
+                    pass
+            emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
+            r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
+            body = r["content"] if r["ok"] else ("[工具出错] " + (r["error"] or "未知错误"))
+            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
+            if r.get("image"):
+                msgs.append(_image_msg(c["name"], r["image"]))
+                emit("image", name=c["name"])
+            steps.append({"name": c["name"], "args": c["args"], "ok": r["ok"],
+                          "content": body, "ms": r["ms"], "ask": "auto",
+                          "rule": rule})
+            emit("result", name=c["name"], ok=r["ok"], ms=r["ms"],
+                 content=(body or "")[:2000])
+        if stopped == "cancelled":
+            break
+
+    answer = ""
+    if stopped == "llm_error":
+        # 「半句话」优先取传输层给的 partial，再退 on_delta 攒的那份。
+        answer = carried_text.strip() or "".join(acc).strip()
+    elif msgs and msgs[-1].get("role") == "assistant":
+        answer = str(msgs[-1].get("content") or "")
+    return {"answer": answer, "messages": msgs, "steps": steps,
+            "stopped": stopped or "unknown", "error": llm_error}
+
+
+def run(messages, chat, tools=None, impls=None, max_steps=4,
+        on_event=None, cancel=None, ask=None):
+    """跑一轮完整对话（可能包含多次工具调用）。
+
+    返回：
+        {"answer": 最终文本, "messages": 含工具回填的完整消息列表,
+         "steps": [{name,args,ok,content,ms,ask}], "stopped": 原因}
+    """
+    msgs = [dict(m) for m in messages]
+    tool_schemas = tools if tools is not None else T.schemas()
+    cancel = cancel or threading.Event()
+    steps = []
+    seen = set()
+    stopped = ""
+    llm_error = ""
+
+    def emit(kind, **kw):
+        if on_event:
+            try:
+                on_event(kind, kw)
+            except Exception:
+                pass
+
+    for i in range(max_steps + 1):
+        if cancel.is_set():
+            stopped = "cancelled"
+            break
+        emit("request", step=i, messages=len(msgs))
+        try:
+            raw = chat(msgs, tool_schemas)
+        except Exception as e:
+            # 非流式没有 partial，但调用方给的 chat 也可能抛 StreamBroken——
+            # 同样按「错误名 + 原文」拼，别把类名换掉。
+            name = getattr(e, "err_name", type(e).__name__)
+            text = getattr(e, "err_text", str(e))
+            llm_error = ("%s: %s" % (name, text)).strip(": ").strip()
+            emit("error", error=llm_error)
+            stopped = "llm_error"
+            break
+        if raw is None:
+            stopped = "bad_reply"
+            break
+        reply = raw
+        if not isinstance(reply, dict):
+            stopped = "bad_reply"
+            break
+        reply.setdefault("role", "assistant")
+        msgs.append(reply)
+        if cancel.is_set():                 # 用户在等模型时按了停止：这段回复也算数
+            stopped = "cancelled"
+            break
+        calls = _parse_calls(reply)
+        if not calls:
+            stopped = "done"
+            break
+        if i >= max_steps:
+            stopped = "max_steps"
+            break
+
+        for c in calls:
+            if cancel.is_set():
+                stopped = "cancelled"
+                break
+            key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
+            if key in seen:
+                # 同一个工具同一个参数再来一次 = 模型在原地打转，别陪着绕（跳过也留审计）
+                T.record_event(c["name"], c["args"], False, "agent", "repeat")
+                msgs.append(_tool_msg(c["name"],
+                                      "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
+                                      c["id"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
+                emit("skip", name=c["name"], args=c["args"])
+                continue
+            seen.add(key)
+
+            allowed = True
+            rule = ""
+            why = ""
+            if T.needs_ask(c["name"]):
+                dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
+                if isinstance(dec, dict):
+                    allowed = bool(dec.get("allowed"))
+                    rule = str(dec.get("rule") or "")
+                    why = str(dec.get("detail") or "")
+                else:                       # 老调用方只回布尔，别硬拆
+                    allowed = bool(dec)
+                    rule = "granted" if allowed else "denied"
+                emit("ask", name=c["name"], args=c["args"], allowed=allowed,
+                     rule=rule, why=why)
+                if not allowed:
+                    # 拒绝也要说清按哪条判的：以后问「这步为什么没拦」有据可查
+                    T.record_event(c["name"], c["args"], False, "agent", "denied",
+                                   extra={"rule": rule, "why": why})
+                    msgs.append(_tool_msg(c["name"],
+                                          "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
+                                          c["id"]))
+                    steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                                  "content": "用户拒绝", "ms": 0, "ask": "deny",
+                                  "rule": rule})
+                    emit("deny", name=c["name"], args=c["args"], rule=rule, why=why)
+                    continue
+
+            if not rule:
+                # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
+                # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
+                try:
+                    _d0 = T.decide(c["name"])
+                    rule = str(_d0.get("rule") or "")
+                    why = str(_d0.get("detail") or "")
+                except Exception:
+                    pass
+            emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
+            r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
+            body = r["content"] if r["ok"] else ("[工具出错] " + (r["error"] or "未知错误"))
+            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
+            if r.get("image"):
+                msgs.append(_image_msg(c["name"], r["image"]))
+                emit("image", name=c["name"])
+            steps.append({"name": c["name"], "args": c["args"], "ok": r["ok"],
+                          "content": body, "ms": r["ms"], "ask": "auto",
+                          "rule": rule})
+            emit("result", name=c["name"], ok=r["ok"], ms=r["ms"],
+                 content=(body or "")[:400])
+        if stopped in ("cancelled",):
+            break
+
+    answer = ""
+    if msgs and msgs[-1].get("role") == "assistant":
+        answer = str(msgs[-1].get("content") or "")
+    return {"answer": answer, "messages": msgs, "steps": steps,
+            "stopped": stopped or "unknown", "error": llm_error}

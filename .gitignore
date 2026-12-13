@@ -1,0 +1,87 @@
+# ============================================
+#  大肥鱼AI  .gitignore
+#  原则：代码与素材进仓库，个人使用数据一律不进
+# ============================================
+
+# ---------- 1. 运行时个人数据 ----------
+data/
+chats.json
+chats*.json
+chats.empty_before_restore.json
+memory.json
+settings.json
+user_avatar.jpg
+*.sqlite
+*.db
+logs/
+*.log
+
+# ---------- 2. 个人头像（用户自己在设置里换的头像，别人 clone 后应留空/自选）----------
+ds图片/user_avatar.jpg
+ds图片/avatar2 .ico
+
+# ---------- 3. 构建产物 ----------
+build/
+dist/
+__pycache__/
+*.py[cod]
+*.pkg
+*.pyz
+*.toc
+*.bmp
+*.exe
+*.zip
+
+# ---------- 3b. 云端 API 密钥（第三方平台的 Key，绝不入公开仓库）----------
+# 仓库里只放 cloud_config.example.json 模板，真实配置留在本机
+cloud_config.json
+
+# 阿里云 OSS 部署凭据（AK/SK），同样绝不入仓库
+deploy/oss_config.json
+
+# ---------- 4. 顶层本地调试残渣（只匹配根目录，不影响 plugins/_bili_*.py）----------
+/_*
+!/.gitignore
+!/.gitattributes
+
+# ---------- 5. 历史备份 ----------
+*.bak
+*.bak*
+*.cur
+*.orig
+
+# ---------- 6. 第三方上游仓库（1.6G，应单独 clone，不作本仓库内容）----------
+pet_repo/
+
+# ---------- 7. 编辑器 / 系统 ----------
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 本机专用的首次推送脚本（含代理端口，不进仓库）
+_首次推GitHub.bat
+_打不开就双击我.bat
+
+# 软著申请材料（会放申请表、身份证扫描件等个人信息，绝不入公开仓库）
+软著申请/
+
+# 下载分发的二进制（APK / 桌宠动作包），不进仓库
+downloads/*.apk
+downloads/petpack/
+
+# ---------- 8. 本地便携依赖库与 DSH 宿主运行时（大目录/日志/运行时状态不进仓库，源码保留）----------
+/.tools/
+/dsh_host/node_modules/
+/dsh_host/pkgstage/
+/dsh_host/plugins/
+/dsh_host/host-plugins.json
+/dsh_host/*.log
+/dsh_host/*.out
+/dsh_host/*.bak
+
+# ---------- 9. 所有 node_modules 与 DSH 运行时凭证（含 dsh_web，绝不入库）----------
+node_modules/
+.credentials.yaml
+**/.credentials.yaml

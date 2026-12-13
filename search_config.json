@@ -1,0 +1,21 @@
+{
+  "note": "key 已迁到用户端 <DFY_DATA_DIR>/api_config.json（api_cfg_get/save）。这里留 base_url 与模型名，key 留空即走用户端。",
+  "rewrite": {
+    "enabled": true,
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen3-vl-plus",
+    "key": "",
+    "timeout": 6,
+    "local_fallback": "http://127.0.0.1:8090/v1/chat/completions"
+  },
+  "embed": {
+    "enabled": true,
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": "text-embedding-v4",
+    "key": "",
+    "timeout": 8,
+    "weight": 0.35,
+    "min_sim": 0.28,
+    "top": 12
+  }
+}
