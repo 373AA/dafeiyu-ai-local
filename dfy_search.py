@@ -601,9 +601,14 @@ def rewrite_query(query, timeout=None):
     if len(parts) >= 2 and len(q) <= 16:
         return ""
 
-    cfg = _cfg().get("rewrite") or {}
     out = ""
-    if cfg.get("enabled", True) and cfg.get("key"):
+    try:
+        import dfy_models as _dm
+        out = (_dm.chat("rewrite", [{"role": "user", "content": _REWRITE_PROMPT + q}]) or "").strip()
+    except Exception:
+        out = ""
+    cfg = _cfg().get("rewrite") or {}
+    if not out and cfg.get("enabled", True) and cfg.get("key"):
         try:
             r = _post_json(
                 (cfg.get("base_url") or "").rstrip("/") + "/chat/completions",
@@ -655,8 +660,18 @@ def embed_texts(texts, timeout=None):
     第一版一次送了 13 条，接口报错、这里返回空、重排静默跳过——
     表现是"代码看着跑了但分数没变"，排查花了些时间。
     """
+    if not texts:
+        return []
+    # 先问场景路由（dfy_models.embed）：以后换本地 embedding 只改 models.json
+    try:
+        import dfy_models as _dm
+        v = _dm.embed([t[:1200] for t in texts])
+        if v:
+            return v
+    except Exception:
+        pass
     cfg = _cfg().get("embed") or {}
-    if not cfg.get("enabled", True) or not cfg.get("key") or not texts:
+    if not cfg.get("enabled", True) or not cfg.get("key"):
         return []
     url = (cfg.get("base_url") or "").rstrip("/") + "/embeddings"
     model = cfg.get("model") or "text-embedding-v3"

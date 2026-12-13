@@ -732,14 +732,21 @@ def _pick_planner_model(default_model):
 
 
 def _classify_need_search(query, recent="", model=None):
-    """让快模型做三分类，返回 '闲聊'/'创作'/'实时'/''（失败或超时）。"""
-    m_model = _pick_planner_model(model or PLANNER_MODEL)
-    think = False if "r1" in m_model.lower() else (True if "qwen3" in m_model.lower() else None)  # qwen3 必须开思考，否则思维链会混进正文
+    """让快模型做三分类，返回 '闲聊'/'创作'/'实时'/''（失败或超时）。
+
+    模型和地址由 dfy_models 的 classify 场景决定（默认本地 qwen4-quality、
+    关掉思考链，200ms 量级）。以前写死 qwen3:4b，本机根本没有这个模型，
+    每次都超时后静默返回空——自动联网预判等于一直没生效。
+    """
     msgs = [{"role": "system", "content": _SEARCH_PLANNER}]
     if recent and recent != query:
         msgs.append({"role": "user", "content": "（上文用户说过）" + recent})
     msgs.append({"role": "user", "content": query})
-    raw = _ollama_chat_once(msgs, m_model, timeout=20, num_predict=(64 if "qwen3" in m_model.lower() else 8), think=think)
+    try:
+        import dfy_models as _dm
+        raw = _dm.chat("classify", msgs)
+    except Exception:
+        raw = ""
     m = _TAG_RE.search(raw or "")
     return m.group(0) if m else ""
 
@@ -1013,6 +1020,14 @@ def _vl_describe(img_b64, prompt=None, timeout=25):
                         "2) 界面上关键的文字、按钮、报错（重要的照抄原文）；"
                         "3) 有没有异常弹窗。"
                         "总共不超过 300 字，只写看得到的，不要推测、不要罗列所有图标。")
+    # 先问场景路由（dfy_models.vision）：默认本地 Basalt，换模型只改 models.json
+    try:
+        import dfy_models as _dm
+        _v = _dm.chat("vision", [{"role": "user", "content": prompt}], images=[img_b64])
+        if _v:
+            return _v
+    except Exception:
+        pass
     try:
         cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "search_config.json")
         cfg = {}
@@ -1454,19 +1469,14 @@ def voice_warm():
         return {"ok": False, "error": str(e)}
 
 
-def gen_title(first_msg, model="qwen3:4b"):
-    """Ask Ollama to generate a short title for the conversation."""
+def gen_title(first_msg, model=None):
+    """给对话起个短标题。模型由 dfy_models 的 title 场景决定。"""
     try:
-        data = json.dumps(llm_params.payload(
-            model,
-            [{"role": "user", "content": "用不超过8个字数概括这句话的主题，只输出标题：" + first_msg[:100]}],
-            stream=False, num_predict=40)).encode("utf-8")
-        req = urllib.request.Request(api_base.url("/api/chat"), data=data, headers={"Content-Type": "application/json"})
-        with _LOCAL_OPENER.open(req, timeout=30) as r:
-            result = json.loads(r.read().decode("utf-8"))
-        title = result.get("message", {}).get("content", "").strip().strip('"').strip()
+        import dfy_models as _dm
+        title = _dm.chat("title", [{"role": "user", "content": "用不超过8个字数概括这句话的主题，只输出标题：" + first_msg[:100]}])
+        title = (title or "").strip().strip('"').strip()
         return title[:20] if title else first_msg[:20]
-    except:
+    except Exception:
         return first_msg[:20]
 
 def open_folder(path=None):
@@ -2476,8 +2486,11 @@ def _mem_clean(line):
     return ("用户" + s)[:60]
 
 
-def reflect_memory(conv_text, model="qwen3:4b"):
-    """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。"""
+def reflect_memory(conv_text, model=None):
+    """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。
+
+    模型由 dfy_models 的 memory 场景决定（关思考，避免推理吃掉 200 token 名额）。
+    """
     try:
         conv_text = (conv_text or "")[:2500]
         if len(conv_text) < 20:
@@ -2494,14 +2507,8 @@ def reflect_memory(conv_text, model="qwen3:4b"):
             "已经记录过的不要重复；如果没有新的长期事实，只输出 NONE。\n"
             "已记录：" + (facts_now or "无") + "\n\n对话：\n" + conv_text
         )
-        data = json.dumps(llm_params.payload(
-            model, [{"role": "user", "content": prompt}],
-            stream=False, num_predict=200, think=False)).encode("utf-8")
-        req = urllib.request.Request(api_base.url("/api/chat"), data=data,
-                                     headers={"Content-Type": "application/json"})
-        with _LOCAL_OPENER.open(req, timeout=60) as r:
-            result = json.loads(r.read().decode("utf-8"))
-        out = result.get("message", {}).get("content", "").strip()
+        import dfy_models as _dm
+        out = (_dm.chat("memory", [{"role": "user", "content": prompt}]) or "").strip()
         if not out or out.upper().startswith("NONE"):
             return "none"
         added = 0
@@ -2522,8 +2529,11 @@ def reflect_memory(conv_text, model="qwen3:4b"):
     except Exception as e:
         return "err:" + str(e)
 
-def pet_mutter(model="qwen3:4b"):
-    """桌宠碎碎念：根据当前时间和记忆，生成一句短的、像女儿在旁边念叨的话。"""
+def pet_mutter(model=None):
+    """桌宠碎碎念：根据当前时间和记忆，生成一句短的、像女儿在旁边念叨的话。
+
+    模型由 dfy_models 的 persona 场景决定。
+    """
     try:
         import datetime
         now = datetime.datetime.now()
@@ -2543,57 +2553,40 @@ def pet_mutter(model="qwen3:4b"):
             "只输出那句话本身，不要引号、不要解释。\n"
             "你对用户的了解：" + (facts or "你还不太了解他")
         )
-        data = json.dumps(llm_params.payload(
-            model, [{"role": "user", "content": prompt}],
-            stream=False, num_predict=60)).encode("utf-8")
-        req = urllib.request.Request(api_base.url("/api/chat"), data=data,
-                                     headers={"Content-Type": "application/json"})
-        with _LOCAL_OPENER.open(req, timeout=60) as r:
-            result = json.loads(r.read().decode("utf-8"))
-        out = result.get("message", {}).get("content", "").strip()
+        import dfy_models as _dm
+        out = (_dm.chat("persona", [{"role": "user", "content": prompt}], max_tokens=80) or "").strip()
         # 去掉思考标签/引号
         out = re.sub(r"<think>[\s\S]*?</think>", "", out).strip().strip('"').strip()
         return out[:80] if out else "……"
     except Exception as e:
         return ""
 
-def gen_persona(style, model="qwen3:4b"):
-    """用本地模型按风格关键词生成一段人格设定文本。"""
+def gen_persona(style, model=None):
+    """用本地模型按风格关键词生成一段人格设定文本（dfy_models 的 persona 场景）。"""
     try:
         prompt = (
             "请为一个名叫「大肥鱼AI」的本地AI写一段人格设定（system prompt 风格）。"
             "运行在用户本地电脑上。用户想要的性格关键词是：" + str(style) + "。"
-            "要求：80~150字，中文，描述这个AI的性格、语气、说话习惯、与用户的关系；"
+            "要求：80~150 字，中文，描述这个AI的性格、语气、说话习惯、与用户的关系；"
             "不要分点、不要解释，直接输出那段设定文字本身。"
         )
-        data = json.dumps(llm_params.payload(
-            model, [{"role": "user", "content": prompt}],
-            stream=False, num_predict=250)).encode("utf-8")
-        req = urllib.request.Request(api_base.url("/api/chat"), data=data,
-                                     headers={"Content-Type": "application/json"})
-        with _LOCAL_OPENER.open(req, timeout=90) as r:
-            result = json.loads(r.read().decode("utf-8"))
-        out = result.get("message", {}).get("content", "").strip()
-        out = re.sub(r"<think>[\s\S]*?</think>", "", out).strip().strip('"').strip()
+        import dfy_models as _dm
+        out = (_dm.chat("persona", [{"role": "user", "content": prompt}], max_tokens=300) or "").strip()
+        out = re.sub(r"<think[\s\S]*?</think>", "", out).strip().strip('"').strip()
         return out or "（生成失败，请手动填写）"
     except Exception as e:
         return "（生成失败：" + str(e) + "）"
 
-def test_persona(persona, user_msg, model="qwen3:4b"):
-    """按给定人格跑一句测试回复。"""
+def test_persona(persona, user_msg, model=None):
+    """按给定人格跑一句测试回复（dfy_models 的 chat 场景）。"""
     try:
         sys_p = ("你是大肥鱼AI，运行在用户本地电脑上。"
                  "必须严格按以下人格设定回应：\n" + (persona or "（未设置人格，正常回答）"))
-        data = json.dumps(llm_params.payload(
-            model, [{"role": "system", "content": sys_p},
-                    {"role": "user", "content": user_msg}],
-            stream=False, num_predict=150)).encode("utf-8")
-        req = urllib.request.Request(api_base.url("/api/chat"), data=data,
-                                     headers={"Content-Type": "application/json"})
-        with _LOCAL_OPENER.open(req, timeout=90) as r:
-            result = json.loads(r.read().decode("utf-8"))
-        out = result.get("message", {}).get("content", "").strip()
-        out = re.sub(r"<think>[\s\S]*?</think>", "", out).strip()
+        import dfy_models as _dm
+        out = (_dm.chat("chat", [{"role": "system", "content": sys_p},
+                                 {"role": "user", "content": user_msg}],
+                        max_tokens=200) or "").strip()
+        out = re.sub(r"<think[\s\S]*?</think>", "", out).strip()
         return out or "（模型没回复）"
     except Exception as e:
         return "（测试失败：" + str(e) + "）"

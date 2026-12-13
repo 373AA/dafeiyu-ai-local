@@ -522,14 +522,16 @@ def _pick_planner_model(default_model):
 
 
 def _classify_need_search(query, recent="", model=None):
-    m_model = _pick_planner_model(model or PLANNER_MODEL)
-    think = False if ("r1" in m_model.lower() or "qwen3" in m_model.lower()) else None
+    """三分类（闲聊/创作/实时）。模型由 dfy_models 的 classify 场景决定。"""
     msgs = [{"role": "system", "content": _SEARCH_PLANNER}]
     if recent and recent != query:
         msgs.append({"role": "user", "content": "（上文用户说过）" + recent})
     msgs.append({"role": "user", "content": query})
-    raw = _ollama_chat_once(msgs, m_model, timeout=20,
-                            num_predict=(64 if "qwen3" in m_model.lower() else 8), think=think)
+    try:
+        import dfy_models as _dm
+        raw = _dm.chat("classify", msgs)
+    except Exception:
+        raw = ""
     m = _TAG_RE.search(raw or "")
     return m.group(0) if m else ""
 
