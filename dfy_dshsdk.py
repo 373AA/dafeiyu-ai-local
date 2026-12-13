@@ -113,6 +113,14 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
   config:
     policy: never
 
+# 工具不再以「每个工具一段 JSON schema」的形态撑满提示词，改 PTC：
+# 工具在系统提示里只留一行声明（名字 + 参数 + 返回），模型写一段 TS
+# 用 await tools.xxx({...}) 去调，只有它打印/返回的东西进上下文。
+# 32k 上下文下这是唯一能同时留着 ppt + browser + office 又不炸的办法。
+- id: tools
+  config:
+    mode: ptc
+
 # —— 工具瘦身：本机模型只有 32k 上下文，工具 schema 就要吃掉 2 万多 token，
 # 挂上技能就再没地方出字（turn/end 直接 max-tokens）。下面这些是工作模式用不上的
 # 一整套工具，逐个停掉，把上下文留给真正要干的活。要恢复哪一套，删掉对应 disabled 行。
@@ -120,9 +128,9 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
   disabled: true
 - id: workflow-ptc
   disabled: true
-- id: tool-subagent        # 派子 agent（工作模式单线跑，先不开）
-  disabled: true
-- id: tool-subagent-fork
+- id: tool-subagent        # 派子 agent：子任务在干净上下文里跑，只回一句结论 + 产物路径，
+  disabled: false          # 主 agent 的上下文就不会被中间过程撑爆（拆步 → 分别执行 → 合并）
+- id: tool-subagent-fork   # fork 会继承父对话历史，等于把上下文复制一份，32k 下不要
   disabled: true
 - id: tool-subagent-list-agents
   disabled: true
