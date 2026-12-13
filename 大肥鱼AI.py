@@ -894,37 +894,28 @@ def repo_search(query, engine="duckduckgo", model="qwen3:4b", history=None, forc
     out["detail"] = "找到 %d 条结果" % len(res)
     return out
 
-kb_dir = r"D:\本地部署大肥鱼环境\知识库"
+kb_dir = os.path.join(os.environ.get("DFY_DATA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"), "library")
+
 
 def kb_search(query):
+    """知识库检索 = 资料库检索（同一份数据，避免两套目录各说各话）。"""
     try:
-        if not os.path.exists(kb_dir):
-            os.makedirs(kb_dir, exist_ok=True)
-            return "[知识库文件夹已创建] " + kb_dir + "]"
-        chunks = []
-        for fname in os.listdir(kb_dir):
-            fpath = os.path.join(kb_dir, fname)
-            if not os.path.isfile(fpath): continue
-            ext = os.path.splitext(fname)[1].lower()
-            if ext not in (".txt", ".md", ".py", ".csv", ".json", ".log", ".xml", ".html", ".js", ".css", ".java", ".c", ".cpp", ".h", ".sql", ".yaml", ".yml"): continue
-            try:
-                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                    text = f.read()
-            except: continue
-            for i in range(0, len(text), 500):
-                chunks.append({"file": fname, "text": text[i:i+600]})
-        if not chunks: return ""
-        q_words = set(query.lower().split())
-        scored = [(sum(1 for w in q_words if w in c["text"].lower()), c) for c in chunks]
-        scored = [(s,c) for s,c in scored if s > 0]
-        scored.sort(key=lambda x: -x[0])
-        if not scored: return ""
-        out = "浠ヤ笅鏄煡璇嗗簱涓浉鍏宠祫鏂欑墖娈碉細\n\n"
-        for _, c in scored[:3]:
-            out += "--- " + c["file"] + " ---\n" + c["text"].strip()[:500] + "\n\n"
-        return out
+        import dfy_library as L
+        r = L.search(query, top=3)
+        if not r.get("ok"):
+            return ""
+        hits = r.get("hits") or []
+        if not hits:
+            return ""
+        out = ["以下是资料库中相关资料片段："]
+        for h in hits:
+            path = os.path.join(L.ROOT, h["rel"].replace("/", os.sep))
+            text = L._read_text(path)
+            seg = text[h.get("offset", 0):h.get("offset", 0) + 500]
+            out.append("--- %s ---\n%s" % (h["rel"], seg.strip()))
+        return "\n\n".join(out)
     except Exception as e:
-        return "[知识库检索失败] " + str(e) + "]"
+        return "[资料库检索失败] %s" % e
 
 def open_kb():
     try:
@@ -933,6 +924,40 @@ def open_kb():
         return "ok"
     except Exception as e:
         return str(e)
+
+
+# ---------- 资料库（对齐豆包「资料库」：清单 + 检索 + 预览 + 打开）----------
+def _lib(mod_fn, *args, **kw):
+    try:
+        import dfy_library as L
+        return getattr(L, mod_fn)(*args, **kw)
+    except Exception as e:
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def lib_info():
+    return _lib("info")
+
+
+def lib_list(sub="", limit=1200):
+    return _lib("listing", sub, limit)
+
+
+def lib_search(q, top=8):
+    return _lib("search", q, top)
+
+
+def lib_read(rel, chars=6000):
+    return _lib("read", rel, chars)
+
+
+def lib_open(rel=""):
+    return _lib("open_path", rel)
+
+
+def lib_add(path):
+    return _lib("add_from", path)
+
 
 def _purge_old_shots(max_age=24 * 3600):
     """删掉过期的截图文件（cache 与 %TEMP% 两处）。
@@ -3987,6 +4012,7 @@ window.expose(*([_safe_api(_f) for _f in (
               agent_run, agent_send, agent_cancel,
               dsh_ui_open, dsh_ui_close, dsh_ui_status, log_ui_error,
               load_chats, save_chats, delete_chat_disk, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
+              lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
