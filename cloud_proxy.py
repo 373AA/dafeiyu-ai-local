@@ -962,6 +962,10 @@ async def handle_tags(request):
     # 云端模式下把清单里的模型全列出来，前端下拉才能切换。
     # 以前只返回一个 config.model，用户想换个免费模型就只能改配置再重启。
     models = api_base.cloud_models(c)
+    # scope=local 的条目是本机后端的模型（qwen4 那两档），这里对外是"云端"，
+    # 把它们列出去，任何照着这份清单发请求的地方都会拿着本机模型名去问厂商，
+    # 回来一句 model not found。清单里留它们是给"关掉云端后"用的。
+    models = [m for m in models if str(m.get("scope") or "") != "local"]
     out = []
     for m in models:
         out.append({

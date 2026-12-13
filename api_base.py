@@ -172,6 +172,12 @@ def cloud_models(c=None):
         out.append({
             "id": mid,
             "name": str(item.get("name") or "").strip(),
+            # scope 决定这个 id 属于哪一边：local=本机后端（Ollama/llama.cpp），
+            # cloud=真出网的服务商。空串=两边都能用（老配置没写这个字段时的兼容）。
+            # 以前本机档和云端档混在一份清单里，切到云端后选到 qwen4-quality
+            # 会拿本机模型名去问百炼，直接被 404 顶回来；这份字段就是给前端
+            # 按当前 scope 过滤下拉用的。
+            "scope": str(item.get("scope") or "").strip().lower(),
             "vision": bool(item.get("vision", c.get("vision", False))),
             "thinking": bool(item.get("thinking", c.get("thinking", False))),
             "tools": bool(item.get("tools", False)),
@@ -187,6 +193,7 @@ def cloud_models(c=None):
             out.append({
                 "id": mid,
                 "name": "",
+                "scope": "",
                 "vision": bool(c.get("vision", False)),
                 "thinking": bool(c.get("thinking", False)),
                 "tools": False,
@@ -262,8 +269,12 @@ def model_hints(model_id):
 
 
 def cloud_model_ids(c=None):
-    """云端模型 id 列表（给 /api/tags 和前端下拉用）。"""
-    return [m["id"] for m in cloud_models(c)]
+    """云端模型 id 列表（给 /api/tags 和前端下拉用）。
+
+    scope=local 的条目不报出去：它们属于本机后端，混在"云端能用的模型"里
+    只会让人拿着本机模型名去问厂商，回来一句 model not found。
+    """
+    return [m["id"] for m in cloud_models(c) if str(m.get("scope") or "") != "local"]
 
 
 # 各厂商"官方标注免费"的模型目录。

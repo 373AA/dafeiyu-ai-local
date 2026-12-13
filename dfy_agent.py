@@ -105,11 +105,16 @@ def public_messages(msgs, cap=20000):
 
 
 def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
-               on_event=None, cancel=None, ask=None):
+               on_event=None, cancel=None, ask=None, budget=0):
     """带流式的版本：每轮边收边把字吐给 on_event("delta")，工具照旧后端执行。
 
     chat_stream(msgs, tools, on_delta) -> 最终 message dict
         调用方在 on_delta(text) 里把增量交出去（界面上就是打字机效果）。
+
+    budget: 本轮「工具阶段」的总时长上限（秒），0 = 不限。
+        max_steps 只管步数：4 步 × 单个工具 20 秒 = 80 秒，赶上联网+截图能拖到两三分钟，
+        用户那边只看到一个转不停的圈。超预算后不再执行新工具，回填一句「预算用完」，
+        让模型拿已有结果收尾，而不是直接把这一轮掐断（掐断等于屏幕上什么都没有）。
     """
     msgs = [dict(m) for m in messages]
     tool_schemas = tools if tools is not None else T.schemas()
@@ -117,6 +122,9 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     steps = []
     seen = set()
     stopped = ""
+    budget = float(budget or 0)
+    t0 = time.monotonic()
+    budget_hit = False
 
     def emit(kind, **kw):
         if on_event:
@@ -143,6 +151,10 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         if cancel.is_set():
             stopped = "cancelled"
             break
+        # 预算到了：这一轮之后不再动工具，但允许模型拿已有结果把话说完
+        if budget and not budget_hit and (time.monotonic() - t0) > budget:
+            budget_hit = True
+            emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
         acc.clear()
         try:
             raw = chat_stream(msgs, tool_schemas, push_delta)
@@ -183,6 +195,21 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             if cancel.is_set():
                 stopped = "cancelled"
                 break
+            # 同一轮里排了好几个工具：前一个跑久了，后一个到点也别再发
+            if budget and not budget_hit and (time.monotonic() - t0) > budget:
+                budget_hit = True
+                emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
+            if budget_hit:
+                # 超预算后别再往外发请求：回填一条说明，让模型拿已有结果收尾
+                T.record_event(c["name"], c["args"], False, "agent", "budget")
+                msgs.append(_tool_msg(c["name"],
+                                      "（本轮工具时间预算已用完，这一步没有执行。"
+                                      "请直接基于已经拿到的结果回答用户，不要再调工具。）",
+                                      c["id"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
+                emit("skip", name=c["name"], args=c["args"], reason="budget")
+                continue
             key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
             if key in seen:
                 # 跳过也要落审计：日志里只有跑成的那些，看起来才像模型从没试过危险动作
@@ -234,7 +261,8 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                     pass
             emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
             r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
-            body = r["content"] if r["ok"] else ("[工具出错] " + (r["error"] or "未知错误"))
+            body = r["content"] if r["ok"] else (
+                "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
             msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
             if r.get("image"):
                 msgs.append(_image_msg(c["name"], r["image"]))
@@ -254,12 +282,15 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
-            "stopped": stopped or "unknown", "error": llm_error}
+            "stopped": stopped or "unknown", "error": llm_error,
+            "budget_hit": budget_hit}
 
 
 def run(messages, chat, tools=None, impls=None, max_steps=4,
-        on_event=None, cancel=None, ask=None):
+        on_event=None, cancel=None, ask=None, budget=0):
     """跑一轮完整对话（可能包含多次工具调用）。
+
+    budget 同 run_stream：工具阶段总时长上限（秒），0 = 不限。
 
     返回：
         {"answer": 最终文本, "messages": 含工具回填的完整消息列表,
@@ -272,6 +303,9 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
     seen = set()
     stopped = ""
     llm_error = ""
+    budget = float(budget or 0)
+    t0 = time.monotonic()
+    budget_hit = False
 
     def emit(kind, **kw):
         if on_event:
@@ -284,6 +318,10 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         if cancel.is_set():
             stopped = "cancelled"
             break
+        # 预算到了：这一轮之后不再动工具，但允许模型拿已有结果把话说完
+        if budget and not budget_hit and (time.monotonic() - t0) > budget:
+            budget_hit = True
+            emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
         emit("request", step=i, messages=len(msgs))
         try:
             raw = chat(msgs, tool_schemas)
@@ -320,6 +358,21 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             if cancel.is_set():
                 stopped = "cancelled"
                 break
+            # 同一轮里排了好几个工具：前一个跑久了，后一个到点也别再发
+            if budget and not budget_hit and (time.monotonic() - t0) > budget:
+                budget_hit = True
+                emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
+            if budget_hit:
+                # 超预算后别再往外发请求：回填一条说明，让模型拿已有结果收尾
+                T.record_event(c["name"], c["args"], False, "agent", "budget")
+                msgs.append(_tool_msg(c["name"],
+                                      "（本轮工具时间预算已用完，这一步没有执行。"
+                                      "请直接基于已经拿到的结果回答用户，不要再调工具。）",
+                                      c["id"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
+                emit("skip", name=c["name"], args=c["args"], reason="budget")
+                continue
             key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
             if key in seen:
                 # 同一个工具同一个参数再来一次 = 模型在原地打转，别陪着绕（跳过也留审计）
@@ -371,7 +424,8 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                     pass
             emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
             r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
-            body = r["content"] if r["ok"] else ("[工具出错] " + (r["error"] or "未知错误"))
+            body = r["content"] if r["ok"] else (
+                "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
             msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
             if r.get("image"):
                 msgs.append(_image_msg(c["name"], r["image"]))
@@ -388,4 +442,5 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
     if msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
-            "stopped": stopped or "unknown", "error": llm_error}
+            "stopped": stopped or "unknown", "error": llm_error,
+            "budget_hit": budget_hit}

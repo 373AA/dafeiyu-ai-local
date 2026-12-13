@@ -3861,7 +3861,8 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None):
     try:
         r = _dfy_agent.run([dict(m) for m in messages], chat,
                            tools=tool_schemas(), impls=_agent_impls(),
-                           max_steps=int(max_steps or 4), cancel=_AGENT_CANCEL, ask=ask)
+                           max_steps=int(max_steps or 4), cancel=_AGENT_CANCEL, ask=ask,
+                           budget=_agent_budget())
         return {"ok": True, "answer": r["answer"], "steps": r["steps"],
                 "stopped": r["stopped"], "messages": r["messages"]}
     except Exception as e:
@@ -3880,6 +3881,17 @@ def _agent_push(kind, payload):
     ok = _ui_push("agent", js)
     if ok:
         _AGENT_PUSH_STATS["kinds"][kind] = _AGENT_PUSH_STATS["kinds"].get(kind, 0) + 1
+
+
+def _agent_budget():
+    """本轮工具阶段的总时长上限（秒，0 = 不限）。
+
+    max_steps 只管步数，4 步各 20 秒的工具就能拖两分钟；DFY_TOOL_BUDGET 可调，默认 150。
+    """
+    try:
+        return float(os.environ.get("DFY_TOOL_BUDGET") or 150)
+    except Exception:
+        return 150.0
 
 
 def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=None):
@@ -3929,7 +3941,7 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
     def on_event(kind, kw):
         if kind == "delta":
             _agent_push("delta", {"text": kw.get("text", "")})
-        elif kind in ("run", "result", "deny", "skip"):
+        elif kind in ("run", "result", "deny", "skip", "budget"):
             _agent_push(kind, kw)
 
     def ask(name, args):
@@ -3941,7 +3953,8 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
         r = _dfy_agent.run_stream([dict(m) for m in messages], chat_stream,
                                   tools=tool_schemas(), impls=_agent_impls(),
                                   max_steps=int(max_steps or 4),
-                                  on_event=on_event, cancel=_AGENT_CANCEL, ask=ask)
+                                  on_event=on_event, cancel=_AGENT_CANCEL, ask=ask,
+                                  budget=_agent_budget())
         out = {"ok": True, "answer": r["answer"], "steps": r["steps"],
                "stopped": r["stopped"]}
         # 完整 messages（含 role:"tool" 与 tool_call_id）一起回给界面。
