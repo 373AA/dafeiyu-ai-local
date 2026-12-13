@@ -140,6 +140,26 @@ def _sync_fork() -> None:
                 pass
 
 
+def _sync_trash() -> None:
+    """把回收站删除器装到 G:\\dafeiyu\\bin（幂等）。
+
+    内核里的 pwsh 执行 dfy-trash 靠这个目录；它不在 git 仓里的部署位置，
+    所以每次建 profile 时补一份，换机/重装不用手工拷。
+    """
+    src = HERE / "tools" / "dfy-trash"
+    dst = pathlib.Path(os.environ.get("DFY_BIN_DIR") or r"G:\dafeiyu\bin")
+    if not src.exists():
+        return
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for f in ("dfy-trash.ps1", "dfy-trash.cmd"):
+            s, d = src / f, dst / f
+            if s.exists() and (not d.exists() or d.read_bytes() != s.read_bytes()):
+                d.write_bytes(s.read_bytes())
+    except Exception:
+        pass
+
+
 def ensure_profile() -> dict:
     """把 dfysdk profile 建齐（幂等）。dshhome 在 .gitignore 里，重装/换机会丢。"""
     try:
@@ -157,6 +177,7 @@ def ensure_profile() -> dict:
         if not pf.exists() or want != pf.read_text(encoding="utf-8"):
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
+        _sync_trash()
         # 第三方插件（图像生成/记忆/免费车道）沿用 dfyheadless 那份安装，做目录联接
         nm = PROFILE_DIR / "node_modules"
         peer_nm = PEER / "node_modules"
