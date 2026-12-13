@@ -78,6 +78,41 @@ def _profile_model() -> str:
     return ""
 
 
+def set_model(model: str) -> dict:
+    """把工作区 profile 的默认模型改成 model（幂等）。
+
+    内核每次跑任务都重读 cordis.patch.yml，所以改完下一单就生效，不用重启。
+    这样主界面上手动切的模型，和工作区跑的是同一个——「高智慧内容全局统一模型」。
+    """
+    model = str(model or "").strip().strip("'\"")
+    if not model:
+        return {"ok": False, "error": "模型名为空"}
+    try:
+        ensure_profile()
+        pf = PROFILE_DIR / "cordis.patch.yml"
+        s = pf.read_text(encoding="utf-8") if pf.exists() else _DEFAULT_PATCH
+        out, in_blk, hit = [], False, False
+        for line in s.splitlines():
+            st = line.strip()
+            if st.startswith("- id: agent-default-model"):
+                in_blk = True
+            elif in_blk and st.startswith("- id:"):
+                in_blk = False
+            if in_blk and st.startswith("model:"):
+                indent = line[: len(line) - len(line.lstrip())]
+                out.append(indent + "model: " + model)
+                hit = True
+                continue
+            out.append(line)
+        if not hit:
+            out += ["- id: agent-default-model", "  config:",
+                    "    provider: our-free-model", "    model: " + model]
+        pf.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
+        return {"ok": True, "model": model}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 _DEFAULT_PATCH = """# DSH 工作区（headless）覆盖层。
 # 官方 headless bundle 故意关掉 credentials / authorization（"one-shot jobs use
 # launch-time credentials"），但市场插件（如图像生成）普遍 inject `credentials`，

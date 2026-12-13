@@ -3847,11 +3847,12 @@ def dshwork_run(task, session_id=""):
     return _dsw.submit(str(task or ""), str(session_id or ""))
 
 
-def dshwork_task(task="", images=None):
+def dshwork_task(task="", images=None, model=""):
     """主对话把一件活派给 DSH 工作区（同步等结果，最多 130 秒）。
 
     images 只收本机绝对路径：把路径写进任务，内核用 read_image 自己看
     （免费车道的 deepseek-v4.1-flash-free 支持图片输入，实测能准确描述界面）。
+    model：主界面当前选的模型，非空且与 profile 不同就同步过去，让两边用同一个。
     """
     g = _dsw_guard()
     if g:
@@ -3873,6 +3874,13 @@ def dshwork_task(task="", images=None):
             t = (t + "\n\n这几张图就在本机，直接用 read_image 逐个看，不要猜：\n"
                  + "\n".join("- " + p for p in imgs))
         _dsw.ensure_profile()
+        # 主界面切的模型，工作区也跟上（同一个模型做高智慧内容）
+        _m = str(model or "").strip()
+        if _m and _m != _dsw._profile_model():
+            try:
+                _dsw.set_model(_m)
+            except Exception:
+                pass
         r = _dsw.run_sync(t, timeout=130)
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error") or "工作区没跑起来"}
