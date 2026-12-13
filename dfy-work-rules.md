@@ -17,6 +17,8 @@
 - 只做任务要求范围内的改动，不擅自重构、升级依赖、修改无关文件或统一代码风格；命名、格式、目录结构跟随目标项目的既有约定。
 - 优先使用项目已有的虚拟环境、包管理器和启动脚本（大肥鱼项目使用 `G:\dafeiyu\venv`）。安装新依赖、修改 PATH、全局配置或系统设置前，先说明要装什么、影响范围，必要时停下等确认。
 - 未经用户在当前任务中明确要求，不执行 git commit、push、merge、reset、force push，不碰用户尚未提交的改动。需要提交时，提交信息沿用仓库风格，或先把提交信息给用户确认。
+- 新能力先查现成件：开发前先看插件市场（DSH 插件页 / 市场）与已装包（`dsh_web\dshhome\profiles\dfysdk\node_modules`）里有没有能用的，能用就接，不要重复造；确实没有才自己写，并在汇报里写明查过哪里、为什么没有可用件。
+- 本机模型上下文只有 32k（提示词 + 工具 schema 已占 2 万左右），上下文是硬资源：不要整文件读大文件（`scripts/`、`node_modules`、超长源码先 grep 定位再按行读），不要一次贴几千字进上下文，中间产物及时清理。
 
 ## 3. 产物落文件，不要口头空交付
 
@@ -31,6 +33,8 @@
 - shell（pwsh）只用于运行、构建、测试、git、包管理、进程与环境操作。Windows 下用 pwsh，路径一律用绝对路径并用引号包住；没有依赖关系的多个读取/搜索在同一轮并发发起。
 - 需要实时信息或外部资料时才联网搜索与抓取；本机文件和已有上下文能确定的事不要联网。同一条失败命令不要原样重复超过两次，先读错误信息再修正或换方案。
 - 做 Word / Excel / PPT 用 `office` 系列技能（`office-docx`、`office-xlsx`、`office-pptx`），Python 用 `load_workspace_dependencies` 返回的随包解释器（自带 python-docx/pptx/openpyxl/pandas/Pillow），不要 pip 另装一套，也不要自己拼一个文档工具；要重算公式、核对排版、转 PDF 时用 `office-recalculate` / `office-render` / `office-export-pdf`。
+- 要做演示文稿（PPT/幻灯片/汇报/路演）直接用 `ppt_create`（`theme` 取 swiss / velvet / data / soft / bold，默认 data，可先 `ppt_themes` 看主题），要改稿用 `ppt_edit`（先 `ppt_check` 拿修订号），不要自己手拼 pptx；`dsh-ppt` 技能只读 SKILL.md 开头，不要读 `scripts/` 下的大文件——本机上下文只有 32k。
+- 中文公文（通知、请示、报告、函）先按公文结构写好 .docx，再调 `docx_format` 套版式（方正小标宋标题、仿宋_GB2312 三号、28 磅行距、页边距上 3.7/下 3.5/左 2.8/右 2.6 cm）；用户没说「公文」的普通商务文档不要套版。
 - 要在网页上真的操作（登录、点击、填表、翻页、截图、导 PDF）用 `browser_use_*` 工具；只要某段公开文字时优先用联网抓取，不必开浏览器。
 
 ## 5. 改完即验证，精确计算走脚本

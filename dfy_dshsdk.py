@@ -37,6 +37,9 @@ IDLE = int(os.environ.get("DFY_DSH_SDK_IDLE") or 900)
 PROFILE = os.environ.get("DFY_DSH_SDK_PROFILE") or "dfysdk"
 PROVIDER = os.environ.get("DFY_DSH_SDK_PROVIDER") or "basalt"
 MODEL = os.environ.get("DFY_DSH_SDK_MODEL") or "qwen4-quality"
+# 模型入口。默认走工作区采样中转 11437；排查上下文用量时可临时指到
+# tools/ctx_probe_proxy.py（11438）看真实 prompt/completion token。
+BASALT_BASE = os.environ.get("DFY_BASALT_BASE") or "http://127.0.0.1:11437/v1"
 # 工作模式跑的是用户自己派的活，不该被沙箱挡住（headless 那条也一样没开审批通道）。
 PERMISSION = os.environ.get("DFY_DSH_PERMISSION_MODE") or "danger-full-access"
 
@@ -51,11 +54,18 @@ _BUNDLES = [
     "dsh-our-free-model",
     "@openviking/dsh-memory-plugin",
     "@tt-a1i/archify-dsh",
-    "dsh-image-gen",
+    # 出图（generate_image / edit_image / generate_images…）只在创作模式要，
+    # 工作模式挂着白占 ~1.7 万字符的工具 schema（约 5k token），先不挂。
+    # "dsh-image-gen",
     # 浏览器自动化（插件市场现成件，dsh-browser-use-automation 1.0.1）：
     # 只用 playwright-core 驱动本机 Chrome/Edge，不下载浏览器内核，默认无界面，
     # 提供 browser_use_* 一组工具（open/snapshot/click/type/read/screenshot/pdf…）。
     "dsh-browser-use-automation",
+    # PPT：dsh-ppt 0.20.5（市场件；1.x 要求 dsh≥0.2.2，本机 0.2.1 只能钉这一版）。
+    # 注册技能 dsh-ppt + 工具 ppt_create / ppt_themes，出 HTML 放映与可编辑 PPTX。
+    "dsh-ppt",
+    # 中文公文版式（方正小标宋/仿宋 29 磅/页码等）。自动套版默认关，只在提到“公文”或显式调工具时生效。
+    "dsh-docx-format",
     "@deepseek-ai/dsh-sdk-app",
 ]
 
@@ -72,9 +82,12 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
         displayName: Basalt 本地
         apiKeyEnv: BASALT_API_KEY
         api: openai-completions
-        baseURL: http://127.0.0.1:11437/v1
+        baseURL: __BASALT_BASE__
         defaultContextWindow: 32768
-        defaultMaxTokens: 16384
+        # 原来是 16384：等于把一半上下文预留给输出。本机模型 32k，
+        # 装上「技能」后提示词就顶到 16k 天花板，模型一步都吐不出来
+        # （turn/end 直接 max-tokens）。压到 8192，留 24k 给提示词。
+        defaultMaxTokens: 8192
         models:
           - id: qwen4-quality
             name: Qwen4 本地
@@ -99,6 +112,32 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
 - id: approval
   config:
     policy: never
+
+# —— 工具瘦身：本机模型只有 32k 上下文，工具 schema 就要吃掉 2 万多 token，
+# 挂上技能就再没地方出字（turn/end 直接 max-tokens）。下面这些是工作模式用不上的
+# 一整套工具，逐个停掉，把上下文留给真正要干的活。要恢复哪一套，删掉对应 disabled 行。
+- id: tool-workflow      # PTC 工作流编排
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-subagent        # 派子 agent（工作模式单线跑，先不开）
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-jobs            # 后台任务工具（job_*）
+  disabled: true
+- id: tool-goal            # 目标工具（create_goal / update_goal…）
+  disabled: true
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
 
 # 工作任务的行为规则（先规划/todo、产物落文件、工具偏好、删除走回收站）。
 # 正文在 dfy-work-rules.md，ensure_profile() 读入后内联到 personaSuffix。
@@ -131,6 +170,22 @@ __DFY_WORK_RULES__
       config:
         # 用正斜杠：这份 patch 会被 YAML 解析两次，反斜杠会被当成转义吃掉
         source: 'G:/dafeiyu/data/engine/resources/runtime/primary-runtime'
+"""
+
+# 公文格式插件自带 autoFormat: true，会把任何任务产出的 docx 都排一遍版。
+# 这跟合并/合同/报价单这类要保留原版式的文档冲突，所以在这里改成按需：
+# 只有用户说了“公文/公函/红头”或模型主动调 docx_format 才动手。
+_PATCH += """
+- id: docx-format
+  config:
+    autoFormat: false
+    globalNormalize: false
+    triggerKeywords: ['公文', '公文格式', '公函', '红头文件']
+    # 本机 Basalt 只有 32k 上下文，插件自带的那段排版规则约 3.5k 字，
+    # 一挂上去就把「装技能」这类任务顶到 max-tokens。规则由 dfy-work-rules.md
+    # 那侧一句话点明，工具 docx_format 照常可用。
+    prompt:
+      enabled: false
 """
 
 
@@ -216,7 +271,8 @@ def ensure_profile() -> dict:
         if not cy.exists():
             cy.write_text("[]\n", encoding="utf-8")
         pf = PROFILE_DIR / "cordis.patch.yml"
-        want = _PATCH.replace("__DFY_WORK_RULES__", _rules_yaml())
+        want = (_PATCH.replace("__DFY_WORK_RULES__", _rules_yaml())
+                .replace("__BASALT_BASE__", BASALT_BASE))
         if not pf.exists() or want != pf.read_text(encoding="utf-8"):
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
