@@ -3876,9 +3876,11 @@ def dshwork_task(task="", images=None, model=""):
         _dsw.ensure_profile()
         # 主界面切的模型，工作区也跟上（同一个模型做高智慧内容）
         _m = str(model or "").strip()
+        _fb = ""
         if _m and _m != _dsw._profile_model():
             try:
-                _dsw.set_model(_m)
+                _sm = _dsw.set_model(_m) or {}
+                _fb = _sm.get("fallback") or ""
             except Exception:
                 pass
         r = _dsw.run_sync(t, timeout=130)
@@ -3901,7 +3903,8 @@ def dshwork_task(task="", images=None, model=""):
             "tools": used[:12],
             "ms": r.get("ms") or 0,
             "sid": r.get("sid") or "",
-            "note": "来自 DSH 工作区内核" + ("（沿用了工作区当前会话）" if r.get("sid") else ""),
+            "note": "来自 DSH 工作区内核" + ("（沿用了工作区当前会话）" if r.get("sid") else "")
+                    + (("；本次用 " + _dsw._profile_model() + " 顶替（免费车道限流）") if _fb else ""),
         }
     except Exception as e:
         return {"ok": False, "error": str(e)}

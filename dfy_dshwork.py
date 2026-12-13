@@ -45,6 +45,11 @@ PROFILE = os.environ.get("DFY_DSH_PROFILE") or "dfyheadless"
 CWD = os.environ.get("DFY_DSH_CWD") or str(HERE)
 TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 300)
 
+# 免费车道（OpenCode 那条）额度按出口 IP 计，用完会被插件本地锁 30 分钟。
+# 这时让工作区自动退到 Kilo 通道的免费池，别让用户白等一次整轮失败。
+FALLBACK_MODEL = os.environ.get("DFY_DSH_FALLBACK_MODEL") or "kilo-auto/free"
+_LANE_AVAIL = DSH_HOME / "our-free-model" / "availability.json"
+
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 _JOBS: dict[str, dict] = {}
@@ -78,6 +83,19 @@ def _profile_model() -> str:
     return ""
 
 
+def lane_locked() -> bool:
+    """免费车道是否正被插件本地锁着（上游 429 冷却 / 客户端闸门）。"""
+    try:
+        v = json.loads(_LANE_AVAIL.read_text(encoding="utf-8"))
+        lane = v.get("lane") or {}
+        if (lane.get("state") or "ok") == "ok":
+            return False
+        rt = lane.get("retryAt")
+        return bool(rt) and float(rt) > time.time() * 1000
+    except Exception:
+        return False
+
+
 def set_model(model: str) -> dict:
     """把工作区 profile 的默认模型改成 model（幂等）。
 
@@ -87,6 +105,9 @@ def set_model(model: str) -> dict:
     model = str(model or "").strip().strip("'\"")
     if not model:
         return {"ok": False, "error": "模型名为空"}
+    fallback = ""
+    if model.endswith("-free") and model != FALLBACK_MODEL and lane_locked():
+        fallback, model = model, FALLBACK_MODEL
     try:
         ensure_profile()
         pf = PROFILE_DIR / "cordis.patch.yml"
@@ -108,7 +129,11 @@ def set_model(model: str) -> dict:
             out += ["- id: agent-default-model", "  config:",
                     "    provider: our-free-model", "    model: " + model]
         pf.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
-        return {"ok": True, "model": model}
+        r = {"ok": True, "model": model}
+        if fallback:
+            r["fallback"] = fallback
+            r["note"] = "免费车道被上游限流，" + model + " 顶替本次"
+        return r
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
