@@ -1572,6 +1572,25 @@ def load_setting(key):
     except:
         return ""
 
+def sampling_get():
+    """四档采样温度（设置页读）。work 给 11437 中转用，其余三个给前端提示词模块用。"""
+    try:
+        import dfy_sampling_proxy as _sp
+        return {"ok": True, "cfg": _sp.load_all(), "path": _sp._cfg_path()}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def sampling_save(cfg):
+    """写 sampling.json。改完即时对下一次请求生效（中转每次现读）。"""
+    try:
+        import dfy_sampling_proxy as _sp
+        d = cfg if isinstance(cfg, dict) else {}
+        return _sp.save_all(d)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def set_ctx_size(n):
     """前端"上下文用量"面板的拨杆：设置上下文窗口大小。
 
@@ -4443,6 +4462,7 @@ window.expose(*([_safe_api(_f) for _f in (
                 check_update, do_update, update_status,
               get_api_base, cloud_config_get, cloud_config_save, cloud_test,
               api_cfg_get, api_cfg_save, api_cfg_test,
+              sampling_get, sampling_save,
               cloud_fetch_models, cloud_probe_model, set_ctx_size, get_ctx_size,
               qq_status, qq_start, qq_stop, qq_send, qq_reload, qq_set_autostart,
               qq_launch, qq_launch_state, qq_login_shot, qq_bring, qq_kill, qq_paths, qq_cfg_save,

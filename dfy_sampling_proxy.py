@@ -7,7 +7,12 @@
 
 做法：只给「缺省时才填」，不覆盖调用方显式传的值；
 主对话走 11435 直连 8090，不经过这里，互不影响。
-参数放 <DFY_DATA_DIR>/sampling.json，改完重启中转即可（不用动 DSH 内核）。
+
+参数放 <DFY_DATA_DIR>/sampling.json，四档温度都可以在设置页里改：
+  work     工作区（DSH）   —— 这里用
+  chat     主对话闲聊      —— 前端读
+  realtime 联网/知识问答   —— 前端读
+  create   创作            —— 前端读
 """
 
 import http.client
@@ -21,10 +26,15 @@ UP_PORT = 8090
 LISTEN = ("127.0.0.1", 11437)
 
 DEFAULTS = {
-    "note": "工作区（DSH）请求缺省时补的采样参数。只填空值，不覆盖调用方。",
-    "temperature": 0.35,
+    "note": "四档采样温度。work 由 11437 中转使用，chat/realtime/create 由前端提示词模块使用。保存后下一句生效（中转每次请求现读文件）。",
+    "work": 0.35,
+    "chat": 0.85,
+    "realtime": 0.55,
+    "create": 0.95,
     "top_p": 0.9,
 }
+
+_KEYS = ("work", "chat", "realtime", "create", "top_p")
 
 _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
         "te", "trailer", "transfer-encoding", "upgrade", "content-length", "host"}
@@ -34,18 +44,52 @@ def _cfg_path():
     return os.path.join(os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu\data", "sampling.json")
 
 
-def _cfg():
-    p = _cfg_path()
+def load_all():
+    """给设置页/前端用：完整四档 + top_p，缺的用默认补。"""
     c = dict(DEFAULTS)
     try:
-        with open(p, "r", encoding="utf-8") as f:
+        with open(_cfg_path(), "r", encoding="utf-8-sig") as f:
             d = json.load(f) or {}
-        for k in ("temperature", "top_p"):
+        for k in _KEYS:
             if isinstance(d.get(k), (int, float)):
                 c[k] = float(d[k])
+        # 老格式只有一个 temperature（当初只给工作区用）
+        if isinstance(d.get("temperature"), (int, float)) and not isinstance(d.get("work"), (int, float)):
+            c["work"] = float(d["temperature"])
     except Exception:
         pass
     return c
+
+
+def save_all(d):
+    """只接受这五个键，范围夹在 0~2（top_p 0~1），写坏也不影响主流程。"""
+    cur = load_all()
+    try:
+        for k in _KEYS:
+            if k not in d:
+                continue
+            try:
+                v = float(d[k])
+            except Exception:
+                continue
+            if k == "top_p":
+                cur[k] = max(0.05, min(1.0, v))
+            else:
+                cur[k] = max(0.0, min(2.0, v))
+        p = _cfg_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cur, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+        return {"ok": True, "cfg": cur}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "cfg": cur}
+
+
+def _cfg():
+    c = load_all()
+    return {"work": c.get("work"), "top_p": c.get("top_p")}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -104,10 +148,10 @@ class _Handler(BaseHTTPRequestHandler):
                 return raw
             c = _cfg()
             changed = False
-            if d.get("temperature") is None and "temperature" in c:
-                d["temperature"] = c["temperature"]
+            if d.get("temperature") is None and c.get("work") is not None:
+                d["temperature"] = c["work"]
                 changed = True
-            if d.get("top_p") is None and "top_p" in c:
+            if d.get("top_p") is None and c.get("top_p") is not None:
                 d["top_p"] = c["top_p"]
                 changed = True
             if not changed:
@@ -150,15 +194,10 @@ def port_up(port=LISTEN[1], timeout=0.3):
 
 def ensure(log_dir=None):
     """已在监听就返回 False；否则后台起线程，返回 True。"""
-    # 第一次跑落一份默认配置，用户想调直接改这个文件
+    # 第一次跑落一份默认配置，用户想调直接改这个文件或在设置页改
     try:
-        p = _cfg_path()
-        if not os.path.exists(p):
-            d = os.path.dirname(p)
-            if d:
-                os.makedirs(d, exist_ok=True)
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump(DEFAULTS, f, ensure_ascii=False, indent=2)
+        if not os.path.exists(_cfg_path()):
+            save_all(load_all())
     except Exception:
         pass
     if port_up():
@@ -174,5 +213,5 @@ def ensure(log_dir=None):
 if __name__ == "__main__":
     print("listening:", ensure())
     import time
-    while True:
+    while time.time() < 1e12:
         time.sleep(3600)
