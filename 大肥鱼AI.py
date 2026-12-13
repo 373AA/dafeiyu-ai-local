@@ -417,6 +417,9 @@ def save_projects(projects):
                 "title": str(p.get("title") or "新项目")[:80],
                 "note": str(p.get("note") or "")[:500],
                 "ts": p.get("ts") or 0,
+                # 项目知识：资料库里的相对路径清单（第 144 块）
+                "knowledge": [str(x)[:400] for x in (p.get("knowledge") or [])
+                              if isinstance(x, str) and x.strip()][:100],
             })
         tmp = projects_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
