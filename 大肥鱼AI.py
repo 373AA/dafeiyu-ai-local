@@ -2468,8 +2468,10 @@ def qq_set_autostart(on):
 MEM_KINDS = ("profile", "pref", "project", "fact", "topic")
 _MEM_KIND_RULES = (
     ("profile", re.compile(r"称呼|叫他|昵称|名字叫|是.{0,14}(工程师|设计师|程序员|经理|老板|学生|老师|医生)"
-                           r"|在广州|在深圳|在上海|在湛江|职业|行业|年龄|岁")),
-    ("pref", re.compile(r"希望|要求|喜欢|不喜欢|讨厌|偏好|不要|别用|别太|风格|语气|习惯|简洁|直接|详细|称呼他")),
+                           r"|在广州|在深圳|在上海|在湛江|职业|行业|年龄|岁"
+                           r"|毕业|学历|专科|本科|硕士|博士|研究生|工作.{0,3}年")),
+    ("pref", re.compile(r"希望|要求|喜欢|不喜欢|讨厌|偏好|不要|别用|别太|风格|语气|习惯|简洁|直接|详细|称呼他"
+                        r"|一直|打算|想学|想转|计划")),
     ("topic", re.compile(r"新闻|时事|热点|关税|维权|政策|事件|楼市|股价")),
     ("fact", re.compile(r"正在|在做|项目|关注|学习|研究|开发")),
 )
@@ -2715,7 +2717,9 @@ def memory_rank(query, top=8):
             out.append({"id": it["id"], "score": round(float(sc), 4), "kind": it.get("kind"),
                         "scope": it.get("scope") or "global", "ts": it.get("ts") or 0})
         out.sort(key=lambda x: x["score"], reverse=True)
-        return {"ok": True, "items": out[:max(1, min(20, int(top or 8)))]}
+        # 上限放到 60（记忆总容量）：以前只回 10 条，记忆超过 10 条之后，
+        # 排名 11 以后的条目在前端永远拿不到向量分，纯语义相关的那几条会被系统性漏掉。
+        return {"ok": True, "items": out[:max(1, min(60, int(top or 8)))]}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -2748,23 +2752,51 @@ def remember_fact(text):
 
 _MEM_JUNK = re.compile(
     r"记忆整理器|提炼出|只输出|输出规则|这段对话|下面的对话|已记录|要求我作为|需要提炼"
+    r"|随时(?:问|询问)|表示理解|表示明白|已确认$|明白了$"
     r"|^(?:首先|现在|然后|接下来|所以|因此|总之|综上|关键点|注意|分析|我理解|我需要|让我|我认为"
     r"|用户说|我：|大肥鱼：|大肥：|AI：|助手：|对话)"
 )
 # 一次性的事 vs 长期偏好：命中前者又没命中后者就不入库
 _MEM_EVENT = re.compile(r"(加班到|吃了|去了|遇到|感到|被骂|考了|看完|刚才|刚刚|今天|昨天|昨晚|今晚|今早|前天|上周|这次)")
+# 技术实现细节不是"关于用户的事"：一次任务里怎么建事务、遍历选择集，属于这次对话的过程，
+# 记下来只会让记忆库变成聊天记录备份，下次还照样被当成用户立场注入。
+_MEM_CODE = re.compile(r"(Execute方法|IExternalCommand|Transaction|Commit|Rollback|get_Parameter"
+                       r"|选择集|命名空间|回调|构造函数|堆栈|表结构|报错信息|字段名|SQL语句)")
 _MEM_PREF = re.compile(r"(喜欢|不喜欢|讨厌|习惯|总是|经常|一般|通常|每天|常常|偏好|在意|重视|想学|打算|一直)")
+# 脱离语境就没有意义的指代："给中兴做液冷机房的那批图纸"——"那批"指哪批，
+# 一个月后连用户自己都对不上；这类条目留着只会让模型下次乱猜。
+_MEM_DEIXIS = re.compile(r"(那批|这批|那边|这边|上述|刚才|上次说)")
+# 空泛到不构成事实的一句："关注插件兼容性"。有具体对象或够长的照留。
+_MEM_VAGUE = re.compile(r"^(?:很|比较)?(?:关注|在意|重视|需要|希望|想要)\S{0,8}$")
+# 当场吩咐的动作不是长期事实："先把插件写起来""帮我改一下这个报错"。
+# 这类句子抄进记忆库最占名额——每次注入都在提醒模型"用户当前正在做某件事"，实际早做完了。
+_MEM_ACTION = re.compile(r"^(?:用户)?(?:现在|先|然后|接着|再|就|快点|直接)?\s*"
+                         r"(?:把|帮(?!别人|客户)|试试|看一?下|改成|改一下|写一?个|写起来|跑一下|弄一下|处理一下)")
 
 # 用户亲口要求"记住这条"的信号。命中的对话里提炼出来的条目会打 pin，
 # 之后不受话题相关性淘汰、每轮都带——这是用户自己给的权重，不该被算法磨掉。
-_MEM_EXPLICIT = re.compile(r"(记住|记一下|记下来|记一下这个|记着|别忘了|别忘记|以后都|以后要|今后都|要记得|帮我记住)")
+_MEM_EXPLICIT = re.compile(r"(记住|记一下|记下来|记着|别忘了|别忘记|帮我记住|以后都要?记|今后都要?记|要记得)")
 
 
-def _mem_explicit_pin(conv_text):
-    """只看用户自己那几行，大肥鱼复述「我记住了」不算。"""
+def _mem_explicit_pin(conv_text, item_text=None):
+    """只看用户自己那几行，大肥鱼复述「我记住了」不算。
+
+    给了 item_text 就按条判：只有跟「记住…」那句对得上的条目才算用户亲自点名的。
+    以前是整批布尔——用户说一句「顺便记一下」，同一轮提炼出来的别的事情也跟着升成
+    pin，每轮全量注入、永远不淘汰，等于凭空多出几条"用户很在意"的假画像。
+    """
+    hits = []
     for line in str(conv_text or "").split("\n"):
         s = line.strip()
         if (s.startswith("我：") or s.startswith("我:")) and _MEM_EXPLICIT.search(s):
+            hits.append(s[2:])
+    if not hits:
+        return False
+    if item_text is None:
+        return True
+    s = str(item_text or "")
+    for h in hits:
+        if _mem_contained(s, h) or _mem_contained(h, s) or _mem_sim(s, h) >= 0.34:
             return True
     return False
 
@@ -2782,6 +2814,19 @@ def _mem_sim(a, b):
     return len(A & B) / float(max(1, min(len(A), len(B))))
 
 
+def _mem_contained(s, other):
+    """s 的二元组基本都出自 other，就算 s 是 other 的一个说法。
+
+    小模型爱把一句话拆成两半分别记：「用户做暖通和管道快六年」「用户想往数字化转」。
+    两条短句互相相似度不高（分母不同），但都是同一件事的一部分，
+    _mem_sim 挡不住，这条补上。短句被长句吸收，方向是短的往长的靠。
+    """
+    A, B = _mem_key(s), _mem_key(other)
+    if not A or not B:
+        return False
+    return len(A & B) / float(len(A)) >= 0.7
+
+
 def _mem_clean(line):
     """把模型吐的一行整理成入库格式；不像事实就返回空串。
 
@@ -2789,12 +2834,18 @@ def _mem_clean(line):
     以前不过滤就逐行入库，记忆里塞满「首先，用户要求我作为…」，而且这些每轮都会重新注入，
     模型就绕回去反复提前面聊过的事（问"认识豆包吗"也能绕到"你加班到十点"）。
     """
-    s = re.sub(r"^[\-\*\u2022\d\.\s、]+", "", str(line or "")).strip()
+    s = re.sub(r"^[\-\*\u2022]\s*", "", str(line or "")).strip()
+    # 只剥"1. "「2、」这种编号，不能把开头的数字一起吃掉——
+    # 「2020年毕业，专科」以前会被剥成「年毕业，专科」
+    s = re.sub(r"^\d{1,2}\s*[\.、\)）:：]\s*", "", s).strip()
     if not s:
         return ""
     # 模型把"以用户开头"理解成"用户：xxx"，这层壳要剥掉，否则真事实也会被当成对话记录丢掉
     s = re.sub(r"^(?:用户|主人)\s*[：:]\s*", "", s)
     s = re.sub(r"^(?:用户|主人)\s*", "", s)
+    # Qwen3-4B 常写「P|我|2020年毕业」三段式，剥完 P| 之后还剩一个「我|」，
+    # 不过这一层就会入库成「用户|2020年毕业，专科」——竖线跟着记忆跑一辈子
+    s = re.sub(r"^(?:我|用户|主人|大肥鱼AI|大肥鱼|助手|AI)\s*[|｜]\s*", "", s)
     s = s.strip(" 　。．.,，")
     # Qwen3-4B 习惯用第一人称转述用户（「我是一个做 Revit 的…」「我在搞插件」），
     # 以前直接把「我」开头的整句丢掉，等于白提炼；这里换成「用户」再走后续过滤。
@@ -2810,7 +2861,15 @@ def _mem_clean(line):
         return ""
     if _MEM_EVENT.search(s) and not _MEM_PREF.search(s):
         return ""                               # "加班到十点，感到疲惫"这类一次性事件
-    if not re.match(r"^[\u4e00-\u9fffA-Za-z]", s):
+    if _MEM_CODE.search(s) and not re.match(r"^(?:用户)?(?:是|在做|正在|希望|要求|喜欢|从事)", s):
+        return ""                               # 具体到代码步骤的，是这次任务的过程，不是关于用户的事
+    if _MEM_ACTION.search(s) and not _MEM_PREF.search(s):
+        return ""                               # "先把插件写起来"这类当场吩咐的动作，做完就过期
+    if _MEM_DEIXIS.search(s) and not _MEM_PREF.search(s):
+        return ""                               # 靠"那批/这个"才有意义的句子，离开原话就废
+    if _MEM_VAGUE.match(s):
+        return ""                               # "关注插件兼容性"这种空泛到不构成事实的
+    if not re.match(r"^[\u4e00-\u9fffA-Za-z\d]", s):   # 「2020年毕业」这类以数字开头的也是事实，别一刀切
         return ""
     if s.startswith(("用户", "主人")):
         return s[:60]
@@ -2835,6 +2894,44 @@ def _mem_grounded(s, conv):
 
 _MEM_LOCK = threading.RLock()
 
+
+def _mem_pick_kind(model_kind, s):
+    """模型给的 P/F/T 只是参考，不能照单全收。
+
+    4B 小模型实测：报价细节（「抗震支架按 120 元一套算」）会被标成 F，
+    而 F 是"偏好"——每轮全量注入、还占 12 条画像/偏好名额。一条任务细节因此
+    变成永久人设，正是记忆漂移的来源。这里以规则为准收敛：
+    时事优先；pref 只有规则也判成偏好才保留；profile 同理，其余落到规则判的类型。
+    """
+    kr = _mem_kind_of(s)
+    if kr == "topic":
+        return "topic"
+    if model_kind in ("profile", "pref"):
+        return model_kind if kr == model_kind else kr
+    return kr
+
+
+def _mem_from_assistant(s, conv_text):
+    """这条是不是其实是大肥鱼自己说的话？
+
+    小模型会把助手的回答包装成「F|我|钢结构按吨位分档 38-52 元/吨」，
+    剥掉「我|」就成了"用户的事实"。grounded 只查字面在不在对话里，
+    查不出是谁说的，于是助手给的报价、建议会被当成用户立场长期记住。
+    判据：与助手那几行的相似度 ≥0.6，且明显高于与用户那几行。
+    """
+    user_lines, asst_lines = [], []
+    for line in str(conv_text or "").split("\n"):
+        t = line.strip()
+        if t.startswith(("我：", "我:", "我|", "我｜")):
+            user_lines.append(t)
+        elif t.startswith(("大肥鱼：", "大肥鱼:", "大肥：", "大肥:")):
+            asst_lines.append(t)
+    if not asst_lines:
+        return False
+    a_sim = _mem_sim(s, "\n".join(asst_lines))
+    u_sim = _mem_sim(s, "\n".join(user_lines)) if user_lines else 0.0
+    return a_sim >= 0.6 and a_sim > u_sim
+
 def reflect_memory(conv_text, model=None, scope="global"):
     """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。
 
@@ -2848,8 +2945,18 @@ def reflect_memory(conv_text, model=None, scope="global"):
 
 def _reflect_memory_locked(conv_text, scope="global"):
     try:
-        conv_text = (conv_text or "")[:2500]
+        # 取尾部不是头部：前端每次只喂最近 8 条（一轮一问一答），长回答会把后面用户说的话挤出窗口。
+        # 早期内容在上一轮已经提炼过，所以"最近说的"比"最先说的"更重要。
+        conv_text = (conv_text or "")[-2500:]
         if len(conv_text) < 20:
+            return "skip"
+        # 只把用户自己那几行交给模型。助手说的话一旦混进来，小模型很爱把它们改写成「用户…」：
+        # 实测把一条助手转述的新闻（DeepSeek 相关）提炼成了「用户明年 2 月初前提交 IPO 文件」，
+        # grounded 和 from_assistant 两道闸门都没拦住——最省事的办法是根本别给它这段素材。
+        user_lines = [x.strip() for x in conv_text.split("\n")
+                      if x.strip().startswith(("我：", "我:"))]
+        feed = "\n".join(user_lines)[-1500:]
+        if len(feed) < 12:
             return "skip"
         cur = load_memory()
         proj_sc = str(scope or "").strip()
@@ -2869,15 +2976,20 @@ def _reflect_memory_locked(conv_text, scope="global"):
             "只要对话里出现了上面这些类别的信息就写出来，哪怕只有一条、哪怕很短，不要因为拿不准就输出 NONE。\n"
             "如果用户明确说了「记住」「以后都」「别忘了」这类要求长期记住的话，务必把那件事写出来。\n"
             "只写这段对话里新出现的、具体的内容；不要写空泛的通用描述，不要复述常见常识。\n"
-            "如果确实没有任何长期事实，才输出 NONE。\n\n对话：\n" + conv_text
+            "同一条信息只写一行，不要拆成好几种说法；相近的几件事合成最短的一句，不要逐句抄对话。\n"
+            "宁可少写：一段对话通常只值得记 1~3 条，不要把用户每句话都变成一条记忆。\n"
+            "下面只有用户自己说的话（助手的话已省略），不要替用户补全他没说的内容。\n"
+            "如果确实没有任何长期事实，才输出 NONE。\n\n对话：\n" + feed
         )
         import dfy_models as _dm
         out = (_dm.chat("memory", [{"role": "user", "content": prompt}]) or "").strip()
         if not out or out.upper().startswith("NONE"):
             return "none"
         added = 0
-        # 这一段对话里用户有没有说过「记住…」：有的话，这次提炼出来的都算他亲自交代的
-        pinned = _mem_explicit_pin(conv_text)
+        touched = False
+        # 本次已经收下的条目：同一轮里模型常把一件事写成两三种说法（"用户用的是Revit 2020" /
+        # "用户需要兼容Revit 2020的插件"），跨轮去重挡不住，得在轮内先合一次
+        local_new = []
         for line in out.split("\n"):
             raw = line.strip()
             kind = None
@@ -2885,15 +2997,34 @@ def _reflect_memory_locked(conv_text, scope="global"):
             if mm:
                 kind = {"p": "profile", "f": "pref", "t": "fact"}[mm.group(1).lower()]
                 raw = mm.group(2)
+                # 「P|我|xxx」「P|用户|xxx」三段式：中间那截是说话人，不是内容
+                raw = re.sub(r"^(?:我|用户|主人|大肥鱼AI|大肥鱼|助手|AI)\s*[|｜:：]\s*", "", raw)
             s = _mem_clean(raw)
             if not s:
                 continue
+            # 用户说过「记住…」就按条判：只有跟那句对得上的条目打星，别的照常参与淘汰
+            pinned = _mem_explicit_pin(conv_text, s)
             if not _mem_grounded(s, conv_text):
                 continue
-            # 同一件事说法的细微差别也要算重
-            if any(_mem_sim(s, it["text"]) >= 0.62 for it in cur["items"]):
+            if _mem_from_assistant(s, conv_text):
+                continue                        # 这是大肥鱼说的话，不是用户的事
+            if any(_mem_sim(s, x) >= 0.5 or _mem_contained(s, x) for x in local_new):
+                continue                        # 同一轮里换个说法又说了一遍
+            # 同一件事说法的细微差别也要算重。但"又提了一遍"本身是有信息量的：
+            # 以前这里直接 continue，于是时事类 7 天一到就硬过期——哪怕用户天天在聊这件事。
+            # 现在重复命中就续期（刷新 ts，软淘汰的时钟也从头算），显式要求过的顺手补 pin。
+            dup = None
+            for it in cur["items"]:
+                if _mem_sim(s, it["text"]) >= 0.62 or _mem_contained(s, it["text"]):
+                    dup = it
+                    break
+            if dup is not None:
+                dup["ts"] = int(time.time() * 1000)
+                if pinned and not dup.get("pin"):
+                    dup["pin"] = True
+                touched = True
                 continue
-            k = kind or _mem_kind_of(s)
+            k = _mem_pick_kind(kind, s)
             # 项目对话里提炼出来的东西默认归这个项目——任务细节不外溢，新对话就不会被带偏。
             # 例外：明确是"人"的属性（称呼、职业身份）才进全局画像。
             if proj_sc:
@@ -2910,11 +3041,19 @@ def _reflect_memory_locked(conv_text, scope="global"):
                                  "ts": int(time.time() * 1000), "src": "reflect",
                                  "pin": pinned})
             added += 1
-        if added:
+            local_new.append(s)
+            # 一次提炼最多新增 6 条：模型偶尔会把整段对话逐句抄成十几条，
+            # 一次灌进记忆库等于把上下文搬进长期记忆，最典型的漂移源。
+            if added >= 6:
+                break
+        if added or touched:
             for k in ("profile", "pref"):
                 same = [it for it in cur["items"] if it["kind"] == k]
                 if len(same) > 12:
-                    drop = set(id(x) for x in same[:-12])
+                    # 只丢没标星的：用户特意交代的那几条不该被"同类太多"这条规则误伤
+                    soft = [x for x in same if not x.get("pin")]
+                    over = len(same) - 12
+                    drop = set(id(x) for x in soft[:over])
                     cur["items"] = [x for x in cur["items"] if id(x) not in drop]
             if len(cur["items"]) > 60:
                 # pin 的条目等同画像/偏好：用户特意交代的事不能因为聊得多被挤掉
