@@ -4425,9 +4425,38 @@ except Exception as _e:
     except Exception:
         pass
 
+# 常驻内核（dfysdk：stdio JSON-RPC 常驻会话）。默认走这条，因为只有常驻
+# 才能在任务跑到一半时 steer（引导，当前这步跑完立刻改向）。
+# DFY_DSH_MODE=headless 可退回原来的一次性内核。
+try:
+    import dfy_dshsdk as _dss
+except Exception as _e:
+    _dss = None
+    try:
+        sys.stderr.write("[dshsdk] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+_DSH_MODE = (os.environ.get("DFY_DSH_MODE") or "sdk").strip().lower()
+
+
+def _dsh_mod():
+    """当前生效的内核模块：常驻优先，没加载就退回一次性。"""
+    if _DSH_MODE == "sdk" and _dss is not None:
+        return _dss
+    return _dsw
+
+
+def dsh_mode_info():
+    m = _dsh_mod()
+    return {"ok": True, "mode": ("sdk" if m is _dss else "headless"),
+            "resumable": m is _dss,
+            "steer": m is _dss,
+            "reason": ("常驻内核未加载" if (_DSH_MODE == "sdk" and _dss is None) else "")}
+
 
 def _dsw_guard():
-    if _dsw is None:
+    if _dsh_mod() is None:
         return {"ok": False, "error": "dfy_dshwork 模块没加载"}
     return None
 
@@ -4439,11 +4468,27 @@ def dshwork_info():
     return _dsw.info()
 
 
-def dshwork_run(task, session_id=""):
+def dshwork_run(task, session_id="", delivery="queue"):
     g = _dsw_guard()
     if g:
         return g
+    m = _dsh_mod()
+    if m is _dss:
+        return _dss.submit(str(task or ""), str(session_id or ""), str(delivery or "queue"))
     return _dsw.submit(str(task or ""), str(session_id or ""))
+
+
+def dshwork_steer(session_id, text):
+    """任务跑到一半插话改向（引导）。只有常驻内核支持。"""
+    if _dss is None:
+        return {"ok": False, "error": "常驻内核未加载，无法实时引导"}
+    return _dss.steer(str(session_id or ""), str(text or ""))
+
+
+def dshwork_sdk_status():
+    if _dss is None:
+        return {"ok": False, "error": "常驻内核未加载"}
+    return _dss.status()
 
 
 def dshwork_task(task="", images=None, model=""):
@@ -4472,8 +4517,11 @@ def dshwork_task(task="", images=None, model=""):
         if imgs:
             t = (t + "\n\n这几张图就在本机，直接用 read_image 逐个看，不要猜：\n"
                  + "\n".join("- " + p for p in imgs))
-        _dsw.ensure_profile()
-        # 主界面切的模型，工作区也跟上（同一个模型做高智慧内容）
+        _mod = _dsh_mod()
+        if _mod is _dsw:
+            _dsw.ensure_profile()
+        # 主界面切的模型，一次性内核那边同步过去；常驻内核固定本地 Basalt
+        # （延迟低，插话才跟得上），模型随主界面切换那条以后再说。
         _m = str(model or "").strip()
         _fb = ""
         if _m and _m != _dsw._profile_model():
@@ -4482,7 +4530,7 @@ def dshwork_task(task="", images=None, model=""):
                 _fb = _sm.get("fallback") or ""
             except Exception:
                 pass
-        r = _dsw.run_sync(t, timeout=130)
+        r = _mod.run_sync(t, timeout=130)
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error") or "工作区没跑起来"}
         state = r.get("state") or ""
@@ -4521,14 +4569,14 @@ def dshwork_poll(jid, since=0):
     g = _dsw_guard()
     if g:
         return g
-    return _dsw.poll(str(jid or ""), int(since or 0))
+    return _dsh_mod().poll(str(jid or ""), int(since or 0))
 
 
 def dshwork_cancel(jid):
     g = _dsw_guard()
     if g:
         return g
-    return _dsw.cancel(str(jid or ""))
+    return _dsh_mod().cancel(str(jid or ""))
 
 
 def dshwork_hist(limit=20):
@@ -5048,6 +5096,7 @@ window.expose(*([_safe_api(_f) for _f in (
               lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
+              dshwork_steer, dshwork_sdk_status, dsh_mode_info,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               path_exists,
@@ -14062,12 +14111,25 @@ except Exception:
     pass
 
 # 工作区采样中转（11437 → 8090）：DSH 内核不传 temperature，这里补齐
+# 重启时旧进程的 socket 可能还没释放，第一次 bind 会失败；放到后台线程里重试，
+# 别让一次时序问题把整个工作区的模型通道搞死。
+def _boot_sampling_proxy():
+    _cache = os.path.join(os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache")
+    for _i in range(8):
+        try:
+            import dfy_sampling_proxy as _smp
+            got = _smp.ensure(log_dir=_cache)
+            print("[采样中转] %s：%s" % ("新起" if got else "已在跑", _smp.LISTEN))
+            if _smp.port_up():
+                return
+        except Exception as _e:
+            print("[采样中转] 第 %d 次失败：%r" % (_i + 1, _e))
+        time.sleep(2)
+
 try:
-    import dfy_sampling_proxy as _smp
-    print("[采样中转] 新起：%s" % _smp.ensure(log_dir=os.path.join(
-        os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache")))
-except Exception as _e:
-    print("[采样中转] 启动失败：%r" % (_e,))
+    threading.Thread(target=_boot_sampling_proxy, daemon=True, name="sampling-proxy").start()
+except Exception:
+    pass
 
 # 托盘：点关闭不退出，缩到系统托盘；真要退从托盘菜单选「退出」
 try:

@@ -1,0 +1,593 @@
+"""dfy_dshsdk.py — 大肥鱼常驻工作区（dfysdk）。
+
+dfy_dshwork.py 走的是「一次性内核」：`node dsh --profile dfyheadless --json <任务>`，
+任务跑完进程就退，所以只能在**轮次之间**插话（列队 / 插队）。
+
+本模块换成官方常驻通道：`node dsh --profile dfysdk` 是一台 stdio JSON-RPC
+服务（dsh-sdk-app），一个会话在进程里长期活着，于是三段投递全都可用：
+
+    session/prompt     列队：这一轮跑完再领
+    session/steer      引导：当前这一步跑完立刻并进去（真正的实时改向）
+    session/interrupt  停止：中止当前轮，队列保留
+
+前两个不是我们发明的，是内核 agent-loop 原生的 followup / steer；官方 SDK
+server 只把 prompt 接到了 followup，steer 没暴露，所以 dfysdk profile 挂的是
+本地 fork 的 server（profiles/dfysdk/dfy-sdk-steer）。
+
+对外接口刻意和 dfy_dshwork 对齐：submit / poll / cancel，另加 steer。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import threading
+import time
+import uuid
+
+import dfy_dshwork as _base
+
+NODE = _base.NODE
+DSH_BIN = _base.DSH_BIN
+CWD = _base.CWD
+TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 300)
+IDLE = int(os.environ.get("DFY_DSH_SDK_IDLE") or 900)
+PROFILE = os.environ.get("DFY_DSH_SDK_PROFILE") or "dfysdk"
+PROVIDER = os.environ.get("DFY_DSH_SDK_PROVIDER") or "basalt"
+MODEL = os.environ.get("DFY_DSH_SDK_MODEL") or "qwen4-quality"
+# 工作模式跑的是用户自己派的活，不该被沙箱挡住（headless 那条也一样没开审批通道）。
+PERMISSION = os.environ.get("DFY_DSH_PERMISSION_MODE") or "danger-full-access"
+
+HERE = pathlib.Path(__file__).resolve().parent
+STEER = HERE / "dfy-sdk-steer"          # fork 出来的 server（进 git，跟仓走）
+PROFILE_DIR = _base.DSH_HOME / "profiles" / PROFILE
+PEER = _base.DSH_HOME / "profiles" / "dfyheadless"
+
+_BUNDLES = [
+    "@deepseek-ai/dsh-base",
+    "dsh-our-free-model",
+    "@openviking/dsh-memory-plugin",
+    "@tt-a1i/archify-dsh",
+    "dsh-image-gen",
+    "@deepseek-ai/dsh-sdk-app",
+]
+
+_PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_profile() 生成。
+# 与 dfyheadless 同源（同一批插件、同一套本地 Basalt 模型路由），
+# 区别只在最后一块 bundle：dsh-sdk-app（stdio JSON-RPC 常驻）替代 dsh-headless（一次性）。
+- id: credentials
+  disabled: false
+
+- id: llm-pi-ai
+  config:
+    providers:
+      basalt:
+        displayName: Basalt 本地
+        apiKeyEnv: BASALT_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:11437/v1
+        defaultContextWindow: 32768
+        defaultMaxTokens: 16384
+        models:
+          - id: qwen4-quality
+            name: Qwen4 本地
+            contextWindow: 32768
+            input:
+              - text
+              - image
+            supportsVision: true
+
+- id: agent-default-model
+  config:
+    provider: basalt
+    model: qwen4-quality
+
+# 工作区要能自由改文件（删临时文件、重写产物）。SDK 侧没有审批通道，
+# 默认 workspace-write 一旦升权就报 "requires approval" 直接失败，
+# 所以这里显式钉死 danger-full-access + 不审批，不依赖外部环境变量。
+- id: sandbox-policy
+  config:
+    mode: danger-full-access
+
+- id: approval
+  config:
+    policy: never
+
+# 官方 server 只把 session/prompt 接到 followup（下一轮），steer（下一步）没暴露。
+# 停用官方那行，挂同源码的本地 fork，多两个方法：
+#   session/steer     引导：投进 next-step 槽，当前这一步跑完立刻并进去
+#   session/interrupt 停止：中止当前轮但保留队列
+- id: sdk-jsonrpc-server
+  disabled: true
+
+- insert:
+    - id: dfy-sdk-steer
+      name: './dfy-sdk-steer/lib/index.js'
+      inject: [sdkAppStartup, loader]
+      config:
+        maxTokensAsSuccess: true
+"""
+
+
+def _sync_fork() -> None:
+    """把仓库里的 fork 同步进 profile 目录。
+
+    Node 的 ESM 解析是从插件文件位置逐级向上找 node_modules，
+    所以 fork 必须待在 profile 里（那里能解析到 dsh_web/node_modules 的
+    @deepseek-ai/*），不能直接指向源码目录。
+    """
+    dst = PROFILE_DIR / "dfy-sdk-steer"
+    dst.mkdir(parents=True, exist_ok=True)
+    for rel in ("package.json", "lib/index.js"):
+        s = STEER / rel
+        d = dst / rel
+        if not s.exists():
+            continue
+        d.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if d.exists() and d.read_bytes() == s.read_bytes():
+                continue
+            d.write_bytes(s.read_bytes())
+        except Exception:
+            pass
+
+
+def ensure_profile() -> dict:
+    """把 dfysdk profile 建齐（幂等）。dshhome 在 .gitignore 里，重装/换机会丢。"""
+    try:
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        pkg = PROFILE_DIR / "package.json"
+        body = {"name": "dsh-profile-" + PROFILE, "private": True, "dependencies": {},
+                "dsh": {"profile": {"bundles": list(_BUNDLES)}}}
+        if not pkg.exists() or "dsh-sdk-app" not in pkg.read_text(encoding="utf-8"):
+            pkg.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        cy = PROFILE_DIR / "cordis.yml"
+        if not cy.exists():
+            cy.write_text("[]\n", encoding="utf-8")
+        pf = PROFILE_DIR / "cordis.patch.yml"
+        want = _PATCH
+        if not pf.exists() or want != pf.read_text(encoding="utf-8"):
+            pf.write_text(want, encoding="utf-8")
+        _sync_fork()
+        # 第三方插件（图像生成/记忆/免费车道）沿用 dfyheadless 那份安装，做目录联接
+        nm = PROFILE_DIR / "node_modules"
+        peer_nm = PEER / "node_modules"
+        if not nm.exists() and peer_nm.exists():
+            try:
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(nm), str(peer_nm)],
+                               capture_output=True, creationflags=_base._CREATE_NO_WINDOW)
+            except Exception:
+                pass
+        return {"ok": True, "dir": str(PROFILE_DIR)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+_RTS: dict[str, "_Rt"] = {}
+_JOBS: dict[str, dict] = {}
+_LOCK = threading.RLock()
+
+
+def _short(v, n: int = 160) -> str:
+    s = str(v or "").replace("\n", " ").replace("\r", " ").strip()
+    s = " ".join(s.split())
+    return s[:n]
+
+
+def _brief_args(raw) -> str:
+    """把 tool/call 的 arguments 压成一句人话。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return _short(raw, 90)
+    if not isinstance(raw, dict):
+        return _short(raw, 90)
+    for k in ("command", "path", "file", "file_path", "pattern", "url", "query", "description"):
+        if raw.get(k):
+            return _short(raw[k], 90)
+    return _short(json.dumps(raw, ensure_ascii=False), 90)
+
+
+def _text_of(msg) -> str:
+    out = []
+    for b in (msg or {}).get("content") or []:
+        if isinstance(b, dict) and b.get("type") == "text" and (b.get("text") or "").strip():
+            out.append(b["text"])
+    return "\n".join(out).strip()
+
+
+class _Rt:
+    """一台常驻内核进程，绑一个 SDK 会话 id。"""
+
+    def __init__(self, key: str):
+        self.key = key
+        self.sid = "sdk-" + key
+        self.proc = None
+        self.lock = threading.RLock()
+        self._seq = 0
+        self._wait: dict[int, dict] = {}
+        self.err = ""
+        self.job: dict | None = None
+        self.last = time.time()
+
+    # ---------------------------------------------------------------- 进程
+    def alive(self) -> bool:
+        p = self.proc
+        return bool(p) and p.poll() is None
+
+    def ensure(self) -> None:
+        with self.lock:
+            if self.alive():
+                return
+            self._spawn()
+
+    def _spawn(self) -> None:
+        self._kill()
+        self.err = ""
+        if not DSH_BIN.exists():
+            raise RuntimeError("找不到 DSH 内核：%s" % DSH_BIN)
+        p = subprocess.Popen(
+            [NODE, str(DSH_BIN), "--profile", PROFILE],
+            cwd=CWD, env={**_base._env(), "DSH_PERMISSION_MODE": PERMISSION},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=_base._CREATE_NO_WINDOW,
+        )
+        self.proc = p
+        threading.Thread(target=self._read, args=(p,), daemon=True,
+                         name="sdk-read-" + self.key).start()
+        threading.Thread(target=self._drain, args=(p,), daemon=True).start()
+        try:
+            self._call("initialize", {"cwd": CWD, "provider": PROVIDER, "model": MODEL},
+                       timeout=90, bypass=True)
+            try:
+                self._call("session/resume", {"sessionId": self.sid}, timeout=30, bypass=True)
+            except Exception:
+                pass  # 新会话：第一次 prompt 时由内核自动创建
+            self.last = time.time()
+        except Exception:
+            self._kill()
+            raise
+
+    def _kill(self) -> None:
+        p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self.lock:
+            if self.alive():
+                try:
+                    self._call("shutdown", {}, timeout=8, bypass=True)
+                except Exception:
+                    pass
+            time.sleep(0.2)
+            self._kill()
+
+    def _drain(self, p) -> None:
+        tail = []
+        try:
+            for line in p.stderr:
+                line = line.strip()
+                if line:
+                    tail.append(line[:300])
+                    del tail[:-4]
+        except Exception:
+            pass
+        if tail and not self.err:
+            self.err = tail[-1]
+
+    # ---------------------------------------------------------------- 协议
+    def _call(self, method: str, params: dict, timeout: int = 60, bypass: bool = False):
+        p = self.proc
+        if not p or p.poll() is not None:
+            raise RuntimeError(self.err or "常驻内核没起来")
+        with self.lock:
+            self._seq += 1
+            mid = self._seq
+            slot = {"ev": threading.Event(), "res": None, "err": None}
+            self._wait[mid] = slot
+            try:
+                p.stdin.write(json.dumps(
+                    {"jsonrpc": "2.0", "id": mid, "method": method, "params": params},
+                    ensure_ascii=False) + "\n")
+                p.stdin.flush()
+            except Exception as exc:
+                self._wait.pop(mid, None)
+                raise RuntimeError("写不进内核：%s" % exc)
+        if not slot["ev"].wait(timeout):
+            self._wait.pop(mid, None)
+            raise TimeoutError("%s 超时（%d 秒）" % (method, timeout))
+        if slot["err"]:
+            raise RuntimeError(slot["err"])
+        return slot["res"] or {}
+
+    def _read(self, p) -> None:
+        try:
+            for line in p.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    m = json.loads(line)
+                except Exception:
+                    continue
+                mid = m.get("id")
+                if mid is not None and "method" not in m:
+                    slot = self._wait.pop(mid, None)
+                    if slot:
+                        err = m.get("error")
+                        if err:
+                            slot["err"] = str((err or {}).get("message") or err)[:400]
+                        else:
+                            slot["res"] = m.get("result")
+                        slot["ev"].set()
+                    continue
+                meth = m.get("method")
+                if meth == "session.event":
+                    try:
+                        self._on_event(m.get("params") or {})
+                    except Exception:
+                        pass
+                elif meth == "session.status":
+                    if (m.get("params") or {}).get("status") == "idle":
+                        self.last = time.time()
+        except Exception as exc:
+            self.err = str(exc)[:200]
+        finally:
+            self.err = self.err or "常驻内核已退出"
+            for slot in list(self._wait.values()):
+                slot["err"] = self.err
+                slot["ev"].set()
+            self._wait.clear()
+            j = self.job
+            if j and j.get("state") == "run":
+                j["error"] = j["error"] or self.err
+                self._settle(j)
+            if self.proc is p:
+                self.proc = None
+
+    # ---------------------------------------------------------------- 事件
+    def _on_event(self, params: dict) -> None:
+        if str(params.get("sessionId") or "") != self.sid:
+            return
+        ev = params.get("event") or {}
+        t = ev.get("type") or ""
+        d = ev.get("data") or {}
+        j = self.job
+        if not j or j.get("state") != "run":
+            return
+        if t == "step/start":
+            j["step"] = int(d.get("step") or 0)
+        elif t == "tool/call":
+            name = str(d.get("name") or "工具")
+            j["steps"].append({"k": "tool", "t": _short(name + " " + _brief_args(d.get("arguments")), 160)})
+        elif t == "tool/result":
+            msg = d.get("message") or {}
+            if msg.get("isError"):
+                j["steps"].append({"k": "err", "t": _short(_text_of(msg), 160)})
+        elif t == "assistant/message":
+            txt = _text_of(d.get("message") or {})
+            if txt:
+                j["answer"] = txt
+        elif t == "turn/end":
+            kind = ((d.get("reason") or {}).get("kind") or "")
+            if j.get("stopped"):
+                j["error"] = j["error"] or "已停止"
+            elif kind and kind != "completed":
+                j["error"] = j["error"] or ("回合结束：%s" % kind)
+            self._settle(j)
+
+    def _settle(self, j: dict) -> None:
+        if j.get("state") != "run":
+            return
+        j["ms"] = int((time.time() - float(j.get("t0") or time.time())) * 1000)
+        j["state"] = "err" if j.get("error") and not j.get("answer") else "done"
+        if self.job is j:
+            self.job = None
+        self.last = time.time()
+        try:
+            _base.HIST.parent.mkdir(parents=True, exist_ok=True)
+            with _base.HIST.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "task": j.get("task"), "answer": (j.get("answer") or "")[:4000],
+                    "error": j.get("error"), "sid": self.sid,
+                    "ms": j.get("ms"), "profile": PROFILE, "model": MODEL,
+                }, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------------- 投递
+    def prompt(self, j: dict, text: str) -> dict:
+        self.job = j
+        return self._call("session/prompt", {
+            "sessionId": self.sid,
+            "contentBlocks": [{"type": "text", "text": text}],
+        }, timeout=90)
+
+    def steer(self, text: str) -> dict:
+        return self._call("session/steer", {"sessionId": self.sid, "text": text}, timeout=30)
+
+    def interrupt(self) -> dict:
+        return self._call("session/interrupt", {"sessionId": self.sid}, timeout=15)
+
+
+# ---------------------------------------------------------------- 对外接口
+
+def _rt_for(session_id: str) -> tuple[_Rt, str]:
+    ensure_profile()
+    key = (session_id or "").strip() or uuid.uuid4().hex[:10]
+    with _LOCK:
+        rt = _RTS.get(key)
+        if rt is None:
+            rt = _Rt(key)
+            _RTS[key] = rt
+    return rt, key
+
+
+def submit(task: str, session_id: str = "", delivery: str = "queue") -> dict:
+    task = (task or "").strip()
+    if not task:
+        return {"ok": False, "error": "任务不能为空"}
+    if not DSH_BIN.exists():
+        return {"ok": False, "error": "DSH 内核不存在：%s" % DSH_BIN}
+    rt, key = _rt_for(session_id)
+    with rt.lock:
+        busy = rt.job is not None and rt.job.get("state") == "run"
+    jid = uuid.uuid4().hex[:12]
+    job = {"id": jid, "task": task, "sid": rt.sid, "key": key, "state": "run",
+           "steps": [], "answer": "", "error": "", "think": "", "ms": 0,
+           "t0": time.time(), "step": 0}
+    with _LOCK:
+        _JOBS[jid] = job
+        if len(_JOBS) > 30:
+            for k in list(_JOBS)[:-30]:
+                if _JOBS[k].get("state") != "run":
+                    _JOBS.pop(k, None)
+    if busy and delivery == "steer":
+        # 正在跑：把这句投进当前这一轮的下一步，不另开任务
+        try:
+            r = rt.steer(task)
+            job["state"] = "done"
+            job["answer"] = ""
+            job["ms"] = 0
+            job["steer"] = True
+            cur = rt.job
+            if cur is not None:
+                cur["steps"].append({"k": "guide", "t": _short(task, 160)})
+            return {"ok": True, "id": jid, "sid": rt.sid, "key": key,
+                    "steered": True, "messageId": r.get("messageId") or ""}
+        except Exception as exc:
+            job["state"] = "err"
+            job["error"] = str(exc)[:300]
+            return {"ok": False, "error": job["error"]}
+    threading.Thread(target=_run, args=(rt, job, task), daemon=True,
+                     name="dfysdk-" + jid).start()
+    return {"ok": True, "id": jid, "sid": rt.sid, "key": key}
+
+
+def _run(rt: _Rt, job: dict, task: str) -> None:
+    try:
+        rt.ensure()
+        rt.prompt(job, task)
+    except Exception as exc:
+        job["error"] = str(exc)[:400]
+        rt._settle(job)
+
+
+def steer(session_id: str, text: str) -> dict:
+    text = (text or "").strip()
+    if not text:
+        return {"ok": False, "error": "内容不能为空"}
+    key = (session_id or "").strip()
+    rt = _RTS.get(key)
+    if rt is None:  # 也允许直接传 sdk 侧会话 id
+        rt = next((r for r in _RTS.values() if r.sid == key), None)
+    if rt is None:
+        return {"ok": False, "error": "这个会话没有常驻内核"}
+    if not rt.alive():
+        return {"ok": False, "error": "常驻内核已退出，下一轮会自动重启"}
+    try:
+        r = rt.steer(text)
+        cur = rt.job
+        if cur is not None and cur.get("state") == "run":
+            cur["steps"].append({"k": "guide", "t": _short(text, 160)})
+        return {"ok": True, "messageId": r.get("messageId") or ""}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:300]}
+
+
+def poll(jid: str, since: int = 0) -> dict:
+    job = _JOBS.get(jid)
+    if not job:
+        return {"ok": False, "error": "没有这个任务（可能已过期）"}
+    steps = job["steps"][since:]
+    return {
+        "ok": True, "id": jid, "state": job["state"],
+        "steps": steps, "cursor": since + len(steps),
+        "answer": job.get("answer") or "", "error": job.get("error") or "",
+        "think": job.get("think") or "", "ms": job.get("ms") or 0,
+        "sid": job.get("sid") or "",
+    }
+
+
+def cancel(jid: str) -> dict:
+    job = _JOBS.get(jid)
+    if not job:
+        return {"ok": False, "error": "没有这个任务"}
+    key = job.get("key") or ""
+    rt = _RTS.get(key)
+    if rt is None:
+        job["state"] = "done"
+        job["error"] = job.get("error") or "已停止"
+        return {"ok": True}
+    job["stopped"] = True
+    try:
+        rt.interrupt()
+    except Exception as exc:
+        job["error"] = job.get("error") or ("停止失败：%s" % exc)
+        rt._settle(job)
+        return {"ok": True}
+    # 内核会补一条 turn/end；兜底两秒后仍没结算就直接收掉
+    threading.Timer(2.0, lambda: rt._settle(job)).start()
+    return {"ok": True}
+
+
+def run_sync(task: str, session_id: str = "", timeout: int = 300) -> dict:
+    """同步跑一次，给主对话派活 / 命令行自测用。"""
+    r = submit(task, session_id)
+    if not r.get("ok"):
+        return r
+    jid = r["id"]
+    t0 = time.time()
+    while time.time() - t0 < timeout + 10:
+        s = poll(jid)
+        if s.get("state") != "run":
+            return s
+        time.sleep(1.0)
+    cancel(jid)
+    return poll(jid)
+
+
+def status() -> dict:
+    with _LOCK:
+        rts = [{"key": k, "sid": v.sid, "alive": v.alive(),
+                "busy": bool(v.job and v.job.get("state") == "run"),
+                "idle": int(time.time() - v.last)} for k, v in _RTS.items()]
+    return {"ok": True, "profile": PROFILE, "provider": PROVIDER, "model": MODEL,
+            "sessions": rts, "jobs": len(_JOBS)}
+
+
+# ---------------------------------------------------------------- 守护线程
+
+def _janitor() -> None:
+    while True:
+        time.sleep(30)
+        now = time.time()
+        try:
+            for k, rt in list(_RTS.items()):
+                with rt.lock:
+                    j = rt.job
+                    if j and j.get("state") == "run" and now - float(j.get("t0") or now) > TIMEOUT:
+                        j["error"] = j.get("error") or "超时（%d 秒）" % TIMEOUT
+                        try:
+                            rt.interrupt()
+                        except Exception:
+                            pass
+                        rt._settle(j)
+                    if not (rt.job and rt.job.get("state") == "run") and now - rt.last > IDLE:
+                        try:
+                            rt.close()
+                        finally:
+                            _RTS.pop(k, None)
+        except Exception:
+            pass
+
+
+threading.Thread(target=_janitor, daemon=True, name="dfysdk-janitor").start()
