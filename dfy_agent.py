@@ -52,10 +52,17 @@ def _parse_calls(msg):
     return out
 
 
-def _tool_msg(name, content, call_id=""):
+def _tool_msg(name, content, call_id="", args=None):
+    """生成一条工具结果消息。
+
+    args 只给界面看（「对话摘要」里的后台任务要显示到底跑了什么命令），
+    所以在 public_messages 的白名单里单独放行，模型侧不会因为多了这个字段而错乱。
+    """
     m = {"role": "tool", "tool_name": name, "content": content}
     if call_id:
         m["tool_call_id"] = call_id
+    if args:
+        m["tool_args"] = args
     return m
 
 
@@ -73,7 +80,7 @@ def _image_msg(name, b64):
 
 # 回传给界面用的消息裁剪：一条工具输出动辄上万字，原样塞进 JSON 会拖慢整轮响应。
 # 只保留「复现这一轮要用到的字段」，content 超长就截断并留标记，别悄悄丢结构。
-PUBLIC_KEEP = ("role", "content", "tool_name", "tool_call_id", "tool_calls", "name")
+PUBLIC_KEEP = ("role", "content", "tool_name", "tool_call_id", "tool_calls", "name", "tool_args")
 
 
 def public_messages(msgs, cap=20000):
@@ -205,7 +212,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                 msgs.append(_tool_msg(c["name"],
                                       "（本轮工具时间预算已用完，这一步没有执行。"
                                       "请直接基于已经拿到的结果回答用户，不要再调工具。）",
-                                      c["id"]))
+                                      c["id"], args=c["args"]))
                 steps.append({"name": c["name"], "args": c["args"], "ok": False,
                               "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
                 emit("skip", name=c["name"], args=c["args"], reason="budget")
@@ -216,7 +223,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                 T.record_event(c["name"], c["args"], False, "agent", "repeat")
                 msgs.append(_tool_msg(c["name"],
                                       "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
-                                      c["id"]))
+                                      c["id"], args=c["args"]))
                 steps.append({"name": c["name"], "args": c["args"], "ok": False,
                               "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
                 emit("skip", name=c["name"], args=c["args"])
@@ -243,7 +250,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                                    extra={"rule": rule, "why": why})
                     msgs.append(_tool_msg(c["name"],
                                           "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
-                                          c["id"]))
+                                          c["id"], args=c["args"]))
                     steps.append({"name": c["name"], "args": c["args"], "ok": False,
                                   "content": "用户拒绝", "ms": 0, "ask": "deny",
                                   "rule": rule})
@@ -263,7 +270,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
             body = r["content"] if r["ok"] else (
                 "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
-            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
+            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"], args=c["args"]))
             if r.get("image"):
                 msgs.append(_image_msg(c["name"], r["image"]))
                 emit("image", name=c["name"])
@@ -368,7 +375,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                 msgs.append(_tool_msg(c["name"],
                                       "（本轮工具时间预算已用完，这一步没有执行。"
                                       "请直接基于已经拿到的结果回答用户，不要再调工具。）",
-                                      c["id"]))
+                                      c["id"], args=c["args"]))
                 steps.append({"name": c["name"], "args": c["args"], "ok": False,
                               "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
                 emit("skip", name=c["name"], args=c["args"], reason="budget")
@@ -379,7 +386,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                 T.record_event(c["name"], c["args"], False, "agent", "repeat")
                 msgs.append(_tool_msg(c["name"],
                                       "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
-                                      c["id"]))
+                                      c["id"], args=c["args"]))
                 steps.append({"name": c["name"], "args": c["args"], "ok": False,
                               "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
                 emit("skip", name=c["name"], args=c["args"])
@@ -406,7 +413,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                                    extra={"rule": rule, "why": why})
                     msgs.append(_tool_msg(c["name"],
                                           "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
-                                          c["id"]))
+                                          c["id"], args=c["args"]))
                     steps.append({"name": c["name"], "args": c["args"], "ok": False,
                                   "content": "用户拒绝", "ms": 0, "ask": "deny",
                                   "rule": rule})
@@ -426,7 +433,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
             body = r["content"] if r["ok"] else (
                 "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
-            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"]))
+            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"], args=c["args"]))
             if r.get("image"):
                 msgs.append(_image_msg(c["name"], r["image"]))
                 emit("image", name=c["name"])

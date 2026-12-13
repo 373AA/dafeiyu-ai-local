@@ -510,12 +510,12 @@ def run_python(code):
         err = proc.stderr.strip()
         result = ""
         if out: result += out + "\n"
-        if err: result += "[閿欒]\n" + err
-        return result if result else "[鎵ц瀹屾垚锛屾棤杈撳嚭]"
+        if err: result += "[错误]\n" + err
+        return result if result else "[执行完成，无输出]"
     except subprocess.TimeoutExpired:
-        return "[瓒呮椂: 鎵ц瓒呰繃30绉抅"
+        return "[超时: 执行超过30秒]"
     except Exception as e:
-        return "[鎵ц澶辫触: " + str(e) + "]"
+        return "[执行失败: " + str(e) + "]"
 
 _ENGINE_TIMEOUT = {"duckduckgo": 4, "bing": 10, "baidu": 10}
 _ENGINE_DOWN = {}          # engine -> 直到何时（ts）不再尝试
@@ -1529,6 +1529,20 @@ def open_folder(path=None):
         return "ok"
     except Exception as e:
         return str(e)
+
+
+def path_exists(path=None):
+    """路径在不在。
+
+    给「对话摘要」的产物列表用：模型回的那些路径是文本里捞出来的，
+    不核实就渲染成可点行，点下去 os.startfile 直接抛系统错误。
+    """
+    try:
+        if not path:
+            return False
+        return bool(os.path.exists(str(path)))
+    except Exception:
+        return False
 
 
 def open_external_url(url):
@@ -3339,14 +3353,15 @@ except Exception:
 # 官方 DSH 前端的入口栅栏会拒绝 file:// 起源（Origin: null）的 iframe 请求，
 # 直接报 "dsh web: authentication required"。改用 pywebview 自带 http 服务后，
 # 大肥鱼和 DSH 都在 127.0.0.1 上（同站），iframe 才拿得到授权。
-# 双屏机器默认把窗口丢到副屏（主屏留给用户干别的）。
-# 主屏宽度就是副屏的起点；单屏不动，保持原来的居中行为。
+# 窗口落点：默认留在主屏居中（豆包那个「正在控制电脑」浮窗在副屏右上角，副屏会被它盖住）。
+# 想让它去副屏，设环境变量 DFY_WIN_SCREEN=right；单屏时这个变量无效。
 _win_x, _win_y = None, None
 try:
-    _u = ctypes.windll.user32
-    if _u.GetSystemMetrics(80) >= 2:      # SM_CMONITORS
-        _win_x = _u.GetSystemMetrics(0)   # SM_CXSCREEN：主屏宽度，副屏接在右边
-        _win_y = 0
+    if os.environ.get("DFY_WIN_SCREEN", "").strip().lower() in ("right", "2", "second"):
+        _u = ctypes.windll.user32
+        if _u.GetSystemMetrics(80) >= 2:      # SM_CMONITORS
+            _win_x = _u.GetSystemMetrics(0)   # SM_CXSCREEN：主屏宽度，副屏接在右边
+            _win_y = 0
 except Exception:
     pass
 
@@ -4501,6 +4516,7 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
+              path_exists,
               load_memory, save_memory, remember_fact, reflect_memory, pet_mutter, read_mood,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
