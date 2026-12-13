@@ -1,0 +1,7 @@
+{
+  "name": "dfy-delete-guard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js"
+}

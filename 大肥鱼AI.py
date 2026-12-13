@@ -513,7 +513,19 @@ def read_image(path):
         return {"ok": False, "error": str(e)}
 
 
+_DEL_PAT = re.compile(r"\b(?:os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree)\s*\(|\.unlink\s*\(|\.rmdir\s*\(")
+
+
 def run_python(code):
+    # 删除阈值（主对话侧）：这里的 Python 沙盒没有回收站能力，一旦真删就不可恢复。
+    # 工作模式那边有 dfy-delete-guard 兜底（临时区直接删、其余进回收站），所以把
+    # 删除类需求指到那边；主对话自己不做硬删。
+    if _DEL_PAT.search(str(code or "")):
+        return (
+            "[已拦截] 这段代码里有不可恢复的删除（os.remove / os.unlink / os.rmdir / shutil.rmtree）。"
+            "主对话不做硬删：要删文件请改用 dsh_task 交给工作模式（那里删除走回收站、可恢复），"
+            "或者把路径告诉我，我先确认清楚再动。"
+        )
     try:
         proc = subprocess.run(
             [sys.executable, "-c", code],

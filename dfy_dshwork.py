@@ -67,6 +67,12 @@ def _env() -> dict:
     e.setdefault("HTTP_PROXY", "http://127.0.0.1:7897")
     e.setdefault("HTTPS_PROXY", "http://127.0.0.1:7897")
     e["PYTHONIOENCODING"] = "utf-8"
+    # 内核里的 pwsh 靠这个找 dfy-trash（回收站删除器）；主程序自己还没重启时旧 PATH 里没有它。
+    extra = r"G:\dafeiyu\bin"
+    key = "Path" if "Path" in e else ("PATH" if "PATH" in e else "Path")
+    cur_path = e.get(key) or ""
+    if extra.lower() not in cur_path.lower():
+        e[key] = extra + ";" + cur_path
     return e
 
 

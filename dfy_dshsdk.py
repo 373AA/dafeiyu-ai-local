@@ -42,6 +42,7 @@ PERMISSION = os.environ.get("DFY_DSH_PERMISSION_MODE") or "danger-full-access"
 
 HERE = pathlib.Path(__file__).resolve().parent
 STEER = HERE / "dfy-sdk-steer"          # fork 出来的 server（进 git，跟仓走）
+GUARD = HERE / "dfy-delete-guard"       # 删除阈值判定的硬闸门（进 git，跟仓走）
 PROFILE_DIR = _base.DSH_HOME / "profiles" / PROFILE
 PEER = _base.DSH_HOME / "profiles" / "dfyheadless"
 
@@ -108,6 +109,10 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
       inject: [sdkAppStartup, loader]
       config:
         maxTokensAsSuccess: true
+    # 删除阈值判定：临时区可直接删，其余一律要求走 dfy-trash（回收站）。
+    - id: dfy-delete-guard
+      name: './dfy-delete-guard/lib/index.js'
+      inject: [tools]
 """
 
 
@@ -118,20 +123,21 @@ def _sync_fork() -> None:
     所以 fork 必须待在 profile 里（那里能解析到 dsh_web/node_modules 的
     @deepseek-ai/*），不能直接指向源码目录。
     """
-    dst = PROFILE_DIR / "dfy-sdk-steer"
-    dst.mkdir(parents=True, exist_ok=True)
-    for rel in ("package.json", "lib/index.js"):
-        s = STEER / rel
-        d = dst / rel
-        if not s.exists():
-            continue
-        d.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            if d.exists() and d.read_bytes() == s.read_bytes():
+    for src, sub in ((STEER, "dfy-sdk-steer"), (GUARD, "dfy-delete-guard")):
+        dst = PROFILE_DIR / sub
+        dst.mkdir(parents=True, exist_ok=True)
+        for rel in ("package.json", "lib/index.js"):
+            s = src / rel
+            d = dst / rel
+            if not s.exists():
                 continue
-            d.write_bytes(s.read_bytes())
-        except Exception:
-            pass
+            d.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if d.exists() and d.read_bytes() == s.read_bytes():
+                    continue
+                d.write_bytes(s.read_bytes())
+            except Exception:
+                pass
 
 
 def ensure_profile() -> dict:
