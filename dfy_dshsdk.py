@@ -46,6 +46,7 @@ PERMISSION = os.environ.get("DFY_DSH_PERMISSION_MODE") or "danger-full-access"
 HERE = pathlib.Path(__file__).resolve().parent
 STEER = HERE / "dfy-sdk-steer"          # fork 出来的 server（进 git，跟仓走）
 GUARD = HERE / "dfy-delete-guard"       # 删除阈值判定的硬闸门（进 git，跟仓走）
+PDF_FORM = HERE / "dfy-pdf-form"        # PDF 表单域枚举/填写（进 git，跟仓走）
 PROFILE_DIR = _base.DSH_HOME / "profiles" / PROFILE
 PEER = _base.DSH_HOME / "profiles" / "dfyheadless"
 
@@ -168,6 +169,12 @@ __DFY_WORK_RULES__
     - id: dfy-delete-guard
       name: './dfy-delete-guard/lib/index.js'
       inject: [tools]
+    # PDF 表单：市场里查过没有现成件（office-to-pdf 只导出不填表），随包 Python 也
+    # 不带任何 PDF 库，所以 pypdf 单独装在 G:/dafeiyu/data/pdf-kit，插件侧用
+    # PYTHONPATH 挂上去，不动随包 runtime 的 site-packages。
+    - id: dfy-pdf-form
+      name: './dfy-pdf-form/lib/index.js'
+      inject: [tools]
     # Office 能力：官方技能包（docx/xlsx/pptx 渐进加载说明） + 随包 Python 3.12
     # （自带 python-docx / python-pptx / openpyxl / pandas / Pillow，无需另装）。
     # 用插件市场/已装包里的现成方案，不自建一套文档工具。
@@ -220,11 +227,15 @@ def _sync_fork() -> None:
     所以 fork 必须待在 profile 里（那里能解析到 dsh_web/node_modules 的
     @deepseek-ai/*），不能直接指向源码目录。
     """
-    for src, sub in ((STEER, "dfy-sdk-steer"), (GUARD, "dfy-delete-guard")):
+    for src, sub, rels in ((STEER, "dfy-sdk-steer", ("package.json", "lib/index.js")),
+                           (GUARD, "dfy-delete-guard", ("package.json", "lib/index.js")),
+                           # PDF 那侧多一个 python 脚本：仓库里在 tools/，落到插件的 lib/
+                           (PDF_FORM, "dfy-pdf-form", ("package.json", "lib/index.js",
+                                                       "lib/dfy_pdf_form.py"))):
         dst = PROFILE_DIR / sub
         dst.mkdir(parents=True, exist_ok=True)
-        for rel in ("package.json", "lib/index.js"):
-            s = src / rel
+        for rel in rels:
+            s = src / rel if not rel.startswith("lib/dfy_pdf_form") else HERE / "tools" / "dfy_pdf_form.py"
             d = dst / rel
             if not s.exists():
                 continue
