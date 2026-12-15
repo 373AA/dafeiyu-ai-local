@@ -18,6 +18,7 @@
     python dfy_probes.py list       # 探针名 → 所在文件
     python dfy_probes.py files      # 文件清单与行数
     python dfy_probes.py check      # 语法检查 + 重名检查
+    python dfy_probes.py check-main # 守卫：生产文件里不许再出现 def _run_*
 """
 import ast
 import os
@@ -134,6 +135,21 @@ def _main(argv):
                     seen[node.name] = path
         print("语法检查通过，%d 个探针，%d 个重名" % (len(seen), bad))
         return 1 if bad else 0
+    if cmd == "check-main":
+        # 硬规矩守卫：生产文件里不许再出现 def _run_*（_run_python_gated 是业务函数，豁免）
+        main_py = os.path.join(base_dir(), "大肥鱼AI.py")
+        if not os.path.exists(main_py):
+            print("找不到主文件：%s" % main_py)
+            return 2
+        tree = ast.parse(open(main_py, encoding="utf-8").read(), filename=main_py)
+        bad = [n.name for n in tree.body
+               if isinstance(n, ast.FunctionDef) and n.name.startswith("_run_")
+               and n.name != "_run_python_gated"]
+        if bad:
+            print("主文件里又长出探针了（应写进 tests/probes/）：%s" % ", ".join(bad))
+            return 1
+        print("主文件干净：0 个 def _run_*")
+        return 0
     by_file = {}
     for path, tree in _parsed():
         for node in tree.body:
