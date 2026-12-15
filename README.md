@@ -53,19 +53,20 @@ ollama pull qwen3:4b      # 推荐，快、够用
 ### 3. 安装 Python 依赖
 
 ```bash
-pip install pywebview PySide6 Pillow edge-tts
+pip install pywebview Pillow edge-tts
 ```
 
-- `pywebview` —— WebView2 版界面（`大肥鱼AI.py`）
-- `PySide6` —— Qt 原生版界面（`大肥鱼AI_Qt.py`），两个前端二选一，也可都装
+- `pywebview` —— 界面（`大肥鱼AI.py`），**唯一在用的前端**
 - `Pillow` —— 截图、桌宠图像处理
 - `edge-tts` —— 语音朗读，可选；缺失时该功能静默跳过
+
+> 2026-12-15 起 Qt 版（`大肥鱼AI_Qt.py` + `dfy_core.py`，需要 PySide6）已移入 `archive/`，
+> 不再随主程序维护，也不要再 `pip install PySide6`。
 
 ### 4. 启动
 
 ```bash
-python 大肥鱼AI.py        # WebView2 版（HTML 前端，功能最全）
-python 大肥鱼AI_Qt.py     # Qt 原生版
+python 大肥鱼AI.py        # 唯一入口
 ```
 
 或者双击 `大肥鱼AI.bat` / `start.ps1`（会顺带拉起 Ollama、桌宠和碎碎念守望者）。
@@ -112,8 +113,7 @@ set DFY_CACHE_DIR=E:\my-ai-cache
 ```
 大肥鱼AI.py            WebView2 版主程序：窗口、单实例锁、把 Python 函数暴露给 JS
 大肥鱼AI.html          前端界面（聊天、设置、插件中心）
-dfy_core.py            后端核心，无 UI 依赖：模型调用、检索、记忆、人格卡、语音
-大肥鱼AI_Qt.py         Qt 原生版主程序（复用 dfy_core）
+archive/               已下线的旧实现留档（Qt 版 + dfy_core.py，不在启动链路，见 archive/README.md）
 plugins/               插件目录，一个 .py 就是一个插件
   __init__.py          插件加载器 + PluginContext
   _bili_common.py      两个 B 站插件共用的底座（下划线开头，不算插件）

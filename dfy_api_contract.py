@@ -43,7 +43,7 @@ def web_dir():
 
 # 前端里要扫的源码：TS 模块 + 未打包的 legacy 单文件；dist 是产物，不参与
 FRONT_SUFFIX = (".ts", ".js", ".html")
-SKIP_DIRS = {"node_modules", "dist", "__pycache__", ".git", "tests", "probes"}
+SKIP_DIRS = {"node_modules", "dist", "__pycache__", ".git", "tests", "probes", "archive"}
 SKIP_PREFIX = ("dist.", "dist-", ".vite")
 
 CALL_DOT = re.compile(r"pywebview\s*\.\s*api\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)")

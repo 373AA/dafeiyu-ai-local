@@ -50,7 +50,9 @@ $env:DFY_SELFTEST = "1"
 & "路径\大肥鱼AI.exe"   # 退出码 0 = 全部模块加载 OK
 ```
 
-会验证：`api_base / llm_params / dfy_core / dfy_dsh / dfy_market / dfy_qzone / qq_bridge / dfy_tray / plugins / webview / webview.platforms.winforms / clr / PIL.Image`，以及 html、plugins 目录是否在包内。改完打包配置一定要先跑这一步。
+会验证：`api_base / llm_params / dfy_dsh / dfy_market / dfy_qzone / qq_bridge / dfy_tray / plugins / webview / webview.platforms.winforms / clr / PIL.Image`，以及 html、plugins 目录是否在包内。改完打包配置一定要先跑这一步。
+
+> 2026-12-15：`dfy_core` 已随 Qt 版一起移入 `archive/`，不再打进安装包。
 
 ## 五、已验证过的事实
 

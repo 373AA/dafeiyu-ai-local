@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.join(ROOT, "docs", "dup_funcs_baseline.json")
 
 SKIP_DIR = {".git", "__pycache__", "venv", "dist", "node_modules", ".dfy-tmp",
-            "pet_repo", "dsh_web", "qqbot_core", "site", "site-home",
+            "pet_repo", "dsh_web", "qqbot_core", "site", "site-home", "archive",
             "dist-site", "downloads", "design-source", "probes", "tests",
             "tools"}
 

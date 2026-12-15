@@ -41,7 +41,7 @@ STALE = ("本地部署大肥鱼环境", "D:\\大肥鱼缓存")
 # 盘符字面量：字母 + 冒号 + 反斜杠；或 / 但不能是 URL 里的 //
 DRIVE_LITERAL = re.compile(r"""['"]([A-Za-z]:(?:\\{1,2}|/(?!/))[^'"]{2,80})['"]""")
 SKIP_DIRS = {".git", "venv", "__pycache__", "node_modules", "dist", "build",
-             ".dfy-tmp", "tests", "models", "ds图片"}
+             ".dfy-tmp", "tests", "models", "ds图片", "archive"}
 
 # 外部程序目录：装哪儿由用户决定，代码里留默认值 + 环境变量覆盖即可，
 # 不纳入"我们的数据路径"收敛范围（但仍会出现在清单里，方便一眼看到）。

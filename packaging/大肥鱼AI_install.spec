@@ -21,7 +21,7 @@ hidden = [
     'PIL.ImageGrab',
     # 主程序里是在函数内部 import 的，静态分析抓不到
     'api_base', 'llm_params', 'dfy_paths',
-    'dfy_core', 'dfy_dsh', 'dfy_market', 'dfy_market_ui', 'dfy_buddy',
+    'dfy_dsh', 'dfy_market', 'dfy_market_ui', 'dfy_buddy',
     'dfy_qzone', 'dfy_mem_guard', 'dfy_tray',
     'qq_bridge', 'qq_launcher', 'qq_autoboot',
     'mood_engine', 'mood_watcher', 'pet_mutter_watcher', 'sensors_extra',
