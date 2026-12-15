@@ -146,16 +146,22 @@ def _proxy_base():
     return ""
 
 
-def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
-         think=None, images=None):
-    """按场景调一次模型，返回正文文本；失败抛异常（调用方自己兜底）。
+def resolve(scene, max_tokens=None, temperature=None, timeout=None, think=None):
+    """场景 → 一次调用需要的一切：地址、协议、模型、预算、思考开关。
 
-    images: base64 字符串列表，只对 vision 场景有意义。
-    think: 仅对 Ollama 协议生效；OpenAI 协议的思考由模型自己决定。
+    为什么单独抽出来：以前 chat() 一人在解析，流式调用方（视觉那条）只能
+    自己再写一遍 URL 和模型名，结果两边各自漂移（一个 qwen3-vl:2b、一个
+    qwen2.5vl:7b）。解析只留这一份，谁要发请求都问这里。
+
+    返回 dict：
+        enabled    False 表示这个场景关掉/没配模型，调用方直接兜底
+        url        最终要打的完整地址
+        proto      "ollama"（body 用 options/num_predict）| "openai"（max_tokens）
+        via_proxy  是否走了 11435 代理（代理会把 body 改写成 Ollama 形态）
     """
     r = route(scene)
     if not r.get("enabled", True):
-        return ""
+        return {"enabled": False}
     # 关思考的两种写法：Basalt 认 reasoning_effort=none；llama.cpp(Qwen3) 只认模板参数
     # enable_thinking=false —— 实测对 llama-server 传 reasoning_effort 会被无视，
     # 1.7B 硬想 15 秒还把 max_tokens 吃光、正文变空。场景里写 no_think: true 即可。
@@ -177,11 +183,50 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
         model = str(r.get("model") or "")
         key = str(r.get("key") or "")
     if not model:
+        return {"enabled": False, "reason": "场景 %s 没配模型" % scene}
+    proxy = _proxy_base() if str(r.get("gateway") or "direct").lower() == "proxy" else ""
+    via_proxy = bool(proxy)
+    if via_proxy:
+        url = proxy + "/api/chat"
+    elif api == "ollama":
+        url = base + "/api/chat"
+    else:
+        url = base + "/chat/completions"
+    return {
+        "enabled": True,
+        "scene": scene,
+        "url": url,
+        "proto": "ollama" if (via_proxy or api == "ollama") else "openai",
+        "via_proxy": via_proxy,
+        "base": base,
+        "api": api,
+        "model": model,
+        "key": key,
+        "max_tokens": int(max_tokens or r.get("max_tokens") or 512),
+        "temperature": (r.get("temperature", 0.7) if temperature is None else temperature),
+        "timeout": timeout or r.get("timeout") or 60,
+        "think": think,
+        "no_think": bool(r.get("no_think")),
+        "chat_template_kwargs": r.get("chat_template_kwargs"),
+        # "none" 让轻量场景不跑思考链（Basalt 支持 reasoning_effort）
+        "reasoning": r.get("reasoning"),
+    }
+
+
+def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
+         think=None, images=None):
+    """按场景调一次模型，返回正文文本；失败抛异常（调用方自己兜底）。
+
+    images: base64 字符串列表，只对 vision 场景有意义。
+    think: 仅对 Ollama 协议生效；OpenAI 协议的思考由模型自己决定。
+    """
+    c = resolve(scene, max_tokens=max_tokens, temperature=temperature,
+                timeout=timeout, think=think)
+    if not c.get("enabled"):
         return ""
-    mt = max_tokens or r.get("max_tokens") or 512
-    tp = r.get("temperature", 0.7) if temperature is None else temperature
-    to = timeout or r.get("timeout") or 60
-    reasoning = r.get("reasoning")       # "none" 让轻量场景不跑思考链（Basalt 支持 reasoning_effort）
+    url, base, model, key, mt = c["url"], c["base"], c["model"], c["key"], c["max_tokens"]
+    tp, to, reasoning = c["temperature"], c["timeout"], c["reasoning"]
+    via_proxy, api, ctk = c["via_proxy"], c["api"], c["chat_template_kwargs"]
 
     if images:
         msg = {"role": "user", "content": [
@@ -194,10 +239,6 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
             })
         messages = list(messages[:-1]) + [msg]
 
-    ctk = r.get("chat_template_kwargs")
-    proxy = _proxy_base() if str(r.get("gateway") or "direct").lower() == "proxy" else ""
-    via_proxy = bool(proxy)
-
     if via_proxy:
         # 走 11435 代理：base 非空时把该本机回环实例作为本地目标带过去（CPU 小车）；
         # base 留空则不带本地目标，代理按 cloud_config 走云端快档。
@@ -206,10 +247,9 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
                 "options": {"num_predict": int(mt), "temperature": float(tp)}}
         if base:
             body["_dfy_local_base"] = base
-        body["think"] = bool(think) if think is not None else not bool(r.get("no_think"))
+        body["think"] = bool(think) if think is not None else not bool(c["no_think"])
         if isinstance(ctk, dict) and ctk:
             body["chat_template_kwargs"] = ctk
-        url = proxy + "/api/chat"
     elif api == "ollama":
         body = {"model": model, "messages": messages, "stream": False,
                 "options": {"num_predict": int(mt), "temperature": float(tp)}}
@@ -217,7 +257,6 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
             body["think"] = bool(think)
         if isinstance(ctk, dict) and ctk:
             body["chat_template_kwargs"] = ctk
-        url = base + "/api/chat"
     else:
         body = {"model": model, "messages": messages, "stream": False,
                 "max_tokens": int(mt), "temperature": float(tp)}
@@ -225,7 +264,6 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
             body["reasoning_effort"] = str(reasoning)
         if isinstance(ctk, dict) and ctk:
             body["chat_template_kwargs"] = ctk
-        url = base + "/chat/completions"
 
     headers = {"Content-Type": "application/json"}
     if key:
