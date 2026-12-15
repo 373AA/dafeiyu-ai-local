@@ -10,9 +10,12 @@ import os
 import subprocess
 import sys
 
-BASE = r"D:\大肥鱼AI"
-CACHE = r"D:\大肥鱼缓存"
-NODE = r"D:\本地部署大肥鱼环境\dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+import dfy_paths as _paths
+import dfy_market as _market
+
+BASE = _paths.src_dir()
+CACHE = _paths.cache_dir()
+NODE = _market._find_node()
 SCRIPT = os.path.join(CACHE, "pw_regress_all.mjs")
 RESULT = os.path.join(CACHE, "regress_result.json")
 LOGF = os.path.join(BASE, "docs", "dsh-regression-log.md")

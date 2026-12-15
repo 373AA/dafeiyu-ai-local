@@ -19,13 +19,15 @@ import json
 import time
 import threading
 
-ROOT = r"D:\大肥鱼缓存\qq_memory"
+import dfy_paths as _paths
+
+ROOT = os.path.join(_paths.cache_dir(), "qq_memory")
 DIARY_DIR = os.path.join(ROOT, "diary")
 STREAM_PATH = os.path.join(ROOT, "stream.jsonl")
 INDEX_PATH = os.path.join(ROOT, "index.json")
 ARCHIVE_PATH = os.path.join(ROOT, "archive.jsonl")
 STATE_PATH = os.path.join(ROOT, "state.json")
-SETTINGS_PATH = r"D:\大肥鱼AI\ds图片\settings.json"
+SETTINGS_PATH = _paths.settings_file()
 
 _LOCK = threading.RLock()
 _STREAM_KEEP = 600

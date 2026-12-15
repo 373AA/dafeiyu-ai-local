@@ -231,7 +231,9 @@ def all_qq_pids():
 # ---------------------------------------------------------------- 机器人实例的进程记录
 # 用户可能同时登着自己的 QQ（甚至两个），所以绝不能靠「最大的 QQ 窗口」猜。
 # 我们只认「这次由 NapCat 启动器拉起来的那些 pid」，记到文件里，重启程序也认得出。
-PID_FILE = os.path.join(r"D:\大肥鱼缓存", "qq_bot_pids.json")
+import dfy_paths as _paths
+
+PID_FILE = os.path.join(_paths.cache_dir(), "qq_bot_pids.json")
 
 
 def save_bot_pids(pids, uin=""):
@@ -539,7 +541,7 @@ def _capture(hwnd):
 
 def napcat_console_log():
     """NapCat 的 stdout/stderr 落地文件（_spawn 里重定向过来）。"""
-    cache = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+    cache = _paths.cache_dir()
     return os.path.join(cache, "napcat_console.log")
 
 

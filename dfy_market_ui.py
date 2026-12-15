@@ -15,6 +15,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import dfy_market as mk  # noqa: E402
+import dfy_paths as _paths  # noqa: E402
 
 HTML = os.path.join(HERE, "market.html")
 ICON = os.path.join(HERE, "icon.ico")
@@ -100,7 +101,7 @@ def main():
 
     win = webview.create_window(**kwargs)
     webview.start(debug=False, private_mode=False,
-                  storage_path=os.path.join(r"D:\大肥鱼缓存", "wv2_market"))
+                  storage_path=_paths.ensure(os.path.join(_paths.cache_dir(), "wv2_market")))
     return 0
 
 

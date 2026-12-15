@@ -183,7 +183,6 @@ class EngineBootstrap(object):
             out.append(os.path.abspath(env))
         here = os.path.dirname(os.path.abspath(__file__))
         out.append(os.path.join(here, "engine"))
-        out.append(r"D:\本地部署大肥鱼环境\engine")
         out.append(os.path.join(self.data_root, "engine"))
         # 去重但保持顺序
         seen, uniq = set(), []
@@ -507,16 +506,9 @@ class EngineBootstrap(object):
 
 
 def default_data_root():
-    """与 dfy_engine / dfy_market 保持同一套数据根解析。"""
-    v = (os.environ.get("DFY_DATA_DIR") or "").strip()
-    if v:
-        return v
-    legacy = r"D:\本地部署大肥鱼环境\data"
-    if os.path.isdir(legacy):
-        return legacy
-    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"),
-                                                        "AppData", "Roaming")
-    return os.path.join(appdata, "大肥鱼AI", "data")
+    """与 dfy_engine / dfy_market / 主程序同一套规则：只有一个 dfy_paths。"""
+    import dfy_paths as _paths
+    return _paths.data_dir()
 
 
 def is_engine_installed(data_root=None, engine_dir=None):

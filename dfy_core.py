@@ -27,9 +27,10 @@ import llm_params          # num_ctx / keep_alive 的唯一来源
 
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
-# 数据目录：默认沿用本机 D 盘布局，其他机器可用环境变量覆盖
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
-CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+# 数据目录：只走 dfy_paths（环境变量 → 打包同目录 → 源码目录）
+import dfy_paths as _paths
+DATA_DIR = _paths.data_dir()
+CACHE_DIR = _paths.cache_dir()
 # 旧版素材目录：跟随源码/exe 自身位置，不写死用户目录
 OLD_ASSET_DIR = os.path.join(APP_DIR, "ds图片")
 # 打包后静态素材在 _MEIPASS/ds图片；开发时用源码目录
@@ -289,10 +290,15 @@ def _py_exe():
     """冻结后 sys.executable 是 exe 自身，不能跑 -c 代码；找真实 python。"""
     if not FROZEN:
         return sys.executable
-    for c in (r"D:\本地部署大肥鱼环境\venv312\Scripts\python.exe",
-              r"D:\本地部署大肥鱼环境\venv312\Scripts\pythonw.exe"):
-        if os.path.exists(c):
-            return c
+    cand = os.environ.get("DFY_PY_EXE")
+    if cand and os.path.exists(cand):
+        return cand
+    # 安装目录旁边的 venv（不再写死作者机器上的 D 盘部署路径）
+    for sub in (os.path.join("venv", "Scripts", "python.exe"),
+                os.path.join("venv312", "Scripts", "python.exe")):
+        p = os.path.join(_paths.app_dir(), sub)
+        if os.path.exists(p):
+            return p
     return sys.executable
 
 
@@ -696,7 +702,8 @@ def preload_model(model):
 
 
 # ============ 知识库 ============
-kb_dir = r"D:\本地部署大肥鱼环境\知识库"
+# 与主程序同一份（data/library）；旧版把它放在 D:\...\知识库，两份目录各说各话
+kb_dir = _paths.kb_dir()
 
 
 def kb_search(query):

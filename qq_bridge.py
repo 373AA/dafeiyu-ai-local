@@ -12,10 +12,12 @@
 """
 import os, sys, json, time, threading, re
 
+import dfy_paths as _paths
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
-CACHE = r"D:\大肥鱼缓存"
-LOG_PATH = os.path.join(r"D:\大肥鱼缓存", "qqbot.log")
+DATA_DIR = _paths.data_dir()
+CACHE = _paths.cache_dir()
+LOG_PATH = os.path.join(CACHE, "qqbot.log")
 QQBOT_DIR = os.path.join(BASE, "qqbot_core")
 
 
@@ -360,7 +362,7 @@ class Bridge:
                             outer.last_post_raw = body[:300].decode("utf-8", "ignore")
                             # 只在出问题时落盘，方便排查格式
                             try:
-                                with open(r"D:/大肥鱼缓存/_qq_post_debug.log", "a",
+                                with open(os.path.join(CACHE, "_qq_post_debug.log"), "a",
                                           encoding="utf-8") as f:
                                     f.write("%s ct=%s te=%s cl=%s len=%d raw=%r\n" % (
                                         time.strftime("%H:%M:%S"),

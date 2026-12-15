@@ -41,12 +41,14 @@ PLUGIN_VERSION = "1.0.0"
 # NapCat 的 OneBot HTTP 接口。只用它，不碰 DSH。
 NAPCAT = "http://127.0.0.1:3000"
 
-# 表情包图库（大肥鱼本地那 322 张）
-STICKER_DIR = r"D:\本地部署大肥鱼环境\data\plugins\nekowhale_stickers"
+# 表情包图库（大肥鱼本地那 322 张）与长期记忆：跟着数据目录走，不再写死 D 盘
+import dfy_paths as _paths
+
+STICKER_DIR = os.path.join(_paths.data_dir(), "plugins", "nekowhale_stickers")
 STICKER_INDEX = os.path.join(STICKER_DIR, "index.json")
 
 # 长期记忆（和桌面版共用一份）
-MEMORY_FILE = r"D:\本地部署大肥鱼环境\data\memory.json"
+MEMORY_FILE = _paths.memory_file()
 
 # ugc_right: 1 所有人 / 4 好友 / 16 部分好友 / 64 仅自己 / 128 部分好友不可见
 DEFAULTS = {

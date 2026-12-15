@@ -27,29 +27,19 @@ import http.cookiejar
 
 # ---------------------------------------------------------------- 路径
 
-_LEGACY_ROOT = r"D:\本地部署大肥鱼环境"
-_LEGACY_ENGINE = os.path.join(_LEGACY_ROOT, "engine")
+# 路径只认 dfy_paths：环境变量 → 打包同目录 → 源码目录。原来这里自己猜 D 盘老目录，
+# 猜不到再退 %APPDATA%，和主程序不是同一套规则，于是"引擎装在哪儿"三个模块三个答案。
+import dfy_paths as _paths
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _data_root():
-    """数据根：与 dfy_paths 保持同一套规则。"""
-    env = (os.environ.get("DFY_DATA_DIR") or "").strip()
-    if env:
-        return env
-    legacy = os.path.join(_LEGACY_ROOT, "data")
-    if os.path.isdir(legacy):
-        return legacy
-    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-    return os.path.join(appdata, "大肥鱼AI", "data")
+    return _paths.data_dir()
 
 
 DATA = _data_root()
-CACHE = (os.environ.get("DFY_CACHE_DIR") or "").strip() or (
-    r"D:\大肥鱼缓存" if os.path.isdir(r"D:\大肥鱼缓存")
-    else os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "大肥鱼AI", "cache")
-)
+CACHE = _paths.cache_dir()
 
 
 def engine_candidates():
@@ -64,7 +54,6 @@ def engine_candidates():
     if env:
         out.append(env)
     out.append(os.path.join(_THIS_DIR, "engine"))        # 安装包形态（随包分发时）
-    out.append(_LEGACY_ENGINE)                           # 老机器 D 盘
     out.append(os.path.join(DATA, "engine"))             # 首次启动下载装到这里
     return out
 

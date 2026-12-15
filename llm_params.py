@@ -47,12 +47,11 @@ def sync_from_settings(settings_path=None):
     避免不一致触发 Ollama 反复卸载/重载模型。
     """
     import os, json
+    import dfy_paths as _paths
     paths = []
     if settings_path:
         paths.append(settings_path)
-    here = os.path.dirname(os.path.abspath(__file__))
-    paths += [os.path.join(here, "ds图片", "settings.json"),
-              r"D:\本地部署大肥鱼环境\data\settings.json"]
+    paths += [_paths.settings_file(), os.path.join(_paths.data_dir(), "settings.json")]
     for p in paths:
         try:
             if os.path.exists(p):

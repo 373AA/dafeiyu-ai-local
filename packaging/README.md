@@ -14,27 +14,28 @@
 
 ## 二、路径是怎么做到两边都能跑的
 
-新增 `dfy_paths.py`，按优先级解析：
+路径解析只有一处实现：仓库根的 `dfy_paths.py`（安装包直接把它打进去，本目录不再放副本）。顺序固定三种：
 
-1. 环境变量 `DFY_DATA_DIR` / `DFY_CACHE_DIR` / `DSH_HOME` / `DFY_WV2_PROFILE` 显式指定 → 以它为准
-2. 老机器上存在 `D:\本地部署大肥鱼环境\data`（作者本机）→ 继续用，聊天记录无缝
-3. 都没有（新电脑）→ 落 `%APPDATA%\大肥鱼AI\data`、`%LOCALAPPDATA%\大肥鱼AI\cache`
+1. 环境变量 `DFY_DATA_DIR` / `DFY_CACHE_DIR` / `DFY_MODELS_DIR` / `DFY_WV2_PROFILE` 显式指定 → 以它为准
+2. 打包运行时 → exe 同目录的 `data` / `cache`
+3. 源码运行时 → 源码目录的 `data` / `cache`
 
-`patch_paths.py` 负责把各模块里写死的 `D:\` 路径统一换成 `dfy_paths` 的解析结果，**只改打包副本，不动源码目录**。
+安装版想"数据放用户配置区、卸载不丢"，就在安装脚本或启动快捷方式里设 `DFY_DATA_DIR=%APPDATA%\大肥鱼AI\data`；不设就落在程序目录旁边（便携式）。代码里不再猜 `%APPDATA%`——猜错的代价是聊天记录、记忆、设置静默写进一个没人看的目录。
+
+> 历史：本目录原有的 `dfy_paths.py`（旧版，带 `%APPDATA%` 兜底）与 `patch_paths.py`（靠字符串替换修补打包副本）已于 2026-12-15 撤除。前者被仓库根的 `dfy_paths.py` 取代；后者要替换的片段在源码里早已不存在，一直在空转。
+
+合规检查：`python dfy_paths.py --check` 会扫全仓盘符字面量并与 `docs/paths_baseline.json` 比对，只许变少。
 
 ## 三、重打一遍的步骤
 
 ```powershell
-# 1) 建干净副本（只带真需要的文件，跳过 .bak / 探针脚本 / 缓存）
-#    按 patch_paths.py 顶部的文件清单复制到 E:\dfy_build\app，再把 dfy_paths.py 放进去
+# 1) 建干净副本（只带真需要的文件，跳过 .bak / 探针脚本 / 缓存），把源码目录整体复制到 E:\dfy_build\app
+#    确认 E:\dfy_build\app\dfy_paths.py 存在（根模块，随源码一起来）
 
-# 2) 把写死路径换成可移植解析
-python E:\dfy_build\patch_paths.py
+# 2) 先编译检查，再打包
+G:\dafeiyu\venv\Scripts\python.exe -m PyInstaller --noconfirm 大肥鱼AI_install.spec
 
-# 3) 先编译检查，再打包
-D:\本地部署大肥鱼环境\venv312\Scripts\python.exe -m PyInstaller --noconfirm 大肥鱼AI_install.spec
-
-# 4) 打安装程序（ISCC 在 Inno Setup 6 目录下）
+# 3) 打安装程序（ISCC 在 Inno Setup 6 目录下）
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" 大肥鱼AI安装包.iss
 ```
 

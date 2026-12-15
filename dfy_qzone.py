@@ -21,11 +21,12 @@ import time
 import urllib.parse
 import urllib.request
 
-# 路径跟随启动脚本注入的 DFY_DATA_DIR / DFY_CACHE_DIR（当前为 G:\dafeiyu\...）；
-# 未注入时回退旧的 D 盘部署布局，保证脱离启动脚本也能跑。
+# 路径只走 dfy_paths（环境变量 → 打包同目录 → 源码目录），不再回退过期 D 盘布局
+import dfy_paths as _paths
+
 _SRC_ROOT = os.path.dirname(os.path.abspath(__file__))
-_DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
-_CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+_DATA_DIR = _paths.data_dir()
+_CACHE_DIR = _paths.cache_dir()
 _STICKER_DIR = os.path.join(_DATA_DIR, "plugins", "nekowhale_stickers")
 
 LOG_PATH = os.path.join(_CACHE_DIR, "qzone.log")

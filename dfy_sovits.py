@@ -27,6 +27,8 @@ import time
 import urllib.error
 import urllib.request
 
+import dfy_paths as _paths
+
 # ---------------------------------------------------------------- 路径与默认值
 # 官方 50 系整合包（RTX 5080 / sm_120，torch 2.7.0+cu128）
 PACKAGE_ROOT = os.environ.get(
@@ -36,9 +38,7 @@ RUNTIME_PY = os.path.join(PACKAGE_ROOT, "runtime", "python.exe")
 MODEL_DIR = os.environ.get(
     "DFY_SOVITS_MODEL_DIR", r"G:\dafeiyu\models\gptsovits\olivia"
 )
-VOICE_DIR = os.path.join(
-    os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存", "voice"
-)
+VOICE_DIR = os.path.join(_paths.cache_dir(), "voice")
 
 IDLE_SEC = int(os.environ.get("DFY_SOVITS_IDLE_SEC") or 300)  # 5 分钟没人用就卸模型退进程
 SAY_LIMIT = 500  # 单次合成字数上限，和 tts_speak 保持一致

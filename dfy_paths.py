@@ -38,9 +38,17 @@ CHECK_BASELINE = os.path.join(BASE, "docs", "paths_baseline.json")
 # 明显过期、不该再出现的路径片段
 STALE = ("本地部署大肥鱼环境", "D:\\大肥鱼缓存")
 
-DRIVE_LITERAL = re.compile(r"""['"]([A-Za-z]:[\\/]{1,2}[^'"]{2,80})['"]""")
+# 盘符字面量：字母 + 冒号 + 反斜杠；或 / 但不能是 URL 里的 //
+DRIVE_LITERAL = re.compile(r"""['"]([A-Za-z]:(?:\\{1,2}|/(?!/))[^'"]{2,80})['"]""")
 SKIP_DIRS = {".git", "venv", "__pycache__", "node_modules", "dist", "build",
              ".dfy-tmp", "tests", "models", "ds图片"}
+
+# 外部程序目录：装哪儿由用户决定，代码里留默认值 + 环境变量覆盖即可，
+# 不纳入"我们的数据路径"收敛范围（但仍会出现在清单里，方便一眼看到）。
+EXTERNAL_PREFIX = ("D:\\nodejs", "D:\\NapCat", "D:\\QQ", "D:\\DeepBuddy",
+                   "D:\\hindsight-server", "E:\\Applio", "D:\\本地部署大肥鱼环境\\venv312")
+# 本文件自己是规则文档，正文里必然出现旧路径示例，不参与扫描
+SELF_SKIP = {os.path.basename(__file__)}
 
 
 def src_dir():
@@ -143,7 +151,10 @@ def describe():
 
 # ---------------------------------------------------------------- D 包进度检查
 def scan_hardcoded(root=None):
-    """扫全仓带盘符的字符串字面量，返回 {相对路径: [片段...]}。"""
+    """扫全仓带盘符的字符串字面量，返回 {相对路径: [片段...]}。
+
+    EXTERNAL_PREFIX 里的外部程序目录不计入（它们本来就该由用户决定装哪儿）。
+    """
     root = root or BASE
     out = {}
     for base, dirs, files in os.walk(root):
@@ -152,13 +163,18 @@ def scan_hardcoded(root=None):
             if not fn.endswith(".py"):
                 continue
             path = os.path.join(base, fn)
+            rel = os.path.relpath(path, root)
+            if rel in SELF_SKIP:
+                continue
             try:
                 txt = open(path, encoding="utf-8", errors="ignore").read()
             except OSError:
                 continue
-            hits = sorted({m.group(1) for m in DRIVE_LITERAL.finditer(txt)})
+            hits = sorted({m.group(1) for m in DRIVE_LITERAL.finditer(txt)
+                           if not any(m.group(1).lower().startswith(p.lower())
+                                      for p in EXTERNAL_PREFIX)})
             if hits:
-                out[os.path.relpath(path, root)] = hits
+                out[rel] = hits
     return out
 
 
@@ -168,6 +184,11 @@ def check(root=None):
     total = sum(len(v) for v in cur.values())
     stale = {k: [s for s in v if any(t in s for t in STALE)] for k, v in cur.items()}
     stale = {k: v for k, v in stale.items() if v}
+    # 一次性开发脚本（tools/ 诊断、tests/ 对照）不在运行时路径上，
+    # 里面指向早就搬走的旧目录也无所谓，单列出来不跟生产代码混着看。
+    def _is_dev(k):
+        return k.split(os.sep)[0] in ("tools", "tests") or k.startswith("packaging")
+
     if not os.path.exists(CHECK_BASELINE):
         os.makedirs(os.path.dirname(CHECK_BASELINE), exist_ok=True)
         json.dump({"files": cur, "total": total},
@@ -180,10 +201,12 @@ def check(root=None):
     removed = sum(len(v) for v in base.values()) - total
     print("当前：%d 个文件 / %d 处（基线 %d 处，净变化 %+d）"
           % (len(cur), total, sum(len(v) for v in base.values()), -removed))
-    if stale:
-        print("含过期路径：")
-        for k, v in stale.items():
-            print("   %-28s %s" % (k, v))
+    for label, group in (("生产代码（运行时路径）", {k: v for k, v in stale.items() if not _is_dev(k)}),
+                         ("开发脚本（不在运行时路径上）", {k: v for k, v in stale.items() if _is_dev(k)})):
+        if group:
+            print("含过期路径 · %s：" % label)
+            for k, v in group.items():
+                print("   %-28s %s" % (k, v))
     if added:
         print("新增硬编码（应改用 dfy_paths）：")
         for k, v in added.items():

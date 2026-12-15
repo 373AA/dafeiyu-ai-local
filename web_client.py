@@ -24,8 +24,10 @@ import urllib.parse
 
 from aiohttp import web, ClientSession, ClientTimeout
 
+import dfy_paths as _paths
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
+DATA_DIR = _paths.data_dir()
 WEB_CHATS = os.path.join(DATA_DIR, "web_chats.json")
 SETTINGS = os.path.join(DATA_DIR, "settings.json")
 # 地址每次请求动态取（运行中切云端/本地要立刻生效）

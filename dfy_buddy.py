@@ -16,11 +16,16 @@ import sys
 import threading
 import time
 
-BUDDY_DIR = r"D:\DeepBuddy"
+import dfy_paths as _paths
+
+# DeepBuddy 是外部程序，位置由用户决定，环境变量可覆盖
+BUDDY_DIR = os.environ.get("DFY_BUDDY_DIR") or r"D:\DeepBuddy"
 BUDDY_PY = os.path.join(BUDDY_DIR, "deepbuddy.py")
-# DeepBuddy 跑在 venv312（pywebview 装在那儿）
-BUDDY_PYTHONW = r"D:\本地部署大肥鱼环境\venv312\Scripts\pythonw.exe"
-_CACHE_DIR = r"D:\大肥鱼缓存"
+# DeepBuddy 跑在 venv312（pywebview 装在那儿）：优先环境变量，其次找安装目录旁的 venv312
+BUDDY_PYTHONW = (os.environ.get("DFY_BUDDY_PY")
+                 or os.path.join(os.path.dirname(BUDDY_DIR), "本地部署大肥鱼环境",
+                                 "venv312", "Scripts", "pythonw.exe"))
+_CACHE_DIR = _paths.cache_dir()
 
 _MOD = {"m": None, "err": ""}
 _LOCK = threading.Lock()

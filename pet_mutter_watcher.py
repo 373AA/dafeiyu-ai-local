@@ -14,8 +14,10 @@
 """
 import os, sys, json, time, datetime, urllib.request, re
 
-_DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
-_CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+import dfy_paths as _paths
+
+_DATA_DIR = _paths.data_dir()
+_CACHE_DIR = _paths.cache_dir()
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)

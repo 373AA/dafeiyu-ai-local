@@ -29,8 +29,15 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
+# 程序根目录（qqbot_core 的上一级）：代替原来写死的 D:\大肥鱼AI
+APP_ROOT = os.path.dirname(BASE)
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
+import dfy_paths as _paths
+# NapCat 是外部程序：位置由用户决定，不再写死在 D 盘
+NAPCAT_DIR = os.environ.get("DFY_NAPCAT_DIR") or r"D:\NapCat"
 CONFIG_PATH = os.path.join(BASE, "config.json")
-LOG_DIR = r"D:\大肥鱼缓存"
+LOG_DIR = _paths.cache_dir()
 LOG_PATH = os.path.join(LOG_DIR, "qqbot.log")
 SESSION_PATH = os.path.join(LOG_DIR, "qq_sessions.json")
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -105,16 +112,8 @@ def load_config():
 
 # ---------------------------------------------------------------- 表情包
 def _dfy_data_dir():
-    """数据目录：启动脚本的 DFY_DATA_DIR 优先；独立进程没带环境变量时，
-    依次探测 G 盘源码部署、打包版 APPDATA，最后回退旧 D 盘布局。"""
-    d = os.environ.get("DFY_DATA_DIR")
-    if d:
-        return d
-    for c in (r"G:\dafeiyu\data",
-              os.path.join(os.environ.get("APPDATA", ""), "大肥鱼AI", "data")):
-        if c and os.path.isdir(c):
-            return c
-    return r"D:\本地部署大肥鱼环境\data"
+    """数据目录：只认 dfy_paths（环境变量 → 打包同目录 → 源码目录）。"""
+    return _paths.data_dir()
 
 
 _STICKER_DIR = os.path.join(_dfy_data_dir(), "plugins", "nekowhale_stickers")
@@ -315,7 +314,7 @@ class Voice:
         except Exception:
             self.prob = 0.25
         self.also_text = bool(c.get("also_text", False))
-        self.dir = str(c.get("dir") or r"D:/大肥鱼缓存/tts")
+        self.dir = str(c.get("dir") or os.path.join(_paths.cache_dir(), "tts"))
         self.keep = int(c.get("keep", 80))
         self._ok = None
         self.said = 0
@@ -481,8 +480,8 @@ class Brain:
         self.dsh = None
         try:
             import sys as _sys
-            if r"D:\大肥鱼AI" not in _sys.path:
-                _sys.path.append(r"D:\大肥鱼AI")
+            if APP_ROOT not in _sys.path:
+                _sys.path.append(APP_ROOT)
             import dfy_dsh as _dsh
             self.dsh = _dsh
             log("DSH 转接口：%s" % ("在线" if _dsh.online() else "离线（未启动）"))
@@ -565,8 +564,8 @@ class Brain:
             if not line:
                 return {"ok": False, "error": "日记里挑不出句子"}
             import sys as _sys
-            if r"D:\大肥鱼AI" not in _sys.path:
-                _sys.path.insert(0, r"D:\大肥鱼AI")
+            if APP_ROOT not in _sys.path:
+                _sys.path.insert(0, APP_ROOT)
             import dfy_qzone
             right = int(dfy_qzone._cfg().get("查看权限", 1) or 1)
             r = dfy_qzone.publish(line, ugc_right=right or 1)
@@ -697,16 +696,16 @@ class Brain:
                     log("%s 取图失败(%s)：%r" % (api, fid[:16], e), "WARN")
 
         # 本地缓存兜底：给的路径、NapCat cache、以及 napcat 数据目录下的同名文件
+        # NapCat 是外部程序，装哪儿由用户定，DFY_NAPCAT_DIR 可覆盖
         for p in (fid, str(m.get("path") or ""),
-                  os.path.join(r"D:\NapCat\cache", fid),
-                  os.path.join(r"D:\NapCat", fid)):
+                  os.path.join(NAPCAT_DIR, "cache", fid),
+                  os.path.join(NAPCAT_DIR, fid)):
             blob = self._read_local(p)
             if blob:
                 return blob
         if fid and len(fid) < 60:
             import glob as _glob
-            for pat in (r"D:\NapCat\**\*%s" % _glob.escape(fid),
-                        r"D:\本地部署大肥鱼环境\**\*%s" % _glob.escape(fid)):
+            for pat in (os.path.join(NAPCAT_DIR, "**", "*%s" % _glob.escape(fid)),):
                 try:
                     hit = _glob.glob(pat, recursive=True)
                 except Exception:
@@ -1413,7 +1412,7 @@ class OneBot:
             if not raw:
                 log("语音取不到音频文件（file=%s）" % fid[:40], "WARN")
                 return ""
-            path = os.path.join(r"D:\大肥鱼缓存", "voice_in_%s.mp3" % fid[:16])
+            path = os.path.join(_paths.cache_dir(), "voice_in_%s.mp3" % fid[:16])
             try:
                 with open(path, "wb") as fh:
                     fh.write(raw)
@@ -1756,8 +1755,8 @@ class OneBot:
                 # 打开插件市场窗口：/市场
                 if low in ("/市场", "/market", "/插件市场"):
                     try:
-                        if r"D:\大肥鱼AI" not in sys.path:
-                            sys.path.insert(0, r"D:\大肥鱼AI")
+                        if APP_ROOT not in sys.path:
+                            sys.path.insert(0, APP_ROOT)
                         import dfy_market as _mk
                         r = _mk.open_window()
                         if r.get("ok"):
@@ -1824,8 +1823,8 @@ class OneBot:
                     def _run_agent(tid=None, _t=task):
                         try:
                             import sys as _s
-                            if r"D:\大肥鱼AI" not in _s.path:
-                                _s.path.append(r"D:\大肥鱼AI")
+                            if APP_ROOT not in _s.path:
+                                _s.path.append(APP_ROOT)
                             import dfy_buddy as _bd
                             r = _bd.run(_t, timeout=240)
                             txt = (r.get("text") or r.get("error") or "").strip()
@@ -2053,8 +2052,8 @@ class OneBot:
                 # 没有合适的表情包 → AI 自己画简笔画
                 try:
                     import sys as _sys
-                    if r"D:\大肥鱼AI" not in _sys.path:
-                        _sys.path.insert(0, r"D:\大肥鱼AI")
+                    if APP_ROOT not in _sys.path:
+                        _sys.path.insert(0, APP_ROOT)
                     import dfy_qzone
                     dp = dfy_qzone.gen_doodle(text or pic_name)
                     if dp:
@@ -2065,8 +2064,8 @@ class OneBot:
 
         try:
             import sys as _sys
-            if r"D:\大肥鱼AI" not in _sys.path:
-                _sys.path.insert(0, r"D:\大肥鱼AI")
+            if APP_ROOT not in _sys.path:
+                _sys.path.insert(0, APP_ROOT)
             import dfy_qzone
             # 每日上限检查（设置 qzone_每日上限，默认 3）
             try:
@@ -2122,8 +2121,8 @@ class OneBot:
         def _go():
             try:
                 import sys as _sys
-                if r"D:\大肥鱼AI" not in _sys.path:
-                    _sys.path.insert(0, r"D:\大肥鱼AI")
+                if APP_ROOT not in _sys.path:
+                    _sys.path.insert(0, APP_ROOT)
                 import dfy_buddy
                 dfy_buddy.launch()
                 evs = []
@@ -2165,7 +2164,7 @@ class OneBot:
             st = {}
             try:
                 import sys as _sys
-                for p in (r"D:\大肥鱼AI", r"D:\大肥鱼AI\plugins"):
+                for p in (APP_ROOT, os.path.join(APP_ROOT, "plugins")):
                     if p not in _sys.path:
                         _sys.path.insert(0, p)
                 import bili_pond as _bp
@@ -2216,8 +2215,8 @@ class OneBot:
                 def _go(_t=task, _k=kind, _target=target):
                     try:
                         import sys as _s
-                        if r"D:\大肥鱼AI" not in _s.path:
-                            _s.path.append(r"D:\大肥鱼AI")
+                        if APP_ROOT not in _s.path:
+                            _s.path.append(APP_ROOT)
                         import dfy_buddy as _bd
                         r = _bd.run(_t, timeout=240)
                         txt = (r.get("text") or r.get("error") or "").strip()

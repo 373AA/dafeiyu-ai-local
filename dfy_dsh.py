@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 import api_base
+import dfy_paths as _paths
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 # 宿主目录按本文件所在目录解析（原版写死作者开发机 D:\大肥鱼AI），可用 DFY_DSH_HOST 覆盖
@@ -56,17 +57,9 @@ def _looks_like_home(home):
 def _dsh_home_path():
     """DSH 数据目录（可移植，不写死盘符）。"""
     v = (os.environ.get("DSH_HOME") or "").strip()
-    legacy = r"E:\DSH-home"
-    data = (os.environ.get("DFY_DATA_DIR") or "").strip()
-    if not data:
-        ldata = r"D:\本地部署大肥鱼环境\data"
-        if os.path.isdir(ldata):
-            data = ldata
-        else:
-            appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-            data = os.path.join(appdata, "大肥鱼AI", "data")
+    data = _paths.data_dir()
     cands = []
-    for c in (os.path.join(os.path.dirname(data), "dsh"), legacy, os.path.join(data, "dsh")):
+    for c in (os.path.join(os.path.dirname(data), "dsh"), os.path.join(data, "dsh")):
         if c and c not in cands:
             cands.append(c)
     # 环境变量指过来但那是残缺副本 → 只要还有一份完整的 home 就换成它
@@ -105,9 +98,9 @@ PLUGIN_ROOT = os.path.join(PROFILE_DIR, "node_modules")
 # 转接口自己的插件目录：市场装的新插件都落这里，不碰 DSH 的 pnpm 结构
 OWN_PLUGIN_DIR = os.path.join(HOST_DIR, "plugins")
 OWN_PLUGIN_ROOT = os.path.join(OWN_PLUGIN_DIR, "node_modules")
-CACHE_DIR = r"D:\大肥鱼缓存"
+CACHE_DIR = _paths.cache_dir()
 
-_SETTINGS = r"D:\大肥鱼AI\ds图片\settings.json"
+_SETTINGS = _paths.settings_file()
 _NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _LOCK = threading.Lock()
 _CACHE = {"at": 0, "text": "", "tools": [], "ttl": 45}

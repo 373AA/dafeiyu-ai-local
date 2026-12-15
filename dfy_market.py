@@ -28,12 +28,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import dfy_paths as _paths
+
 # ---------------------------------------------------------------- 路径
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 HOST_DIR = os.path.normpath(os.environ.get("DFY_DSH_HOST") or os.path.join(_THIS_DIR, "dsh_host"))
 CACHE_DIR = os.path.join(os.environ.get("DFY_CACHE_DIR") or os.path.join(_THIS_DIR, "cache"), "dsh_market")
 STAGE_DIR = os.path.join(HOST_DIR, "pkgstage")
+# 部署根（数据目录的上一级）：skills / pnpm-store 这些同级目录都挂在这儿
+_DEPLOY_ROOT = os.path.dirname(_paths.data_dir())
+NODE_DIR = (os.environ.get("DFY_NODE_DIR") or r"D:\nodejs").strip()
 
 
 def _home_is_complete(home):
@@ -58,36 +63,20 @@ def _looks_like_home(home):
 
 
 def _data_root():
-    """数据根目录（DFY_DATA_DIR 优先，否则沿用部署根的 data）。"""
-    v = (os.environ.get("DFY_DATA_DIR") or "").strip()
-    if v:
-        return v
-    ldata = r"D:\本地部署大肥鱼环境\data"
-    if os.path.isdir(ldata):
-        return ldata
-    appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-    return os.path.join(appdata, "大肥鱼AI", "data")
+    """数据根目录：只认 dfy_paths（环境变量 → 打包同目录 → 源码目录）。"""
+    return _paths.data_dir()
 
 
 def _dsh_home_path():
     """DSH 数据目录（可移植）。
 
-    优先级：环境变量 → 完整可用的 home（部署根\\dsh / 老机器 E 盘旧目录 / 数据根\\dsh）
-    → 其中第一个存在的目录。
-    绝不写死某个人的盘符，否则别人电脑上直接崩。
+    优先级：环境变量 → 完整可用的 home（部署根\\dsh / 数据根\\dsh）。
+    不写死任何盘符，换机不会崩。
     """
     v = (os.environ.get("DSH_HOME") or "").strip()
-    legacy = r"E:\DSH-home"
-    data = (os.environ.get("DFY_DATA_DIR") or "").strip()
-    if not data:
-        ldata = r"D:\本地部署大肥鱼环境\data"
-        if os.path.isdir(ldata):
-            data = ldata
-        else:
-            appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-            data = os.path.join(appdata, "大肥鱼AI", "data")
+    data = _paths.data_dir()
     cands = []
-    for c in (os.path.join(os.path.dirname(data), "dsh"), legacy, os.path.join(data, "dsh")):
+    for c in (os.path.join(os.path.dirname(data), "dsh"), os.path.join(data, "dsh")):
         if c and c not in cands:
             cands.append(c)
     # 环境变量指过来但那是残缺副本（旧机器留下的 E:\DSH-home）：
@@ -141,7 +130,8 @@ MIRROR_PROFILES = [p.strip() for p in
 # 共用技能根：插件包里自带的 skills\<技能>\SKILL.md 会联到这里。
 # 主对话技能网关的 roots 只配了这一处，工作区内核的 $DSH_HOME/skills 也联到这里
 # （dfy_dshsdk._link_shared_skills），所以挂一次两边都有。
-SKILLS_HOME = (os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu\skills").strip()
+SKILLS_HOME = (os.environ.get("DFY_SKILLS_DIR")
+               or os.path.join(_DEPLOY_ROOT, "skills")).strip()
 
 # git / github 类条目必须走系统代理，直连 GitHub 基本没速度（见用户环境约定）
 GIT_PROXY = (os.environ.get("DFY_PROXY") or "http://127.0.0.1:7897").strip()
@@ -164,8 +154,8 @@ LOG_PATH = os.path.join(CACHE_DIR, "market.log")
 # npm 可执行文件定位：不依赖父进程 PATH（pythonw 启动时往往没有 node/npm）。
 # 优先用我们装在 D 盘的正式 Node，其次 DSH 自带 pnpm，最后才回退 PATH 里的 npm。
 _NPM_CANDIDATES = [
-    r"D:\nodejs\npm.cmd",
-    r"D:\nodejs\node_modules\npm\bin\npm-cli.js",  # 若走 node 直接执行，见下方 _find_npm
+    os.path.join(NODE_DIR, "npm.cmd"),
+    os.path.join(NODE_DIR, "node_modules", "npm", "bin", "npm-cli.js"),  # 若走 node 直接执行，见下方 _find_npm
 ]
 
 
@@ -180,7 +170,7 @@ def _find_npm():
     if found:
         return [found]
     # 3) 用 node 直接跑 npm-cli.js（引擎自带 node 优先，保证可移植）
-    npm_js = r"D:\nodejs\node_modules\npm\bin\npm-cli.js"
+    npm_js = os.path.join(NODE_DIR, "node_modules", "npm", "bin", "npm-cli.js")
     node_exe = ""
     for p in _node_candidates():
         if os.path.isfile(p):
@@ -199,10 +189,10 @@ HOST_ENTRY_MJS = os.path.join(HOST_DIR, "host.mjs")
 def _node_candidates():
     """node 可执行文件的候选路径 —— 优先用引擎自带的那份，保证可移植。"""
     out = []
-    eng = (os.environ.get("DFY_ENGINE_DIR") or "").strip() or r"D:\本地部署大肥鱼环境\engine"
+    eng = (os.environ.get("DFY_ENGINE_DIR") or "").strip() or os.path.join(_DEPLOY_ROOT, "engine")
     out.append(os.path.join(eng, "resources", "runtime", "primary-runtime",
                             "dependencies", "node", "bin", "node.exe"))
-    out.append(r"D:\nodejs\node.exe")
+    out.append(os.path.join(NODE_DIR, "node.exe"))
     return out
 
 
@@ -889,7 +879,8 @@ def _ensure_pnpm_conf():
     这里把 store 指到 G 盘（NVMe），registry 用国内镜像；幂等，可反复调用。
     只写配置文件，不碰已有 node_modules。
     """
-    store = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu\pnpm-store").strip()
+    store = (os.environ.get("DFY_PNPM_STORE")
+             or os.path.join(_DEPLOY_ROOT, "pnpm-store")).strip()
     body = ("registry=%s/\n"
             "store-dir=%s\n"
             "strict-peer-dependencies=false\n"

@@ -11,9 +11,11 @@ import os
 import subprocess
 import sys
 
+import dfy_paths as _paths
+
 PY = sys.executable
-BASE = r"D:\大肥鱼AI"
-CACHE = r"D:\大肥鱼缓存"
+BASE = _paths.src_dir()
+CACHE = _paths.cache_dir()
 sys.path.insert(0, BASE)
 os.chdir(BASE)
 

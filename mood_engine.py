@@ -17,8 +17,10 @@ import threading
 
 import sensors_extra
 
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
-CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+import dfy_paths as _paths
+
+DATA_DIR = _paths.data_dir()
+CACHE_DIR = _paths.cache_dir()
 MOOD_FILE = os.path.join(DATA_DIR, "mood.json")
 SAY_FILE = os.path.join(CACHE_DIR, "pet_say.txt")
 

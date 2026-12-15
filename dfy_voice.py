@@ -18,8 +18,10 @@ import subprocess
 import threading
 import time
 
+import dfy_paths as _paths
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-CACHE = r"D:\大肥鱼缓存"
+CACHE = _paths.cache_dir()
 VOICE_DIR = os.path.join(CACHE, "voice")
 WORKER = os.path.join(BASE, "dfy_rvc_worker.py")
 

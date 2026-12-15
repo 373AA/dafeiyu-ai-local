@@ -24,7 +24,24 @@ import subprocess
 import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DSH_HOME = r"D:\本地部署大肥鱼环境\dsh"
+import dfy_paths as _paths
+
+
+def _resolve_dsh_home():
+    """和 dfy_dsh 同一个判断顺序：环境变量 → 源码旁 dsh_web\\dshhome → 数据目录\\dsh。
+
+    真正在跑的那份 home 是 dsh_web\\dshhome；原版写死的是作者机器上的 D 盘部署路径。
+    """
+    v = (os.environ.get("DFY_DSH_HOME") or "").strip()
+    if v:
+        return v
+    cand = os.path.join(BASE, "dsh_web", "dshhome")
+    if os.path.isdir(os.path.join(cand, "profiles")):
+        return cand
+    return os.path.join(_paths.data_dir(), "dsh")
+
+
+DSH_HOME = _resolve_dsh_home()
 DFYWEB = os.path.join(DSH_HOME, "profiles", "dfyweb")
 SHARED_NM = os.path.join(DSH_HOME, "profiles", "desktop", "node_modules")
 HOST_PLUGINS_NM = os.path.join(BASE, "dsh_host", "plugins", "node_modules")

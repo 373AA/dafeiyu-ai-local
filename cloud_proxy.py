@@ -23,6 +23,12 @@ import time
 from aiohttp import web, ClientSession, ClientTimeout
 
 import api_base
+import dfy_paths as _paths
+
+# 日志跟数据目录放一块（环境变量优先），不再写死某个盘
+_LOG_DIR = os.path.join(os.path.dirname(_paths.data_dir()), "logs")
+_TOOLS_LOG = os.path.join(_LOG_DIR, "proxy-tools.log")
+_DBG_LOG = os.path.join(_LOG_DIR, "proxy-dbg.log")
 
 LOCAL = api_base.LOCAL_BASE
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 11435
@@ -956,7 +962,7 @@ async def _cloud_attempt(request, c, payload, streaming, state):
             # 有工具调用就先下发它，再收尾：前端据此进入"执行→回填→再请求"的循环
             has_tc = any(x["name"] for x in tc_acc)
             try:
-                with open(r"G:\dafeiyu\logs\proxy-tools.log", "a", encoding="utf-8") as _f:
+                with open(_TOOLS_LOG, "a", encoding="utf-8") as _f:
                     _f.write("%s   <- ret tc=%d [%s] text=%d\n"
                              % (time.strftime("%H:%M:%S"), len([x for x in tc_acc if x["name"]]),
                                 ",".join(x["name"] for x in tc_acc if x["name"]),
@@ -1089,7 +1095,7 @@ async def _cloud_attempt_anthropic(request, c, payload, streaming, state):
                                   "function": {"name": b.get("name") or "",
                                                "arguments": args}})
             try:
-                with open(r"G:\dafeiyu\logs\proxy-tools.log", "a", encoding="utf-8") as _f:
+                with open(_TOOLS_LOG, "a", encoding="utf-8") as _f:
                     _f.write("%s   <- anth tc=%d [%s] text=%d\n"
                              % (time.strftime("%H:%M:%S"), len(final_tcs),
                                 ",".join(x["function"]["name"] for x in final_tcs),
@@ -1163,7 +1169,7 @@ def _dbg_fail(raw_body, streaming, err):
             c = " ".join(str(p.get("text", "")) for p in c if isinstance(p, dict))
         s = str(c or "")
         brief.append("%s:%d:%r" % (m.get("role"), len(s), s[:40]))
-    with open(r"D:\大肥鱼缓存\_proxy_dbg.log", "a", encoding="utf-8") as f:
+    with open(_DBG_LOG, "a", encoding="utf-8") as f:
         f.write("%s status=%s stream=%s msgs=%d model=%r\n  %s\n  err=%s\n"
                 % (time.strftime("%H:%M:%S"), err.status, streaming, len(msgs),
                    b.get("model"), " | ".join(brief), str(err.msg)[:200]))
@@ -1284,7 +1290,7 @@ async def handle_chat(request):
         for _m in (_b.get("messages") or []):
             if _m.get("role") == "system":
                 _sysl += len(str(_m.get("content") or ""))
-        with open(r"G:\dafeiyu\logs\proxy-tools.log", "a", encoding="utf-8") as _f:
+        with open(_TOOLS_LOG, "a", encoding="utf-8") as _f:
             _f.write("%s tools=%d [%s] sys=%d model=%r stream=%s\n"
                      % (time.strftime("%H:%M:%S"), _n, _names, _sysl,
                         _b.get("model"), _b.get("stream")))

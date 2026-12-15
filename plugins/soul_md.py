@@ -37,8 +37,9 @@ RECALL_MAX_TOPICS = 5
 RECALL_MAX_CHARS = 1600
 INJECT_MAX_CHARS = 24000
 
-# 旧 memory.json 的存放位置（主程序默认路径；现网由启动脚本注入 DFY_DATA_DIR）
-LEGACY_MEMORY = r"D:\本地部署大肥鱼环境\data\memory.json"
+# 旧 memory.json 的存放位置（老机器 D 盘那套布局）：只有显式指定才迁，
+# 不再把某个人的盘符写进代码——现在的真源是 dfy_paths.memory_file()
+LEGACY_MEMORY = os.environ.get("DFY_LEGACY_MEMORY") or ""
 
 # 主记忆里哪些 kind 进入灵魂层镜像（pin 只是标记，kind 仍是 fact/pref）
 MIRROR_KINDS = {"profile", "pref", "fact", "topic"}
@@ -138,7 +139,7 @@ def _migrate_legacy():
     s = _load()
     if s.get("migrated"):
         return 0, 0
-    if not os.path.exists(LEGACY_MEMORY):
+    if not (LEGACY_MEMORY and os.path.exists(LEGACY_MEMORY)):
         s["migrated"] = True
         _save()
         return 0, 0
@@ -175,15 +176,9 @@ def _migrate_legacy():
 
 # ---------------------------------------------------------------- 主记忆镜像
 def _memory_json_path():
-    """与主程序 大肥鱼AI.py 的 memory_file 解析保持一致：
-    优先 DFY_DATA_DIR（启动脚本注入），再试本机现网目录，最后旧默认路径。
-    """
-    dd = os.environ.get("DFY_DATA_DIR")
-    if dd:
-        return os.path.join(dd, "memory.json")
-    if os.path.exists(r"G:\dafeiyu\data\memory.json"):
-        return r"G:\dafeiyu\data\memory.json"
-    return LEGACY_MEMORY
+    """与主程序 大肥鱼AI.py 的 memory_file 同一个解析器（dfy_paths），别再各猜一套。"""
+    import dfy_paths as _paths
+    return _paths.memory_file()
 
 
 def _sync_memory_json(force=False):
