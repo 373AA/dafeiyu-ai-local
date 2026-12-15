@@ -93,3 +93,6 @@ dsh_host/bin/store/
 
 # 本机临时区（agent 中间产物，不入库）
 /.dfy-tmp/
+
+# pywebview 用户 profile（运行时生成）
+/cache/
