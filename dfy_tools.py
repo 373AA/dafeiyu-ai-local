@@ -680,6 +680,18 @@ def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
             pol_meta["hints"] = len(pol_hints)
     except Exception:
         pol_meta = None
+    # 写前快照：会改文件的工具（exec / write）在动手之前，用源码仓的 git 存一份。
+    # 旁路，任何失败都不影响执行；20 秒内连写多个文件复用同一份快照。
+    # open_path 只是打开窗口，不改内容，跳过。
+    if str(t.get("level") or "") in ("write", "exec") and name not in ("open_path",):
+        try:
+            import dfy_snapshot
+            _snap = dfy_snapshot.snapshot("before:%s" % name)
+            if _snap.get("ok") and _snap.get("sha"):
+                pol_meta = dict(pol_meta or {})
+                pol_meta["snap"] = _snap["sha"][:8]
+        except Exception:
+            pass
     tmo = timeout if timeout is not None else t.get("timeout")
     try:
         if tmo and float(tmo) > 0:
