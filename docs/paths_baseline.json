@@ -61,7 +61,6 @@
    "D:/大肥鱼缓存/_auto_qq.log"
   ],
   "大肥鱼AI.py": [
-   "D:\\大肥鱼QQ\\auto_start.flag",
    "G:\\dafeiyu\\cache",
    "G:\\dafeiyu\\proxy\\cloud_proxy.py"
   ],
@@ -78,13 +77,13 @@
    "C:/Users/%s/AppData/Local",
    "C:/Users/%s/AppData/Roaming"
   ],
-  "plugins\\qq_zone.py": [
-   "D:/xx.gif"
-  ],
   "plugins\\skill_gateway.py": [
    "G:\\dafeiyu\\data\\skill_stats.jsonl",
    "G:\\dafeiyu\\data\\skill_triggers.json",
    "G:\\dafeiyu\\skills"
+  ],
+  "plugins\\_qq_zone_napcat.py": [
+   "D:/xx.gif"
   ],
   "probes\\probe_f31_ppt_docx.py": [
    "G:\\dafeiyu\\cache\\probe-f31"
@@ -277,5 +276,5 @@
    "D:\\大肥鱼AI"
   ]
  },
- "total": 146
+ "total": 145
 }

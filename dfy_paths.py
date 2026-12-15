@@ -45,7 +45,7 @@ SKIP_DIRS = {".git", "venv", "__pycache__", "node_modules", "dist", "build",
 
 # 外部程序目录：装哪儿由用户决定，代码里留默认值 + 环境变量覆盖即可，
 # 不纳入"我们的数据路径"收敛范围（但仍会出现在清单里，方便一眼看到）。
-EXTERNAL_PREFIX = ("D:\\nodejs", "D:\\NapCat", "D:\\QQ", "D:\\DeepBuddy",
+EXTERNAL_PREFIX = ("D:\\nodejs", "D:\\NapCat", "D:\\QQ", "D:\\大肥鱼QQ", "D:\\DeepBuddy",
                    "D:\\hindsight-server", "E:\\Applio", "D:\\本地部署大肥鱼环境\\venv312")
 # 本文件自己是规则文档，正文里必然出现旧路径示例，不参与扫描
 SELF_SKIP = {os.path.basename(__file__)}
