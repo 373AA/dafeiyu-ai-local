@@ -1,0 +1,728 @@
+{
+ "web": "E:\\doubaozhuangyong\\dafeiyu\\web",
+ "count": 38,
+ "by_verdict": {
+  "死开关": 0,
+  "有对拍": 20,
+  "无对拍": 18
+ },
+ "only_legacy_namespaces": [
+  "__dfyChatHost",
+  "__dfyCtx",
+  "__dfyCurrentModel",
+  "__dfyDebugPrompt",
+  "__dfyEngineEvent",
+  "__dfyEvent",
+  "__dfyHist",
+  "__dfyHubState",
+  "__dfyMarket",
+  "__dfyPrompt",
+  "__dfyRender",
+  "__dfySendMode",
+  "__dfySendSeq",
+  "__dfyTemp",
+  "__dfyToast",
+  "__dfyToolBubble",
+  "__dfyWork"
+ ],
+ "rows": [
+  {
+   "module": "hub.ts",
+   "flags": [
+    "__DFY_LEGACY_HUB",
+    "dfy_hub_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHub"
+   ],
+   "gate_ns": "__dfyHub",
+   "lines": 524,
+   "gates": 83,
+   "probe_refs": 26,
+   "probe_files": [
+    "tests\\probes\\hub.py",
+    "tests\\probes\\qq.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "cloud.ts",
+   "flags": [
+    "__DFY_LEGACY_CLOUD",
+    "dfy_cloud_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyCloud"
+   ],
+   "gate_ns": "__dfyCloud",
+   "lines": 779,
+   "gates": 37,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\config.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "model.ts",
+   "flags": [
+    "__DFY_LEGACY_MODEL",
+    "dfy_model_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyModel"
+   ],
+   "gate_ns": "__dfyModel",
+   "lines": 506,
+   "gates": 37,
+   "probe_refs": 1,
+   "probe_files": [
+    "tests\\probes\\config.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubQQ.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBQQ",
+    "dfy_hubqq_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubQQ"
+   ],
+   "gate_ns": "__dfyHubQQ",
+   "lines": 247,
+   "gates": 22,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\qq.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "settings.ts",
+   "flags": [
+    "__DFY_LEGACY_SETTINGS",
+    "dfy_settings_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfySettings"
+   ],
+   "gate_ns": "__dfySettings",
+   "lines": 212,
+   "gates": 22,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\audit.py",
+    "tests\\probes\\config.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubqqact.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBQQACT",
+    "dfy_hubqqact_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubQQAct"
+   ],
+   "gate_ns": "__dfyHubQQAct",
+   "lines": 282,
+   "gates": 16,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "hubPages.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBPAGES",
+    "dfy_hubpages_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubPages"
+   ],
+   "gate_ns": "__dfyHubPages",
+   "lines": 125,
+   "gates": 15,
+   "probe_refs": 3,
+   "probe_files": [
+    "tests\\probes\\hub.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubBili.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBBILI",
+    "dfy_hubbili_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubBili"
+   ],
+   "gate_ns": "__dfyHubBili",
+   "lines": 80,
+   "gates": 12,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\hub.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "voice.ts",
+   "flags": [
+    "__DFY_LEGACY_VOICE",
+    "dfy_voice_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyVoice"
+   ],
+   "gate_ns": "__dfyVoice",
+   "lines": 289,
+   "gates": 12,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "send.ts",
+   "flags": [
+    "__DFY_LEGACY_SEND",
+    "dfy_send_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfySend"
+   ],
+   "gate_ns": "__dfySend",
+   "lines": 87,
+   "gates": 11,
+   "probe_refs": 4,
+   "probe_files": [
+    "tests\\probes\\chat.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "ctxpanel.ts",
+   "flags": [
+    "__DFY_LEGACY_CTXPANEL",
+    "dfy_ctxpanel_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyCtxPanel"
+   ],
+   "gate_ns": "__dfyCtxPanel",
+   "lines": 188,
+   "gates": 10,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "dfchat.ts",
+   "flags": [
+    "__DFY_LEGACY_DFCHAT",
+    "dfy_dfchat_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyDfChat",
+    "__dfyReflectOnce",
+    "__dfyDfHost"
+   ],
+   "gate_ns": "__dfyDfChat",
+   "lines": 299,
+   "gates": 9,
+   "probe_refs": 2,
+   "probe_files": [
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "plugins.ts",
+   "flags": [
+    "__DFY_LEGACY_PLUGINS",
+    "dfy_plugins_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyPlugins"
+   ],
+   "gate_ns": "__dfyPlugins",
+   "lines": 193,
+   "gates": 8,
+   "probe_refs": 7,
+   "probe_files": [
+    "tests\\probes\\audit.py",
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "zone.ts",
+   "flags": [
+    "__DFY_LEGACY_ZONE",
+    "dfy_zone_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyZone"
+   ],
+   "gate_ns": "__dfyZone",
+   "lines": 230,
+   "gates": 8,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "persona.ts",
+   "flags": [
+    "__DFY_LEGACY_PERSONA",
+    "dfy_persona_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyPersona"
+   ],
+   "gate_ns": "__dfyPersona",
+   "lines": 122,
+   "gates": 7,
+   "probe_refs": 4,
+   "probe_files": [
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "engine.ts",
+   "flags": [
+    "__DFY_LEGACY_ENGINE",
+    "dfy_engine_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyEngine"
+   ],
+   "gate_ns": "__dfyEngine",
+   "lines": 136,
+   "gates": 6,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "forge.ts",
+   "flags": [
+    "__DFY_LEGACY_FORGE",
+    "dfy_forge_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyForge"
+   ],
+   "gate_ns": "__dfyForge",
+   "lines": 150,
+   "gates": 6,
+   "probe_refs": 2,
+   "probe_files": [
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubbiliact.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBBILIACT",
+    "dfy_hubbiliact_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubBiliAct"
+   ],
+   "gate_ns": "__dfyHubBiliAct",
+   "lines": 107,
+   "gates": 6,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "hubsoul.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBSOUL",
+    "dfy_hubsoul_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubSoul"
+   ],
+   "gate_ns": "__dfyHubSoul",
+   "lines": 92,
+   "gates": 6,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "hubwhale.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBWHALE",
+    "dfy_hubwhale_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubWhale"
+   ],
+   "gate_ns": "__dfyHubWhale",
+   "lines": 100,
+   "gates": 6,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "qqpanel.ts",
+   "flags": [
+    "__DFY_LEGACY_QQPANEL",
+    "dfy_qqpanel_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyQQPanel"
+   ],
+   "gate_ns": "__dfyQQPanel",
+   "lines": 190,
+   "gates": 6,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "agentEvents.ts",
+   "flags": [
+    "__DFY_LEGACY_AGEV",
+    "dfy_agev_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyInDsh",
+    "__dfyReflectOnce",
+    "__dfyAgentEvents",
+    "__dfyLastMessages",
+    "__dfyOnAgent"
+   ],
+   "gate_ns": "__dfyInDsh",
+   "lines": 163,
+   "gates": 5,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\audit.py",
+    "tests\\probes\\chat.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "chat.ts",
+   "flags": [
+    "__DFY_LEGACY_CHAT",
+    "dfy_chat_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyChat"
+   ],
+   "gate_ns": "__dfyChat",
+   "lines": 282,
+   "gates": 5,
+   "probe_refs": 6,
+   "probe_files": [
+    "tests\\probes\\config.py",
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "dock.ts",
+   "flags": [
+    "__DFY_LEGACY_DOCK",
+    "dfy_dock_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyDock"
+   ],
+   "gate_ns": "__dfyDock",
+   "lines": 83,
+   "gates": 5,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "audit.ts",
+   "flags": [
+    "__DFY_LEGACY_AUDIT",
+    "dfy_audit_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyAudit"
+   ],
+   "gate_ns": "__dfyAudit",
+   "lines": 174,
+   "gates": 4,
+   "probe_refs": 14,
+   "probe_files": [
+    "tests\\probes\\audit.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubSwitch.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBSWITCH",
+    "dfy_hubswitch_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubSwitch"
+   ],
+   "gate_ns": "__dfyHubSwitch",
+   "lines": 76,
+   "gates": 4,
+   "probe_refs": 3,
+   "probe_files": [
+    "tests\\probes\\hub.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "main.ts",
+   "flags": [
+    "__DFY_LEGACY_REQUEST"
+   ],
+   "form": "window 全局",
+   "namespaces": [
+    "__dfyToolSchemas",
+    "__dfyPump",
+    "__dfyDfHost"
+   ],
+   "gate_ns": "__dfyToolSchemas",
+   "lines": 304,
+   "gates": 4,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "qqlaunch.ts",
+   "flags": [
+    "__DFY_LEGACY_QQLAUNCH",
+    "dfy_qqlaunch_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyQQLaunch"
+   ],
+   "gate_ns": "__dfyQQLaunch",
+   "lines": 293,
+   "gates": 4,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "deepthink.ts",
+   "flags": [
+    "__DFY_LEGACY_DEEPTHINK",
+    "dfy_deepthink_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyDeepThink"
+   ],
+   "gate_ns": "__dfyDeepThink",
+   "lines": 80,
+   "gates": 3,
+   "probe_refs": 6,
+   "probe_files": [
+    "tests\\probes\\chat.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "hubLive.ts",
+   "flags": [
+    "__DFY_LEGACY_HUBLIVE",
+    "dfy_hublive_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyHubLive"
+   ],
+   "gate_ns": "__dfyHubLive",
+   "lines": 111,
+   "gates": 3,
+   "probe_refs": 3,
+   "probe_files": [
+    "tests\\probes\\hub.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "sendtrace.ts",
+   "flags": [
+    "__DFY_LEGACY_SENDTRACE",
+    "dfy_sendtrace_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfySendTrace"
+   ],
+   "gate_ns": "__dfySendTrace",
+   "lines": 266,
+   "gates": 3,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "update.ts",
+   "flags": [
+    "__DFY_LEGACY_UPDATE",
+    "dfy_update_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyUpdate"
+   ],
+   "gate_ns": "__dfyUpdate",
+   "lines": 116,
+   "gates": 3,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "chatlist.ts",
+   "flags": [
+    "__DFY_LEGACY_CHATLIST",
+    "dfy_chatlist_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyChatList"
+   ],
+   "gate_ns": "__dfyChatList",
+   "lines": 144,
+   "gates": 2,
+   "probe_refs": 5,
+   "probe_files": [
+    "tests\\probes\\ui.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  },
+  {
+   "module": "agentloop.ts",
+   "flags": [
+    "__DFY_LEGACY_AGENTLOOP",
+    "dfy_agentloop_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyAgentLoop"
+   ],
+   "gate_ns": "__dfyAgentLoop",
+   "lines": 114,
+   "gates": 1,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "attachment.ts",
+   "flags": [
+    "__DFY_LEGACY_ATTACH",
+    "dfy_attach_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyAttach"
+   ],
+   "gate_ns": "__dfyAttach",
+   "lines": 119,
+   "gates": 1,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "finish.ts",
+   "flags": [
+    "__DFY_LEGACY_FINISH",
+    "dfy_finish_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyFinish"
+   ],
+   "gate_ns": "__dfyFinish",
+   "lines": 156,
+   "gates": 1,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "request.ts",
+   "flags": [
+    "__DFY_LEGACY_REQUEST",
+    "dfy_request_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfyRequest"
+   ],
+   "gate_ns": "__dfyRequest",
+   "lines": 111,
+   "gates": 1,
+   "probe_refs": 0,
+   "probe_files": [],
+   "verdict": "在用·无对拍（删前要补对照）"
+  },
+  {
+   "module": "sendPlan.ts",
+   "flags": [
+    "__DFY_LEGACY_SENDPLAN",
+    "dfy_sendplan_legacy"
+   ],
+   "form": "window+localStorage",
+   "namespaces": [
+    "__dfySendPlan"
+   ],
+   "gate_ns": "__dfySendPlan",
+   "lines": 124,
+   "gates": 1,
+   "probe_refs": 1,
+   "probe_files": [
+    "tests\\probes\\chat.py"
+   ],
+   "verdict": "在用·有对拍（探针切两面比过）"
+  }
+ ]
+}
