@@ -1018,10 +1018,6 @@ def lib_info():
     return _lib("info")
 
 
-def lib_list(sub="", limit=1200):
-    return _lib("listing", sub, limit)
-
-
 def lib_search(q, top=8):
     return _lib("search", q, top)
 
@@ -2105,14 +2101,6 @@ def qq_market_status():
     return out
 
 
-def qq_market_close():
-    try:
-        import dfy_market
-        return dfy_market.close_window()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
 # ---------------- 插件中心内嵌市场（同一份 DSH 官方目录） ----------------
 _MARKET_PRIMED = {"done": False}
 
@@ -2164,26 +2152,12 @@ def market_search(q="", category="all", page=0, size=40, sort="stars"):
         return {"ok": False, "total": 0, "rows": [], "error": str(e)}
 
 
-def market_detail(key=""):
-    try:
-        return _market_mod().detail(str(key))
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
 def market_install(spec=""):
     """装进 DSH 的 profile，装完两边都算已安装。"""
     try:
         if not str(spec).strip():
             return {"ok": False, "error": "没给包名"}
         return _market_mod().install(str(spec).strip())
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
-def market_uninstall(name=""):
-    try:
-        return _market_mod().uninstall(str(name).strip())
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -3624,11 +3598,6 @@ def _ensure_proxy():
     return _proxy_alive()
 
 
-def get_api_base():
-    """前端拿这个决定 fetch 往哪打。"""
-    return api_base.base()
-
-
 def cloud_config_get():
     c = api_base.config()
     c["api_key"] = "*" * 8 if c.get("api_key") else ""   # 不回显完整 key
@@ -4071,28 +4040,6 @@ def list_dir(path=None):
     except Exception as e:
         return "（读取失败：" + str(e) + "）"
 
-def pick_avatar():
-    """Open file picker, copy selected image to ds图片/user_avatar.jpg"""
-    try:
-        result = window.create_file_dialog(
-            webview.OPEN_DIALOG,
-            file_types=("Images (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",)
-        )
-        if not result:
-            return ""
-        path = result[0]
-        import shutil
-        dest = _avatar_file()
-        shutil.copy2(path, dest)
-        if FROZEN:
-            # exe 模式：同步一份到解压目录，网页端预览立即生效
-            try:
-                shutil.copy2(path, os.path.join(base, "ds图片", "user_avatar.jpg"))
-            except Exception:
-                pass
-        return dest
-    except Exception as e:
-        return "[error: " + str(e) + "]"
 # 让 Windows 把它识别成独立应用，任务栏不再显示 pythonw 默认图标
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DaFeiYuAI.Desktop.1")
@@ -4506,19 +4453,6 @@ def plugin_forge_save(code, pid=None):
             "note": "已写进 plugins 目录并打开开关，重启大肥鱼后它就上岗"}
 
 
-def plugin_forge_reveal(pid):
-    """在资源管理器里定位刚写好的插件文件（方便用户自己改）。"""
-    try:
-        path = os.path.join(_plugin_dir(), str(pid or "").strip().lstrip("._") + ".py")
-        if os.path.exists(path):
-            import subprocess as _sp
-            _sp.Popen(["explorer", "/select,", path])
-            return {"ok": True, "path": path}
-        return {"ok": False, "error": "文件不在"}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
 # ===== 自检回传通道（仅 DFY_SELFTEST=1 时暴露给前端）=====
 # 结果由前端主动推回来：比 Python 定时 evaluate_js 轮询稳，也不会在页面卡住时互相等死。
 _SELFTEST_BOX = {"data": None}
@@ -4588,12 +4522,6 @@ def dsh_ui_stop():
     if _dshui is None:
         return {"ok": False}
     return _dshui.stop_server()
-
-
-def dsh_ui_status():
-    if _dshui is None:
-        return {"running": False}
-    return _dshui.status()
 
 
 # ===== AI 创作（豆包式一级入口：说一句出图）=====
@@ -4726,12 +4654,6 @@ def dshwork_steer(session_id, text):
     if _dss is None:
         return {"ok": False, "error": "常驻内核未加载，无法实时引导"}
     return _dss.steer(str(session_id or ""), str(text or ""))
-
-
-def dshwork_sdk_status():
-    if _dss is None:
-        return {"ok": False, "error": "常驻内核未加载"}
-    return _dss.status()
 
 
 def dshwork_task(task="", images=None, model=""):
@@ -4962,13 +4884,6 @@ def cron_run(jid):
     return _cron.run_now(jid)
 
 
-def cron_history(limit=30):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.history(int(limit or 30))
-
-
 # ===== 陪伴模式（dfy_companion：节奏编排 + 信件异步 + 生活状态）=====
 try:
     import dfy_companion as _companion
@@ -4984,34 +4899,6 @@ def _companion_guard():
     if _companion is None:
         return {"ok": False, "error": "dfy_companion 模块没加载"}
     return None
-
-
-def companion_status():
-    g = _companion_guard()
-    if g:
-        return g
-    return _companion.status()
-
-
-def companion_submit(text):
-    g = _companion_guard()
-    if g:
-        return g
-    return _companion.submit_letter(str(text or ""))
-
-
-def companion_letters(status=None, limit=30):
-    g = _companion_guard()
-    if g:
-        return g
-    return _companion.list_letters(status=status, limit=int(limit or 30))
-
-
-def companion_note_interaction():
-    g = _companion_guard()
-    if g:
-        return g
-    return {"ok": True, "ts": _companion.note_interaction()}
 
 
 def _cron_default_model():
@@ -5239,12 +5126,6 @@ def tool_policy_get():
 
 def tool_policy_set(policy):
     return bool(_dfy_tools and _dfy_tools.set_policy(str(policy or "")))
-
-
-def tool_trust(name):
-    if _dfy_tools:
-        _dfy_tools.trust(str(name or ""))
-    return tool_policy_get()
 
 
 def audit_tool(name, args=None, ok=True, ms=0, source="ui", chars=0):
@@ -5920,29 +5801,29 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
 
 
 window.expose(*([_safe_api(_f) for _f in (
-              tool_schemas, tool_list, tool_policy_get, tool_policy_set, tool_trust,
+              tool_schemas, tool_list, tool_policy_get, tool_policy_set, 
               audit_tool, audit_tail, audit_open, audit_stats,
               policy_status, policy_proposals, policy_scan, policy_apply, policy_reject,
               policy_rollback, policy_enable, policy_open_report,
               policy_round, policy_pre, policy_after,
               agent_run, agent_send, agent_cancel,
-              dsh_ui_open, dsh_ui_close, dsh_ui_stop, dsh_ui_status, log_ui_error,
-              cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, cron_history,
+              dsh_ui_open, dsh_ui_close, dsh_ui_stop,  log_ui_error,
+              cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, 
               load_chats, save_chats, delete_chat_disk, load_projects, save_projects, web_search, repo_search, read_file, read_image, run_python, kb_search, open_kb,
-              lib_info, lib_list, lib_search, lib_read, lib_open, lib_add,
+              lib_info,  lib_search, lib_read, lib_open, lib_add,
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
-              dshwork_steer, dshwork_sdk_status, dsh_mode_info,
+              dshwork_steer,  dsh_mode_info,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm,
               voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
-              gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
+              gen_title, open_folder, open_external_url,  save_avatar, save_setting, load_setting,
               path_exists,
               load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
-              companion_status, companion_submit, companion_letters, companion_note_interaction,
+                 
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
-              get_api_base, cloud_config_get, cloud_config_save, cloud_test,
+               cloud_config_get, cloud_config_save, cloud_test,
               api_cfg_get, api_cfg_save, api_cfg_test,
               sampling_get, sampling_save,
               cloud_fetch_models, cloud_probe_model, set_ctx_size, get_ctx_size,
@@ -5952,9 +5833,9 @@ window.expose(*([_safe_api(_f) for _f in (
               qq_fix_report, qq_voice_say, qq_voice_list,
               qq_dsh_status, qq_dsh_start, qq_dsh_restart, qq_dsh_search,
               qq_dsh_install, qq_dsh_toggle, qq_dsh_context,
-              qq_market_open, qq_market_status, qq_market_close,
-              market_status, market_categories, market_search, market_detail,
-              market_install, market_uninstall,
+              qq_market_open, qq_market_status, 
+              market_status, market_categories, market_search, 
+              market_install, 
               engine_status, engine_install,
               qq_buddy_status, qq_buddy_launch, qq_buddy_tools,
               qq_zone_status, qq_zone_cfg, qq_zone_set_cfg, qq_zone_preview,
@@ -5962,7 +5843,7 @@ window.expose(*([_safe_api(_f) for _f in (
                 screen_size, mouse_click, type_text, press_key, agent_decide,
                 wb_cancel, wb_reset, wb_cancelled, plugin_list,
               plugin_set_enabled, plugin_forge_prompt, plugin_forge_generate,
-              plugin_forge_save, plugin_forge_reveal)]
+              plugin_forge_save)]
               + [_safe_api(_f) for _f in PLUGIN_APIS]
               + ([_safe_api(selftest_report)] if os.environ.get("DFY_SELFTEST") == "1"
                  or os.environ.get("DFY_AGENTTEST") == "1"
@@ -6089,9 +5970,6 @@ def _llmdown_half_server(port=11499):
     return srv
 
 
-
-
-
 # 主界面 QQ 检测框外观截图（DFY_QQPANELSHOT=1）：真开一次面板再抓。
 
 
@@ -6100,23 +5978,10 @@ def _llmdown_half_server(port=11499):
 # 改 select 触发 saveToolPolicy() 后 tools_policy.json 真的变了；再切回 auto 能复原。
 
 
-
-
-
 # ===== hub 插件开关页截图（DFY_HUBSWITCHSHOT=1）=====
 
 
-
-
-
-
-
-
-
-
 # 第二段：真的跑 send()，模块路径与老路径各发一次「现在几点」，再试一次 busy 拦截。
-
-
 
 
 # ── 验收探针外置（A 包）─────────────────────────────────────────────

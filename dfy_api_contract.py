@@ -53,6 +53,9 @@ QUOTED = re.compile(r"['\"]([A-Za-z_][A-Za-z0-9_]{2,})['\"]")
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 # 文档里的占位名，别当成真调用
 PLACEHOLDERS = {"xxx", "foo", "bar", "baz", "method", "name", "method_name"}
+# 新前端统一桥的写法：`api()?.policy_pre?.(...)`，可选链把 `.名字(` 拆成了 `?.名字?.(`，
+# 旧的 LOOSE 正则匹配不到，会把活着的接口误判成死面（policy_pre/after/round 就被误判过）。
+OPT_CALL = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\?\.\s*\(")
 
 
 def exposed_names():
@@ -139,6 +142,10 @@ def scan_frontend(backend):
             for m in CALL_IDX.finditer(line):
                 calls.setdefault(m.group(1), []).append([rel, i])
         for m in LOOSE.finditer(txt):
+            nm = m.group(1)
+            if nm in backend:
+                referenced.add(nm)
+        for m in OPT_CALL.finditer(txt):
             nm = m.group(1)
             if nm in backend:
                 referenced.add(nm)
