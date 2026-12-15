@@ -7,6 +7,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
+        ('tests/probes', 'tests/probes'),
         ('大肥鱼AI.html', '.'),
         ('ds图片', 'ds图片'),
     ],

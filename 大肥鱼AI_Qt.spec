@@ -6,6 +6,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[("ds图片", "ds图片")],
+        ('tests/probes', 'tests/probes'),
     hiddenimports=[
         "dfy_core",
         "edge_tts",
