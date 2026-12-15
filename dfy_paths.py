@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""全仓唯一的路径来源（D 包第一层）。
+
+背景
+----
+改之前，同一个"数据目录"在代码里有三种算法：
+
+    主文件 L83/84/90:  os.environ.get("DFY_DATA_DIR") or r"D:\\本地部署大肥鱼环境\\data"
+    主文件 L971:      os.environ.get("DFY_DATA_DIR") or <源码目录>/data
+    主文件 L5085:     os.environ.get("DFY_DATA_DIR") or <源码目录>/data
+
+环境变量在的时候它们一致；**不在的时候就分裂了**——聊天记录、记忆、设置跑去一个早就
+不存在的 `D:\\本地部署大肥鱼环境\\data`，知识库和另几处却落在源码目录的 `data`。
+用户看到的现象是"换台机器/重装后记忆没了、设置全空"，而且不报错。
+
+这里把解析规则收敛成一处，顺序固定、可打印、可测试：
+
+    1. 环境变量 DFY_DATA_DIR / DFY_CACHE_DIR（部署脚本、桌宠、QQ 桥接都靠它对齐）
+    2. 打包运行时（sys.frozen）：exe 同目录的 data / cache
+    3. 源码运行：源码目录的 data / cache
+
+只认这三种。原来那条指向 `D:\\本地部署大肥鱼环境` 的兜底**删掉**——过期路径不该
+作为默认值存在，出错要出在明处。
+
+命令行：
+
+    python dfy_paths.py            # 打印当前解析结果
+    python dfy_paths.py --check     # 扫描全仓硬编码盘符，与基线比对（D 包进度表）
+"""
+import json
+import os
+import re
+import sys
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CHECK_BASELINE = os.path.join(BASE, "docs", "paths_baseline.json")
+
+# 明显过期、不该再出现的路径片段
+STALE = ("本地部署大肥鱼环境", "D:\\大肥鱼缓存")
+
+DRIVE_LITERAL = re.compile(r"""['"]([A-Za-z]:[\\/]{1,2}[^'"]{2,80})['"]""")
+SKIP_DIRS = {".git", "venv", "__pycache__", "node_modules", "dist", "build",
+             ".dfy-tmp", "tests", "models", "ds图片"}
+
+
+def src_dir():
+    """源码/安装目录：打包后是 _MEIPASS，源码运行是本文件所在目录。"""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    return BASE
+
+
+def app_dir():
+    """程序可执行体所在目录（打包后是 exe 目录，源码运行同 src_dir）。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return BASE
+
+
+def frozen():
+    return bool(getattr(sys, "frozen", False))
+
+
+def _resolve(env_name, sub, frozen_dir=None):
+    v = os.environ.get(env_name)
+    if v:
+        return os.path.abspath(v)
+    if frozen():
+        return os.path.join(frozen_dir or app_dir(), sub)
+    return os.path.join(BASE, sub)
+
+
+def data_dir():
+    """聊天记录、记忆、设置、插件状态都落这儿。"""
+    return _resolve("DFY_DATA_DIR", "data")
+
+
+def cache_dir():
+    """日志、截图、探针输出、临时文件。"""
+    return _resolve("DFY_CACHE_DIR", "cache")
+
+
+def models_dir():
+    return _resolve("DFY_MODELS_DIR", "models")
+
+
+def ensure(path):
+    """确保目录存在；建不了就返回原路径（由调用方决定要不要硬失败）。"""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        pass
+    return path
+
+
+def settings_file():
+    # 打包后与 Qt 版共用 data\settings.json；源码模式沿用历史位置 ds图片\settings.json
+    if frozen():
+        return os.path.join(data_dir(), "settings.json")
+    return os.path.join(BASE, "ds图片", "settings.json")
+
+
+def chats_file():
+    return os.path.join(data_dir(), "chats.json")
+
+
+def memory_file():
+    return os.path.join(data_dir(), "memory.json")
+
+
+def mood_file():
+    """情绪状态由 mood_watcher 写在记忆文件旁边。"""
+    return os.path.join(data_dir(), "mood.json")
+
+
+def kb_dir():
+    return os.path.join(data_dir(), "library")
+
+
+def avatar_file():
+    return os.path.join(data_dir() if frozen() else os.path.join(BASE, "ds图片"),
+                        "user_avatar.jpg")
+
+
+def wv2_profile():
+    """WebView2 的独立用户数据目录（缓存/登录态都在里面，换目录等于换浏览器身份）。"""
+    return _resolve("DFY_WV2_PROFILE", os.path.join("cache", "wv2_profile"))
+
+
+def describe():
+    return {
+        "frozen": frozen(),
+        "src": src_dir(),
+        "app": app_dir(),
+        "data": data_dir(),
+        "cache": cache_dir(),
+        "models": models_dir(),
+        "settings": settings_file(),
+        "from_env": {k: os.environ.get(k) for k in
+                     ("DFY_DATA_DIR", "DFY_CACHE_DIR", "DFY_MODELS_DIR") if os.environ.get(k)},
+    }
+
+
+# ---------------------------------------------------------------- D 包进度检查
+def scan_hardcoded(root=None):
+    """扫全仓带盘符的字符串字面量，返回 {相对路径: [片段...]}。"""
+    root = root or BASE
+    out = {}
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        for fn in files:
+            if not fn.endswith(".py"):
+                continue
+            path = os.path.join(base, fn)
+            try:
+                txt = open(path, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            hits = sorted({m.group(1) for m in DRIVE_LITERAL.finditer(txt)})
+            if hits:
+                out[os.path.relpath(path, root)] = hits
+    return out
+
+
+def check(root=None):
+    """与基线比对：只允许减少，不允许新增（新增即退出码 1）。"""
+    cur = scan_hardcoded(root)
+    total = sum(len(v) for v in cur.values())
+    stale = {k: [s for s in v if any(t in s for t in STALE)] for k, v in cur.items()}
+    stale = {k: v for k, v in stale.items() if v}
+    if not os.path.exists(CHECK_BASELINE):
+        os.makedirs(os.path.dirname(CHECK_BASELINE), exist_ok=True)
+        json.dump({"files": cur, "total": total},
+                  open(CHECK_BASELINE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        print("已建立基线：%d 个文件 / %d 处盘符字面量" % (len(cur), total))
+        return 0
+    base = json.load(open(CHECK_BASELINE, encoding="utf-8"))["files"]
+    added = {k: [s for s in v if s not in base.get(k, [])] for k, v in cur.items()}
+    added = {k: v for k, v in added.items() if v}
+    removed = sum(len(v) for v in base.values()) - total
+    print("当前：%d 个文件 / %d 处（基线 %d 处，净变化 %+d）"
+          % (len(cur), total, sum(len(v) for v in base.values()), -removed))
+    if stale:
+        print("含过期路径：")
+        for k, v in stale.items():
+            print("   %-28s %s" % (k, v))
+    if added:
+        print("新增硬编码（应改用 dfy_paths）：")
+        for k, v in added.items():
+            print("   %-28s %s" % (k, v))
+        return 1
+    print("没有新增硬编码盘符。")
+    return 0
+
+
+def _main(argv):
+    if "--check" in argv:
+        return check()
+    d = describe()
+    print("打包运行：%s" % d["frozen"])
+    print("源码目录：%s" % d["src"])
+    print("程序目录：%s" % d["app"])
+    print("数据目录：%s" % d["data"])
+    print("缓存目录：%s" % d["cache"])
+    print("模型目录：%s" % d["models"])
+    print("设置文件：%s" % d["settings"])
+    print("环境变量：%s" % (d["from_env"] or "（未设置，走默认）"))
+    for k in ("data", "cache"):
+        p = d[k]
+        print("  %s 存在：%s" % (p, os.path.isdir(p)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

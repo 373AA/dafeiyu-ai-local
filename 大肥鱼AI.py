@@ -80,14 +80,19 @@ if _dbg_port:
         pass
 
 
-chats_file = os.path.join(os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data", "chats.json")
-memory_file = os.path.join(os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data", "memory.json")
-cache_dir = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+# 路径只有一个来源：dfy_paths（D 包）。原来这里有三条不同的兜底值，其中
+# D:\本地部署大肥鱼环境\data 早就不存在了，环境变量一旦没设，聊天记录/记忆/设置
+# 就会静默落到那个空目录，用户看到的是"重装后记忆没了"却没有任何报错。
+import dfy_paths as _paths
+
+chats_file = _paths.chats_file()
+memory_file = _paths.memory_file()
+cache_dir = _paths.ensure(_paths.cache_dir())
 os.makedirs(cache_dir, exist_ok=True)
 
 # ===== 打包 exe 模式：ds图片 是临时解压目录（退出即删），可写文件全部改放 data 目录 =====
 FROZEN = getattr(sys, "frozen", False)
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
+DATA_DIR = _paths.ensure(_paths.data_dir())
 if FROZEN:
     os.makedirs(DATA_DIR, exist_ok=True)
     # 启动时把持久化的头像回填到解压目录，网页端预览才有图
@@ -968,7 +973,7 @@ def repo_search(query, engine="duckduckgo", model="qwen3:4b", history=None, forc
     out["detail"] = "找到 %d 条结果" % len(res)
     return out
 
-kb_dir = os.path.join(os.environ.get("DFY_DATA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"), "library")
+kb_dir = _paths.kb_dir()
 
 
 def kb_search(query):
@@ -5080,10 +5085,9 @@ def _boot_cron():
 
 
 def log_ui_error(kind, message, detail=""):
-    """前端未捕获异常落盘：G:\\dafeiyu\\logs\\ui-error.log（不阻塞、不抛错）。"""
+    """前端未捕获异常落盘：<数据目录同级>/logs/ui-error.log（不阻塞、不抛错）。"""
     try:
-        data = os.environ.get("DFY_DATA_DIR") or os.path.join(base, "data")
-        logdir = os.path.join(os.path.dirname(os.path.abspath(data.rstrip("\\/"))), "logs")
+        logdir = os.path.join(os.path.dirname(os.path.abspath(_paths.data_dir().rstrip("\\/"))), "logs")
         os.makedirs(logdir, exist_ok=True)
         line = "%s [%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), kind, str(message)[:2000])
         if detail:
@@ -6444,7 +6448,7 @@ try:
 except Exception as _e:
     import traceback as _tb
     try:
-        with open(r"D:\大肥鱼缓存\qzone.log", "a", encoding="utf-8") as _f:
+        with open(os.path.join(cache_dir, "qzone.log"), "a", encoding="utf-8") as _f:
             _f.write("[%s][ERROR] 定时器启动失败：%r\n%s\n" % (
                 time.strftime("%H:%M:%S"), _e, _tb.format_exc()))
     except Exception:
@@ -6571,12 +6575,13 @@ except Exception as _e:
 # http_server=True：把本地页面用 127.0.0.1 上的内置服务发出去（见上方注释）。
 # 万一端口/服务出问题，退回原来的起法，保证界面一定打得开。
 _fallback_file = "file:///" + html_path.replace(os.sep, "/")
+_wv2_profile = _paths.ensure(_paths.wv2_profile())
 try:
-    webview.start(http_server=True, storage_path=os.environ.get("DFY_WV2_PROFILE") or "D:\\大肥鱼缓存\\wv2_profile")
+    webview.start(http_server=True, storage_path=_wv2_profile)
 except Exception as _e:
     print("[webview] http 模式启动失败，回退 file://：%r" % (_e,))
     try:
         window.load_url(_fallback_file)
     except Exception:
         pass
-    webview.start(storage_path=os.environ.get("DFY_WV2_PROFILE") or "D:\\大肥鱼缓存\\wv2_profile")
+    webview.start(storage_path=_wv2_profile)

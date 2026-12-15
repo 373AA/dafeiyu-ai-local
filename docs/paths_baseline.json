@@ -1,0 +1,449 @@
+{
+ "files": {
+  "cloud_proxy.py": [
+   "D:\\大肥鱼缓存\\_proxy_dbg.log",
+   "G:\\dafeiyu\\logs\\proxy-tools.log"
+  ],
+  "dfy_apicfg.py": [
+   "G:\\dafeiyu\\data"
+  ],
+  "dfy_buddy.py": [
+   "D:\\DeepBuddy",
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\pythonw.exe"
+  ],
+  "dfy_companion.py": [
+   "G:\\dafeiyu\\cache",
+   "G:\\dafeiyu\\data"
+  ],
+  "dfy_core.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data",
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\python.exe",
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\pythonw.exe",
+   "D:\\本地部署大肥鱼环境\\知识库"
+  ],
+  "dfy_dsh.py": [
+   "D:\\hindsight-server\\config\\coding-agent.json",
+   "D:\\大肥鱼AI\\ds图片\\settings.json",
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data",
+   "E:\\DSH-home"
+  ],
+  "dfy_dshsdk.py": [
+   "G:/dafeiyu/data/engine/resources/runtime/primary-runtime",
+   "G:\\dafeiyu\\bin",
+   "G:\\dafeiyu\\skills"
+  ],
+  "dfy_dshui.py": [
+   "C:\\Program Files\\nodejs\\node.exe",
+   "G:\\dafeiyu\\node\\node.exe"
+  ],
+  "dfy_dshwork.py": [
+   "C:\\Program Files\\nodejs\\node.exe",
+   "G:\\dafeiyu\\bin",
+   "G:\\dafeiyu\\bun\\bun-windows-x64\\bun.exe",
+   "G:\\dafeiyu\\data"
+  ],
+  "dfy_dsh_doctor.py": [
+   "C:\\Program Files\\Clash Verge\\clash-verge.exe",
+   "D:\\dfy-rt",
+   "G:\\dafeiyu\\pnpm-store"
+  ],
+  "dfy_dsh_unify.py": [
+   "D:\\本地部署大肥鱼环境\\dsh"
+  ],
+  "dfy_engine.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境"
+  ],
+  "dfy_engine_bootstrap.py": [
+   "D:\\本地部署大肥鱼环境\\data",
+   "D:\\本地部署大肥鱼环境\\engine"
+  ],
+  "dfy_market.py": [
+   "D:\\nodejs\\node.exe",
+   "D:\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+   "D:\\nodejs\\npm.cmd",
+   "D:\\本地部署大肥鱼环境\\data",
+   "D:\\本地部署大肥鱼环境\\engine",
+   "E:\\DSH-home",
+   "G:\\dafeiyu\\pnpm-store",
+   "G:\\dafeiyu\\skills"
+  ],
+  "dfy_market_ui.py": [
+   "D:\\大肥鱼缓存"
+  ],
+  "dfy_models.py": [
+   "G:\\dafeiyu\\data"
+  ],
+  "dfy_paths.py": [
+   "D:\\\\大肥鱼缓存",
+   "D:\\\\本地部署大肥鱼环境\\\\data"
+  ],
+  "dfy_qzone.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data"
+  ],
+  "dfy_regress_round.py": [
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\node\\bin\\node.exe"
+  ],
+  "dfy_rvc_worker.py": [
+   "D:\\\\…wav",
+   "E:\\Applio"
+  ],
+  "dfy_sampling_proxy.py": [
+   "G:\\dafeiyu\\cache",
+   "G:\\dafeiyu\\data"
+  ],
+  "dfy_search.py": [
+   "E:\\doubaozhuangyong\\tools\\dev-sites\\sites.json"
+  ],
+  "dfy_smallsvc.py": [
+   "D:\\002\\llama.cpp-cuda12.4",
+   "G:\\dafeiyu\\cache"
+  ],
+  "dfy_sovits.py": [
+   "D:\\大肥鱼缓存",
+   "G:\\GPT-SoVITS-v2pro-20250604-nvidia50",
+   "G:\\dafeiyu\\models\\gptsovits\\olivia"
+  ],
+  "dfy_tools.py": [
+   "G:\\dafeiyu\\cache"
+  ],
+  "dfy_voice.py": [
+   "D:\\大肥鱼缓存",
+   "E:\\Applio",
+   "E:\\Applio\\env\\python.exe"
+  ],
+  "dfy_voice_profiles.py": [
+   "G:\\dafeiyu\\data",
+   "G:\\dafeiyu\\models\\gptsovits\\olivia"
+  ],
+  "dsh_after_restart_check.py": [
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼缓存"
+  ],
+  "llm_params.py": [
+   "D:\\本地部署大肥鱼环境\\data\\settings.json"
+  ],
+  "mood_engine.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data"
+  ],
+  "pet_mutter_watcher.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data"
+  ],
+  "qq_autoboot.py": [
+   "D:/大肥鱼AI",
+   "D:/大肥鱼AI/ds图片/settings.json",
+   "D:/大肥鱼缓存/_auto_qq.log"
+  ],
+  "qq_bridge.py": [
+   "D:/大肥鱼缓存/_qq_post_debug.log",
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\data"
+  ],
+  "qq_launcher.py": [
+   "D:\\NapCat",
+   "D:\\QQ\\QQ.exe",
+   "D:\\大肥鱼缓存"
+  ],
+  "web_client.py": [
+   "D:\\本地部署大肥鱼环境\\data"
+  ],
+  "大肥鱼AI.py": [
+   "D:\\大肥鱼QQ\\auto_start.flag",
+   "G:\\dafeiyu\\cache",
+   "G:\\dafeiyu\\proxy\\cloud_proxy.py"
+  ],
+  "packaging\\dfy_paths.py": [
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境"
+  ],
+  "packaging\\patch_paths.py": [
+   "D:\\\\DeepBuddy",
+   "D:\\\\NapCat",
+   "D:\\\\QQ\\\\QQ.exe",
+   "D:\\\\\\\\大肥鱼缓存\\\\\\\\wv2_profile",
+   "D:\\\\大肥鱼AI\\\\dsh_host",
+   "D:\\\\大肥鱼AI\\\\ds图片\\\\settings.json",
+   "D:\\\\大肥鱼缓存",
+   "D:\\\\大肥鱼缓存\\\\_proxy_dbg.log",
+   "D:\\\\大肥鱼缓存\\\\dsh_market",
+   "D:\\\\大肥鱼缓存\\\\qzone.log",
+   "D:\\\\大肥鱼缓存\\\\qzone_hist.json",
+   "D:\\\\大肥鱼缓存\\\\qzone_state.json",
+   "D:\\\\本地部署大肥鱼环境\\\\data",
+   "D:\\\\本地部署大肥鱼环境\\\\data\\\\memory.json",
+   "D:\\\\本地部署大肥鱼环境\\\\data\\\\plugins\\\\nekowhale_stickers",
+   "D:\\\\本地部署大肥鱼环境\\\\data\\\\plugins\\\\nekowhale_stickers\\\\gif",
+   "D:\\\\本地部署大肥鱼环境\\\\data\\\\plugins\\\\nekowhale_stickers\\\\index.json",
+   "D:\\\\本地部署大肥鱼环境\\\\data\\\\settings.json",
+   "D:\\\\本地部署大肥鱼环境\\\\dsh",
+   "D:\\\\本地部署大肥鱼环境\\\\venv312\\\\Scripts\\\\python.exe",
+   "D:\\\\本地部署大肥鱼环境\\\\venv312\\\\Scripts\\\\pythonw.exe",
+   "D:\\\\本地部署大肥鱼环境\\\\知识库",
+   "E:\\\\DSH-home",
+   "E:\\\\DSH-home\\\\profiles\\\\desktop",
+   "E:\\dfy_build\\app"
+  ],
+  "pet_repo\\dsh-pet-indesktop-main\\pet\\autostart.py": [
+   "C:\\\\path\\\\to\\\\app.exe",
+   "C:\\\\path\\\\to\\\\dir"
+  ],
+  "pet_repo\\dsh-pet-indesktop-main\\pet\\harness_launcher.py": [
+   "C:\\\\...\\\\DeepSeek Harness.exe"
+  ],
+  "pet_repo\\dsh-pet-indesktop-main\\pet\\music\\players.py": [
+   "C:/Program Files",
+   "C:/Program Files (x86)",
+   "C:/Users/%s/AppData/Local",
+   "C:/Users/%s/AppData/Roaming"
+  ],
+  "plugins\\qq_zone.py": [
+   "D:/xx.gif",
+   "D:\\本地部署大肥鱼环境\\data\\memory.json",
+   "D:\\本地部署大肥鱼环境\\data\\plugins\\nekowhale_stickers"
+  ],
+  "plugins\\skill_gateway.py": [
+   "G:\\dafeiyu\\data\\skill_stats.jsonl",
+   "G:\\dafeiyu\\data\\skill_triggers.json",
+   "G:\\dafeiyu\\skills"
+  ],
+  "plugins\\soul_md.py": [
+   "D:\\本地部署大肥鱼环境\\data\\memory.json",
+   "G:\\dafeiyu\\data\\memory.json"
+  ],
+  "probes\\probe_f31_ppt_docx.py": [
+   "G:\\dafeiyu\\cache\\probe-f31"
+  ],
+  "probes\\probe_f34_fill_via_sdk.py": [
+   "G:\\dafeiyu\\cache\\probe-f34",
+   "G:\\dafeiyu\\data\\pdf-kit"
+  ],
+  "probes\\probe_f34_pdf_form.py": [
+   "G:\\dafeiyu\\cache\\probe-f34",
+   "G:\\dafeiyu\\data\\pdf-kit"
+  ],
+  "probes\\probe_f35_robust.py": [
+   "G:\\dafeiyu\\cache\\probe-f35"
+  ],
+  "qqbot_core\\qqbot.py": [
+   "D:/大肥鱼缓存/tts",
+   "D:\\NapCat",
+   "D:\\NapCat\\**\\*%s",
+   "D:\\NapCat\\cache",
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\plugins",
+   "D:\\大肥鱼缓存",
+   "D:\\本地部署大肥鱼环境\\**\\*%s",
+   "D:\\本地部署大肥鱼环境\\data",
+   "G:\\dafeiyu\\data"
+  ],
+  "qqbot_core\\qq_memory.py": [
+   "D:\\大肥鱼AI\\ds图片\\settings.json",
+   "D:\\大肥鱼缓存\\qq_memory"
+  ],
+  "tools\\bind_dfyweb_to_desktop.py": [
+   "D:\\大肥鱼AI\\dsh_web\\node_modules",
+   "D:\\本地部署大肥鱼环境\\dsh"
+  ],
+  "tools\\build_skill_inventory.py": [
+   "G:\\dafeiyu\\cache\\plugin-stage2\\node_modules",
+   "G:\\dafeiyu\\skills"
+  ],
+  "tools\\build_sticker_index.py": [
+   "G:\\dafeiyu\\data"
+  ],
+  "tools\\check_html_js.py": [
+   "D:\\大肥鱼AI\\大肥鱼AI.html"
+  ],
+  "tools\\check_skill_plan.py": [
+   "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local",
+   "E:\\doubaozhuangyong\\dafeiyu\\web",
+   "G:\\dafeiyu\\cache\\skillprobe.py",
+   "G:\\dafeiyu\\cache\\verify.ps1",
+   "G:\\dafeiyu\\dsh_web_nm\\node_modules\\@deepseek-ai\\libreoffice-kit\\lib\\cli.js",
+   "G:\\dafeiyu\\skills"
+  ],
+  "tools\\click_dropdown.py": [
+   "D:\\大肥鱼AI\\design-source\\verify\\deepbuddy_dropdown.png"
+  ],
+  "tools\\ctx_probe_proxy.py": [
+   "G:\\dafeiyu\\cache"
+  ],
+  "tools\\diag_hub.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\大肥鱼AI\\大肥鱼AI.html",
+   "D:\\大肥鱼缓存\\_hub_diag_profile"
+  ],
+  "tools\\make_dfyweb_profile.py": [
+   "D:\\大肥鱼AI\\dsh_web\\node_modules",
+   "D:\\本地部署大肥鱼环境\\dsh"
+  ],
+  "tools\\make_oldsim.py": [
+   "D:\\大肥鱼AI\\大肥鱼AI.html",
+   "D:\\大肥鱼缓存\\_hub_oldsim.html"
+  ],
+  "tools\\pack_engine.py": [
+   "C:\\Windows\\system32\\tar.exe",
+   "D:\\\\本地部署大肥鱼环境\\\\engine"
+  ],
+  "tools\\probe_hub.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\大肥鱼AI\\大肥鱼AI.html",
+   "D:\\大肥鱼缓存\\_hub_probe_profile"
+  ],
+  "tools\\probe_zhipu_free.py": [
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\_zhipu_free_probe.json"
+  ],
+  "tools\\probe_zhipu_models.py": [
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\_zhipu_probe.json"
+  ],
+  "tools\\publish_engine.py": [
+   "D:\\\\大肥鱼缓存\\\\engine_dist",
+   "D:\\大肥鱼AI\\packaging\\engine_manifest_url.txt"
+  ],
+  "tools\\register_missing_pkgs.py": [
+   "D:\\本地部署大肥鱼环境\\dsh\\profiles\\desktop\\package.json"
+  ],
+  "tools\\render_deepbuddy_models.py": [
+   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+   "D:\\DeepBuddy\\ui.html",
+   "D:\\大肥鱼AI\\_dd_render.html",
+   "D:\\大肥鱼AI\\design-source\\verify"
+  ],
+  "tools\\shot_window.py": [
+   "D:\\大肥鱼AI\\design-source\\verify\\deepbuddy.png"
+  ],
+  "tools\\slim_dfyweb_to_ui.py": [
+   "D:\\本地部署大肥鱼环境\\dsh"
+  ],
+  "tools\\sync_skills.py": [
+   "G:\\dafeiyu\\skills"
+  ],
+  "tools\\test_api_wiring.py": [
+   "D:\\大肥鱼AI\\plugins",
+   "D:\\大肥鱼AI\\大肥鱼AI.html",
+   "D:\\大肥鱼AI\\大肥鱼AI.py"
+  ],
+  "tools\\test_deepbuddy_autoclaw.py": [
+   "C:\\Users\\x\\.aws\\config",
+   "C:\\Users\\x\\.gnupg\\pubring.gpg",
+   "C:\\Users\\x\\.ssh",
+   "C:\\Users\\x\\.ssh\\id_rsa",
+   "C:\\Users\\x\\secrets.pem",
+   "D:\\DeepBuddy",
+   "D:\\proj\\.env",
+   "D:\\proj\\apikey.txt",
+   "D:\\proj\\readme.txt",
+   "D:\\proj\\tokenizer.py"
+  ],
+  "tools\\test_deepbuddy_cloud.py": [
+   "D:\\DeepBuddy"
+  ],
+  "tools\\test_deepbuddy_vendors.py": [
+   "D:\\DeepBuddy",
+   "D:\\大肥鱼AI"
+  ],
+  "tools\\test_doctor_gate.py": [
+   "D:\\大肥鱼AI"
+  ],
+  "tools\\test_dsh_ui_entry.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\大肥鱼AI\\大肥鱼AI.html"
+  ],
+  "tools\\test_dsh_ui_lifecycle.py": [
+   "D:\\大肥鱼AI"
+  ],
+  "tools\\test_engine_bootstrap.py": [
+   "C:\\Windows\\system32\\tar.exe",
+   "D:\\\\大肥鱼缓存",
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼缓存\\engine_dist",
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\python.exe"
+  ],
+  "tools\\test_engine_integration.py": [
+   "D:\\__no_engine_here__",
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\packaging",
+   "Z:\\__no_home__\\dsh"
+  ],
+  "tools\\test_engine_web.py": [
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\dfy_dsh.py",
+   "D:\\大肥鱼AI\\dfy_engine.py",
+   "D:\\大肥鱼AI\\dfy_market.py",
+   "D:\\大肥鱼AI\\packaging"
+  ],
+  "tools\\test_hub_realdata.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\大肥鱼AI\\大肥鱼AI.html",
+   "D:\\大肥鱼缓存\\_real_plugin_list.json"
+  ],
+  "tools\\test_mcp.py": [
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\python.exe"
+  ],
+  "tools\\test_plugin_hub.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\大肥鱼AI\\大肥鱼AI.html"
+  ],
+  "tools\\test_plugin_loader.py": [
+   "D:\\本地部署大肥鱼环境\\venv312\\Scripts\\python.exe"
+  ],
+  "tools\\test_schemastery_shim.py": [
+   "D:\\大肥鱼AI\\dsh_host\\node_modules\\@deepseek-ai\\schemastery\\index.js",
+   "D:\\本地部署大肥鱼环境\\dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\node\\bin\\node.exe",
+   "D:\\本地部署大肥鱼环境\\dsh\\profiles\\desktop\\node_modules"
+  ],
+  "tools\\test_sticker_ignore.py": [
+   "D:\\大肥鱼AI\\qqbot_core",
+   "D:\\大肥鱼AI\\qqbot_core\\qqbot.py"
+  ],
+  "tools\\test_switch_cloud_model.py": [
+   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+   "D:\\大肥鱼AI\\_sw_test.html",
+   "D:\\大肥鱼AI\\cloud_config.json",
+   "D:\\大肥鱼AI\\大肥鱼AI.html"
+  ],
+  "tools\\test_vendor_live.py": [
+   "D:\\DeepBuddy"
+  ],
+  "tools\\test_voice_kurena.py": [
+   "D:\\大肥鱼AI"
+  ],
+  "tools\\test_voice_route.py": [
+   "D:\\\\fake\\\\kurena.wav",
+   "D:\\大肥鱼AI\\大肥鱼AI.py"
+  ],
+  "tools\\test_voice_ui.py": [
+   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+   "D:\\\\\\\\大肥鱼缓存\\\\\\\\voice\\\\\\\\preview.wav",
+   "D:\\大肥鱼AI\\大肥鱼AI.html"
+  ],
+  "tools\\test_zhipu_e2e.py": [
+   "D:\\DeepBuddy\\deepbuddy.py",
+   "D:\\大肥鱼AI",
+   "D:\\大肥鱼AI\\tools\\test_deepbuddy_cloud.py"
+  ],
+  "tools\\_bench_rvc.py": [
+   "D:\\大肥鱼缓存\\rvc_test\\base.wav",
+   "D:\\大肥鱼缓存\\rvc_test\\bench%d.wav",
+   "D:\\大肥鱼缓存\\rvc_test\\bench_idx0.wav",
+   "E:\\Applio",
+   "E:\\Applio\\logs\\Kiriziki Kurena 2.0\\Kiriziki Kurena 2.0.index",
+   "E:\\Applio\\logs\\Kiriziki Kurena 2.0\\Kiriziki Kurena 2.0.pth"
+  ],
+  "tools\\_t_sync.py": [
+   "D:\\大肥鱼AI"
+  ]
+ },
+ "total": 256
+}
