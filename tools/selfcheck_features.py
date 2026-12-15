@@ -263,10 +263,11 @@ def c_chat():
     am = api_base.active_main()
     if am.get("mode") == "local" and not port_open(8090):
         raise Skip("主模型 8090(Basalt) 没起，整条对话链无法实测")
-    u = api_base.url("/api/chat")
+    u, wire = api_base.chat_target(am["model"])
     note = ""
     if port_open(11435) and not _PRE_PROXY:
-        note = "（注：11435 是本次自检被 api_base 自动拉起的）"
+        note = "（注：11435 是本次自检被自动拉起的）"
+    assert "8090" in u or wire != "openai", "本地模式没走直连：%s(%s)" % (u, wire)
     body = {"model": am["model"],
             "messages": [{"role": "user", "content": "只回两个字：在的"}],
             "stream": False,
@@ -278,8 +279,8 @@ def c_chat():
     if not txt and msg.get("thinking"):
         raise AssertionError("只出思考没出正文（thinking 吃光了预算）：%r" % msg["thinking"][:60])
     assert txt, "模型回空（url=%s）" % u
-    host = u.split("/api/")[0].replace("http://127.0.0.1:", "")
-    return "%s 经 :%s 回 %r（%.1fs）%s" % (am["model"], host, txt[:20], ms / 1000, note)
+    host = u.split("/v1/")[0].split("/api/")[0].replace("http://127.0.0.1:", "")
+    return "%s 经 :%s（%s 线）回 %r（%.1fs）%s" % (am["model"], host, wire, txt[:20], ms / 1000, note)
 
 
 def main():

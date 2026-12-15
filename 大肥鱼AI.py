@@ -864,12 +864,10 @@ def _ollama_chat_once(messages, model, timeout=30, num_predict=32, think=None):
     payload = llm_params.payload(model, messages, stream=False,
                                  num_predict=num_predict, temperature=0,
                                  think=think)
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(api_base.url("/api/chat"), data=data,
-                                 headers={"Content-Type": "application/json"})
-    with _LOCAL_OPENER.open(req, timeout=timeout) as r:
-        out = json.loads(r.read().decode("utf-8"))
-    msg = out.get("message") or {}
+    # 走传输层：本地 Basalt 会自动直连 8090（OpenAI 线），其它仍走 /api/chat；
+    # 两种线的 message 都在 chat_once 里归一化（含 thinking 兜底要用到它）。
+    _u = api_base.chat_target(model)[0]
+    msg = _dfy_llm.chat_once(_u, payload, timeout=timeout, opener=_LOCAL_OPENER) or {}
     content = (msg.get("content") or "").strip()
     thinking = (msg.get("thinking") or "").strip()
     # 正文优先。以前是"正文 + 思考"直接拼起来，思考一多就把 JSON/命令冲烂了；
@@ -1288,6 +1286,8 @@ def _wb_chat_stream(sys_p, user_msg, img_b64, json_mode, deadline):
     if json_mode:
         body["format"] = "json"
     data = json.dumps(body).encode("utf-8")
+    # 这个模型点名在 Ollama 侧（qwen3-vl:2b），不是 Basalt，所以固定走 /api/chat，
+    # 不能套 chat_target()：8090 上没有这个模型。
     req = urllib.request.Request(api_base.url("/api/chat"), data=data,
                                  headers={"Content-Type": "application/json"})
     parts = []
@@ -3348,19 +3348,18 @@ def cloud_test():
     am = api_base.active_main(c)
     if not am.get("model"):
         return {"ok": False, "msg": "当前模式还没选模型"}
-    _ensure_proxy()
+    if am["mode"] != "local":
+        # 只有云端才需要 11435 那层翻译；本地 Basalt 走 chat_target() 直连 8090
+        _ensure_proxy()
     body = llm_params.payload(am["model"],
                               [{"role": "user", "content": "hi"}],
                               stream=False, num_predict=8)
     if am["mode"] == "local":
         body["_dfy_local_base"] = am["base_url"]
     try:
-        req = urllib.request.Request(
-            api_base.url("/api/chat"), json.dumps(body).encode("utf-8"),
-            {"Content-Type": "application/json"})
-        with api_base.opener().open(req, timeout=45) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        reply = (d.get("message") or {}).get("content", "")
+        _u = api_base.chat_target(am["model"], c)[0]
+        msg = _dfy_llm.chat_once(_u, body, timeout=45, opener=api_base.opener()) or {}
+        reply = msg.get("content", "") or msg.get("thinking", "")
         return {"ok": True, "reply": reply[:120], "model": am["model"], "mode": am["mode"]}
     except urllib.error.HTTPError as e:
         # 代理已经把错误翻成人话了，直接从响应体里取，别只显示 "HTTP Error 502"
@@ -4976,13 +4975,17 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
             if _out:
                 return _out
     mdl = model or load_setting("model") or "qwen3:8b"
+    # 与 agent_send 同一套：本地模式下对齐到 8090 真正加载的档位
+    mdl = api_base.normalize_model(mdl) or mdl
     allowed = set(allow or [])
 
     def chat(msgs, tools):
         body = llm_params.payload(mdl, msgs, stream=False, num_predict=1200)
         if tools:
             body["tools"] = tools
-        return _dfy_llm.chat_once(api_base.url("/api/chat"), body, timeout=180,
+        # 本地 Basalt 直连 8090/v1/chat/completions，不再经 11435 翻译
+        _u = api_base.chat_target(mdl)[0]
+        return _dfy_llm.chat_once(_u, body, timeout=180,
                                   opener=_LOCAL_OPENER)
 
     def ask(name, args):
@@ -5257,6 +5260,7 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
                                  "autoroute": _out.get("autoroute")})
             return _out
     mdl = model or load_setting("model") or "qwen3:8b"
+    mdl = api_base.normalize_model(mdl) or mdl
     allowed = set(allow or [])
     o = dict(opts or {}) if isinstance(opts, dict) else {}
     _np = int(o.pop("num_predict", 1200) or 1200)
@@ -5276,8 +5280,10 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
             m["ms"] = int((time.time() - t0) * 1000)
             _agent_push("meta", m)
 
-        # HTTP 与 NDJSON 解析都在 dfy_llm 里；这里只管参数和事件推送
-        _u = api_base.url("/api/chat")
+        # HTTP 与协议解析都在 dfy_llm 里；这里只管参数和事件推送。
+        # 本地 Basalt → 8090/v1/chat/completions（OpenAI 线，直连）；
+        # 云端或 Ollama 模型 → 仍走 /api/chat。
+        _u = api_base.chat_target(mdl)[0]
         try:
             return _dfy_llm.chat_stream(_u, body, timeout=300,
                                         opener=_LOCAL_OPENER, on_delta=on_delta,

@@ -147,8 +147,9 @@ def save_config(c):
     return old
 
 
-def enabled():
-    return bool(config().get("enabled"))
+def enabled(c=None):
+    c = c if c is not None else config()
+    return bool(c.get("enabled"))
 
 
 def local_backend(c=None):
@@ -485,28 +486,23 @@ def proxy_alive(timeout=0.25):
 
 
 def base():
-    """当前该把请求打到哪里。
+    """当前该把请求打到哪里（给 Ollama 形状的接口用：/api/chat、/api/ps、/api/tags…）。
 
     云端开着但兼容代理没跑起来（开机自启时 pythonw 先启动、或者用户手动
     杀了代理窗口）时，**不能**把请求丢给一个没人听的端口——那样整个程序
     会变成"什么都发不出去，还退不回本地"。这里先尝试把代理拉起来，
     拉不起来才退回 11434，至少能说话，设置页会显示"代理未就绪"。
 
-    本地后端选了 llama.cpp 也一样：llama-server 只说 OpenAI 协议，
-    必须经 11435 翻译，所以同样走代理；llama.cpp 没起来就退回 Ollama 11434。
+    本地 Basalt 不走这条路：它只说 OpenAI 协议，主对话由 chat_target() 直接
+    连到 8090/v1，代理不再是必经之路，所以这里也不再ensure_proxy（拉起来也
+    只是白占一个进程）。剩下那些 Ollama 专有接口（/api/ps、/api/tags）在本地
+    模式下拿不到就按原有 try/except 走默认值。
     """
     if enabled():
         if proxy_alive():
             return PROXY_BASE
         if ensure_proxy():
             return PROXY_BASE
-        return LOCAL_BASE
-    if local_backend() == "llamacpp":
-        if not llamacpp_alive():
-            return LOCAL_BASE
-        if proxy_alive() or ensure_proxy():
-            return PROXY_BASE
-        return LOCAL_BASE
     return LOCAL_BASE
 
 
@@ -553,6 +549,75 @@ def url(path):
     if not path.startswith("/"):
         path = "/" + path
     return base() + path
+
+
+def is_basalt_model(model, c=None):
+    """这个模型名是不是本机 Basalt 在服务的（决定能不能直连 8090）。
+
+    规则故意简单：Ollama 的模型名一定带冒号（`qwen3-vl:2b`），Basalt 的不带
+    （`qwen4-quality` / `qwen4-speed`）。名字和实际档位对不上没关系——
+    `normalize_model()` 会问一次 8090 到底在服务哪个，再顶替过去。
+    """
+    name = str(model or "").strip()
+    if not name:
+        return True
+    if ":" in name:
+        return False
+    return True
+
+
+_SERVED = {"t": 0.0, "id": ""}
+
+
+def served_model(c=None, timeout=2.0):
+    """问 8090 现在实际在服务哪个模型（30 秒缓存）。
+
+    为什么不能只信配置：界面里选的 `qwen4-speed` 可能和 Basalt 当前加载的
+    档位（`quality`）不一致，直接把旧名字发过去就是 404。以服务端为准最省事。
+    """
+    now = time.time()
+    if now - _SERVED["t"] < 30 and _SERVED["id"]:
+        return _SERVED["id"]
+    try:
+        req = urllib.request.Request(llamacpp_url(c).rstrip("/") + "/models")
+        with _LOCAL_OPENER.open(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        mid = ((d.get("data") or [{}])[0] or {}).get("id") or ""
+    except Exception:
+        mid = ""
+    _SERVED.update(t=now, id=mid)
+    return mid
+
+
+def normalize_model(model=None, c=None):
+    """本地模式下把模型名对齐到 8090 真正在服务的那一个。
+
+    只处理"Basalt 族"（不带冒号的本地名）；`qwen3-vl:2b` 这种 Ollama 模型原样返回。
+    """
+    name = str(model or "").strip()
+    if local_backend(c) == "llamacpp" and not enabled(c) and is_basalt_model(name, c):
+        served = served_model(c)
+        if served:
+            return served
+    return name
+
+
+def chat_target(model=None, c=None):
+    """主对话该打到哪儿：返回 (url, wire)。
+
+    本地模式且 8090 在听 → 直连 `/v1/chat/completions`（OpenAI 线），
+    不再经 11435 翻译一层；云端模式或点名了 Ollama 模型 → 仍走 `url('/api/chat')`。
+
+    这就是"把 11435 从必经之路降级为按需件"的那一刀：只要模型属于 Basalt，
+    请求不碰代理。
+    """
+    c = c if c is not None else config()
+    if (local_backend(c) == "llamacpp"
+            and not enabled(c)
+            and is_basalt_model(model, c)
+            and llamacpp_alive()):
+        return llamacpp_url(c).rstrip("/") + "/chat/completions", "openai"
+    return url("/api/chat"), "ollama"
 
 
 def opener():
