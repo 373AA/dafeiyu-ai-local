@@ -1611,14 +1611,45 @@ def voice_profile_activate(pid):
 
 
 def gen_title(first_msg, model=None):
-    """给对话起个短标题。模型由 dfy_models 的 title 场景决定。"""
+    """给对话起个短标题。模型由 dfy_models 的 title 场景决定。
+
+    为什么不是「模型说啥就是啥」：实测 39 条真实首句，1.7B 平均 0.31s 就回来，
+    大部分比截断强；但遇到空串 / "？？" / "我" 这类没信息量的输入，它会自己编
+    （"科技发展"、"主题：科技"），还见过把问句当答案的（"劳动仲裁时效一般为1年。"）。
+    所以模型先出稿，再过 dfy_text_guard.title_ok 四道闸，不过就退回规则标题。
+    判断仍然交给模型，程序只负责拒绝明显胡说。
+    """
     try:
         import dfy_models as _dm
-        title = _dm.chat("title", [{"role": "user", "content": "用不超过8个字数概括这句话的主题，只输出标题：" + first_msg[:100]}])
-        title = (title or "").strip().strip('"').strip()
-        return title[:20] if title else first_msg[:20]
+        import dfy_text_guard as _g
+        t = _dm.chat("title", [{"role": "user",
+                                "content": "用不超过8个字数概括这句话的主题，只输出标题："
+                                           + (first_msg or "")[:100]}])
+        t = (t or "").strip().strip('"').strip()
+        picked, why = _g.check_title(t, first_msg)
+        if picked:
+            return picked[:20]
+        if t:
+            _title_log("模型标题被拒（%s）：%r <- %r" % (why, t, (first_msg or "")[:40]))
+    except Exception as e:
+        _title_log("模型标题失败（%s），用规则" % type(e).__name__)
+    try:
+        import dfy_text_guard as _g2
+        return _g2.rule_title(first_msg)
     except Exception:
-        return first_msg[:20]
+        return (first_msg or "新对话")[:20]
+
+
+def _title_log(msg):
+    """标题被拦/失败时记一行，出问题能查。只记不抛。"""
+    try:
+        p = os.path.join(os.environ.get("DFY_CACHE_DIR") or ".", "_title.log")
+        if os.path.getsize(p) > 512 * 1024 if os.path.exists(p) else False:
+            return
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%m-%d %H:%M"), msg))
+    except Exception:
+        pass
 
 def open_folder(path=None):
     try:

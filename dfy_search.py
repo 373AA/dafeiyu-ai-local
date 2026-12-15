@@ -39,6 +39,7 @@ import os
 import re
 import threading
 import time
+import time
 import urllib.parse
 import urllib.request
 
@@ -556,6 +557,9 @@ _EMB_CFG = _CFG.get("embed") or {}
 _LLM_URL = os.environ.get("DFY_REWRITE_URL") or "http://127.0.0.1:8090/v1/chat/completions"
 _LLM_MODEL = os.environ.get("DFY_REWRITE_MODEL") or "qwen4-quality"
 
+# 同句改写缓存：query -> (时间, 结果)。重复提问不该反复打模型（实测 1.28s/次）
+_REWRITE_MEM = {}
+
 _REWRITE_PROMPT = (
     "把用户问题改写成搜索引擎关键词，输出 2-5 个词，空格分隔。"
     "只用原句里的实体和动作，不要加同义词，不要加「新闻」「资讯」「最新」这类泛词，"
@@ -600,6 +604,10 @@ def rewrite_query(query, timeout=None):
     parts = [p for p in re.split(r"\s+", q) if p]
     if len(parts) >= 2 and len(q) <= 16:
         return ""
+    # 一小时内的同句改写结果直接复用：重复提问（"今天广州天气"）不该反复打模型
+    _hit = _REWRITE_MEM.get(q)
+    if _hit and time.time() - _hit[0] < 3600:
+        return _hit[1]
 
     out = ""
     try:
@@ -640,9 +648,21 @@ def rewrite_query(query, timeout=None):
         return ""
     if len(out) > 60:                 # 模型开始念经了，别用
         return ""
+    # 型号/版本号被压扁了（qwen3-vl:2b -> qwen3vl2b）：标点一删精确匹配就废了，
+    # 用程序把原样补回去，不指望小模型记住"别拆专有名词"。
+    try:
+        import dfy_text_guard as _g
+        _fixed = _g.keep_entities(out, q)
+        if _fixed:
+            out = _fixed
+    except Exception:
+        pass
     # 原句带时效意图就把时间词带回来，否则新闻源不会挂上
     if _is_timey(q) and not _is_timey(out):
         out += " 最新"
+    if len(_REWRITE_MEM) > 300:       # 别长住内存
+        _REWRITE_MEM.clear()
+    _REWRITE_MEM[q] = (time.time(), out)
     return out
 
 
