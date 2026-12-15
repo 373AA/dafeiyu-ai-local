@@ -1,0 +1,461 @@
+{
+  "generated_at": "2026-12-14 23:06:42",
+  "repo": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local",
+  "summary": {
+    "tools": 8,
+    "tools_tok": 842,
+    "plugins": 10,
+    "plugin_apis": 73,
+    "skills_total": 13,
+    "skill_cat_count": {
+      "office": 7,
+      "dsh-framework": 6,
+      "self": 0,
+      "third-party": 0
+    },
+    "skill_cat_tok": {
+      "office": 5505,
+      "dsh-framework": 8829,
+      "self": 0,
+      "third-party": 0
+    }
+  },
+  "tools": [
+    {
+      "id": "read_file",
+      "type": "tool",
+      "label": "读文件",
+      "level": "read",
+      "timeout": 20,
+      "tok": 88,
+      "params_chars": 144,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "list_dir",
+      "type": "tool",
+      "label": "列目录",
+      "level": "read",
+      "timeout": 20,
+      "tok": 86,
+      "params_chars": 97,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "web_search",
+      "type": "tool",
+      "label": "联网搜索",
+      "level": "read",
+      "timeout": 30,
+      "tok": 73,
+      "params_chars": 110,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "run_python",
+      "type": "tool",
+      "label": "跑代码",
+      "level": "exec",
+      "timeout": 40,
+      "tok": 84,
+      "params_chars": 117,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "memory_search",
+      "type": "tool",
+      "label": "查记忆",
+      "level": "read",
+      "timeout": 10,
+      "tok": 193,
+      "params_chars": 246,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "take_screenshot",
+      "type": "tool",
+      "label": "截屏",
+      "level": "read",
+      "timeout": 25,
+      "tok": 40,
+      "params_chars": 36,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "open_path",
+      "type": "tool",
+      "label": "打开",
+      "level": "write",
+      "timeout": 15,
+      "tok": 68,
+      "params_chars": 113,
+      "entry": "dfy_tools.py::TOOLS"
+    },
+    {
+      "id": "dsh_task",
+      "type": "tool",
+      "label": "派给工作区",
+      "level": "exec",
+      "timeout": 140,
+      "tok": 210,
+      "params_chars": 241,
+      "entry": "dfy_tools.py::TOOLS"
+    }
+  ],
+  "plugins": [
+    {
+      "id": "bili_pond",
+      "type": "plugin",
+      "name": "B站鱼塘",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "bili_status",
+        "bili_run",
+        "bili_round_status",
+        "bili_round",
+        "bili_report",
+        "bili_diary",
+        "bili_wall",
+        "bili_memory",
+        "bili_say",
+        "bili_seen",
+        "bili_config",
+        "bili_login_qr",
+        "bili_login_check",
+        "bili_tools",
+        "bili_bridge_restart"
+      ],
+      "entry": "plugins\\bili_pond.py",
+      "tok": 0
+    },
+    {
+      "id": "bili_whale",
+      "type": "plugin",
+      "name": "B站养鱼",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "whale_status",
+        "whale_config",
+        "whale_poll",
+        "whale_start",
+        "whale_stop",
+        "whale_dm",
+        "whale_send_dm",
+        "whale_scan",
+        "whale_reply",
+        "whale_unblock"
+      ],
+      "entry": "plugins\\bili_whale.py",
+      "tok": 0
+    },
+    {
+      "id": "deep_think",
+      "type": "plugin",
+      "name": "深度思考",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "deep_think_state",
+        "deep_think_set",
+        "deep_think_context"
+      ],
+      "entry": "plugins\\deep_think.py",
+      "tok": 0
+    },
+    {
+      "id": "feiyu_mood",
+      "type": "plugin",
+      "name": "鱼的心情",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "mood_get",
+        "mood_judge",
+        "mood_context",
+        "mood_timeline",
+        "mood_set_enabled",
+        "mood_reset"
+      ],
+      "entry": "plugins\\feiyu_mood.py",
+      "tok": 0
+    },
+    {
+      "id": "live_cast",
+      "type": "plugin",
+      "name": "大肥鱼直播",
+      "version": "0.1.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "live_start",
+        "live_stop",
+        "live_state",
+        "live_config",
+        "live_open_screen",
+        "live_say",
+        "live_voices",
+        "live_selftest"
+      ],
+      "entry": "plugins\\live_cast.py",
+      "tok": 0
+    },
+    {
+      "id": "nekowhale_stickers",
+      "type": "plugin",
+      "name": "大肥鱼表情包",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "sticker_search",
+        "sticker_local",
+        "sticker_hint",
+        "sticker_sync",
+        "sticker_stats",
+        "sticker_emotions",
+        "sticker_pick",
+        "sticker_resolve",
+        "sticker_browse"
+      ],
+      "entry": "plugins\\nekowhale_stickers.py",
+      "tok": 0
+    },
+    {
+      "id": "qq_chat",
+      "type": "plugin",
+      "name": "QQ 对话",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [],
+      "entry": "plugins\\qq_chat.py",
+      "tok": 0
+    },
+    {
+      "id": "qq_zone",
+      "type": "plugin",
+      "name": "QQ 空间",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "qq_zone_status",
+        "qq_zone_cfg",
+        "qq_zone_set_cfg",
+        "qq_zone_preview",
+        "qq_zone_publish",
+        "qq_zone_ai_publish",
+        "qq_zone_delete",
+        "qq_zone_stickers"
+      ],
+      "entry": "plugins\\qq_zone.py",
+      "tok": 0
+    },
+    {
+      "id": "soul_md",
+      "type": "plugin",
+      "name": "灵魂记忆",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "soul_get",
+        "soul_update",
+        "memory_append",
+        "memory_recall",
+        "soul_context",
+        "memory_list",
+        "memory_show",
+        "memory_forget",
+        "memory_sync"
+      ],
+      "entry": "plugins\\soul_md.py",
+      "tok": 0
+    },
+    {
+      "id": "speak_up",
+      "type": "plugin",
+      "name": "主动搭话",
+      "version": "1.0.0",
+      "depends": [],
+      "isolation": "thread",
+      "apis": [
+        "speak_up_get",
+        "speak_up_roll",
+        "speak_up_config",
+        "speak_up_note_spoke",
+        "speak_up_reset"
+      ],
+      "entry": "plugins\\speak_up.py",
+      "tok": 0
+    }
+  ],
+  "skills": [
+    {
+      "id": "agent-experience",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Use when writing or changing a model-facing tool definition (name, description, parameter schema, or its system-prompt section), and when designing skills, context loading, or multi-step workflows, to make information discoverable and use context efficiently.",
+      "when": "",
+      "lines": 20,
+      "tok_head": 85,
+      "tok_full": 524,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-agent-preset\\skills\\agent-experience\\SKILL.md"
+    },
+    {
+      "id": "cordis-composition-reference",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Use when writing or reading a Cordis bundle patch or agent preset for this harness and you need the Loader YAML dialect (insert, override by id, group, disabled, isolate, !!js) or the list of installable Harness plugin packages and what each provides.",
+      "when": "",
+      "lines": 30,
+      "tok_head": 83,
+      "tok_full": 702,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-agent-preset\\skills\\cordis-composition-reference\\SKILL.md"
+    },
+    {
+      "id": "cordis-plugin-development",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Use when designing, reviewing, adding, enabling, disabling, installing, configuring, or debugging a plugin, bundle, feature, page, panel, tool, or MCP connection in the current Harness profile, including a shipped plugin that is disabled by default, and for any visual object, decoration, or widget request that names no other destination, which means an installed UI plugin rendered in the Harness Web UI.",
+      "when": "",
+      "lines": 51,
+      "tok_head": 122,
+      "tok_full": 2037,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-agent-preset\\skills\\cordis-plugin-development\\SKILL.md"
+    },
+    {
+      "id": "editing-cordis-compositions",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Use when creating, changing, or validating an agent preset or other Cordis composition for this harness, including deciding host versus preset placement and checking that an authored preset mounts.",
+      "when": "",
+      "lines": 85,
+      "tok_head": 69,
+      "tok_full": 1435,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-agent-preset\\skills\\editing-cordis-compositions\\SKILL.md"
+    },
+    {
+      "id": "diagnose-windows-sandbox-acl",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Use on Windows for unexpected DSH sandbox access denials: workspace writes or listing fail, or an ordinarily readable path cannot be read. One bundled command inspects the path and every ancestor and repairs the ACL problems it proves in that same run. Expected confinement denials need no ACL repair.",
+      "when": "",
+      "lines": 64,
+      "tok_head": 95,
+      "tok_full": 1779,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-sandbox-windows-acl\\assets\\diagnose-windows-sandbox-acl\\SKILL.md"
+    },
+    {
+      "id": "office",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Create, edit, inspect, or convert Office documents, spreadsheets, presentations, and PDFs. Load to choose the relevant workflow.",
+      "when": "",
+      "lines": 16,
+      "tok_head": 52,
+      "tok_full": 239,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office\\SKILL.md"
+    },
+    {
+      "id": "office-docx",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Create, read, edit, and validate Word documents (.docx).",
+      "when": "",
+      "lines": 41,
+      "tok_head": 34,
+      "tok_full": 931,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-docx\\SKILL.md"
+    },
+    {
+      "id": "office-export-pdf",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Convert an Office document to a requested PDF with LibreOffice Kit.",
+      "when": "",
+      "lines": 19,
+      "tok_head": 37,
+      "tok_full": 440,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-export-pdf\\SKILL.md"
+    },
+    {
+      "id": "office-pptx",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Create, read, edit, and validate PowerPoint presentations (.pptx).",
+      "when": "",
+      "lines": 65,
+      "tok_head": 36,
+      "tok_full": 1104,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-pptx\\SKILL.md"
+    },
+    {
+      "id": "office-recalculate",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Refresh spreadsheet formula caches and verify calculated values with LibreOffice Kit.",
+      "when": "",
+      "lines": 19,
+      "tok_head": 41,
+      "tok_full": 431,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-recalculate\\SKILL.md"
+    },
+    {
+      "id": "office-render",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Render requested document images or inspect visual layout with LibreOffice Kit.",
+      "when": "",
+      "lines": 32,
+      "tok_head": 40,
+      "tok_full": 1215,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-render\\SKILL.md"
+    },
+    {
+      "id": "office-xlsx",
+      "type": "skill",
+      "cat": "office",
+      "desc": "Read, create, edit, and validate Excel workbooks, data, and formulas (.xlsx).",
+      "when": "",
+      "lines": 53,
+      "tok_head": 39,
+      "tok_full": 1145,
+      "third_party": false,
+      "entry": "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\dsh_web\\node_modules\\@deepseek-ai\\dsh-skill-office\\assets\\office-xlsx\\SKILL.md"
+    },
+    {
+      "id": "dsh-ppt",
+      "type": "skill",
+      "cat": "dsh-framework",
+      "desc": "Turn one sentence or a Markdown document into a complete, presentation-ready deck: a standalone HTML web slideshow plus an editable PPTX export, with 5 built-in visual themes (Swiss Pulse / Velvet Standard / Data Drift / Soft Signal / Maximalist Type), slide transitions + bullet entrance animations (motion, on by default), and bilingual Chinese/English support. Use when the user asks for a PPT, slides, deck, keynote, 演示文稿, 幻灯片, 汇报, 提案, 路演, 培训材料, or wants to turn a document into a presentation. 中文：把一句话或一篇文档变成完整演示文稿（HTML 网页放映 + PPTX 导出），内置 5 套视觉主题、页间转场与要点入场动画，中英双语。",
+      "when": "",
+      "lines": 82,
+      "tok_head": 216,
+      "tok_full": 2352,
+      "third_party": false,
+      "entry": "G:\\dafeiyu\\cache\\plugin-stage2\\node_modules\\dsh-ppt\\skills\\dsh-ppt\\SKILL.md"
+    }
+  ],
+  "notes": [
+    "技能根不存在，跳过：E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local\\cache\\plugin-stage2\\node_modules",
+    "技能根不存在，跳过：G:\\dafeiyu\\skills"
+  ]
+}

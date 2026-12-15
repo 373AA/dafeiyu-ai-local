@@ -49,7 +49,7 @@ WS_YAML = os.path.join(PROFILE, "pnpm-workspace.yaml")
 NPMRC = os.path.join(PROFILE, ".npmrc")
 LOCK = os.path.join(PROFILE, "pnpm-lock.yaml")
 
-STORE = r"C:\Users\lxy\AppData\Local\pnpm\store\v11"
+STORE = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu\pnpm-store").strip()
 SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
 # 运行时目录里有中文（本地部署大肥鱼环境），而 .cmd 内容必须全 ASCII：
 # cmd.exe 按 OEM 代码页解码批处理正文，UTF-8 写的中文路径会变成乱码 →
@@ -288,6 +288,21 @@ def _modules_meta():
 
 
 def check_store():
+    # 本机没有 pnpm 托管的 desktop profile（插件走 registry tarball 直装），
+    # 既没有 .modules.yaml 也没有 virtualStore 可对账。这时只校验配置文件
+    # 有没有把 store 指到统一位置，别因为"目录不存在"就判红。
+    if not os.path.isdir(NM):
+        ws_store = _parse_kv(_read(WS_YAML), "storeDir")
+        rc_store = _parse_kv(_read(NPMRC), "store-dir")
+        bad = []
+        for label, val in (("workspace", ws_store), (".npmrc", rc_store)):
+            if val and not _same_path(val, STORE):
+                bad.append("%s=%s" % (label, val))
+        if bad:
+            return {"id": "store", "name": "store 一致性", "ok": False, "fixable": True,
+                    "detail": "配置指向不一致（期望 %s）：%s" % (STORE, "；".join(bad))}
+        return {"id": "store", "name": "store 一致性", "ok": True, "fixable": True,
+                "detail": "已统一在 %s（无 pnpm 托管 profile，跳过 .modules.yaml 对账）" % STORE}
     ws_store = _parse_kv(_read(WS_YAML), "storeDir")
     rc_store = _parse_kv(_read(NPMRC), "store-dir")
     meta = _modules_meta()

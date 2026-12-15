@@ -18,7 +18,7 @@
 import { register } from 'node:module'
 import { Context } from 'cordis'
 import { createServer } from 'node:http'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
@@ -51,9 +51,26 @@ function findPluginRoot(name) {
   }
   return ''
 }
+
+/**
+ * 解析插件名到「包目录 + 可选子入口」。
+ * 支持 "dsh-x"（包根）、"dsh-x/sub"、"@scope/dsh-x/sub"（exports 子路径组件）。
+ */
+function resolvePluginTarget(name) {
+  const dir = findPluginRoot(name)
+  if (dir) return { dir, subPath: '' }
+  if (!name.includes('/')) return { dir: '', subPath: '' }
+  const parts = name.split('/')
+  const cut = name.startsWith('@') ? 2 : 1
+  if (parts.length <= cut) return { dir: '', subPath: '' }
+  const pkgDir = findPluginRoot(parts.slice(0, cut).join('/'))
+  return pkgDir ? { dir: pkgDir, subPath: './' + parts.slice(cut).join('/') } : { dir: '', subPath: '' }
+}
 const PORT = Number(process.env.DFY_DSH_PORT || 6800)
 const HOST = process.env.DFY_DSH_HOST || '127.0.0.1'
-const OLLAMA = process.env.DFY_OLLAMA || 'http://127.0.0.1:11434'
+// 默认走 11435 兼容代理（本地模式它再透传到 11434，云端/llamacpp 由它翻译到上游），
+// 不再裸连已停用的本机 Ollama 11434；DFY_OLLAMA 仍可显式覆盖。
+const OLLAMA = process.env.DFY_OLLAMA || 'http://127.0.0.1:11435'
 
 // 探测模式：市场安装前先在独立进程里只加载这一个插件，
 // 把成功/失败写进结果文件后退出，不监听端口、不碰真实宿主。
@@ -139,11 +156,20 @@ function createTools() {
         parameters: t.parameters || {},
       }))
     },
-    async call(name, args = {}) {
+    async call(name, args = {}, execExtra = {}) {
       const tool = map.get(name)
       if (!tool) throw new Error(`没有这个工具：${name}`)
-      const out = await tool.execute(args, tolerant('exec'))
-      return out
+      // 真 exec 对象：浏览器这类插件要 exec.agent.id 做会话路由、要 exec.signal
+      // 做可中断（早先给的是 tolerant 代理，AbortSignal.any 会当场报 not of type AbortSignal）。
+      const ac = new AbortController()
+      const budget = Math.max(30_000, Number(tool.timeoutMs) || 180_000)
+      const timer = setTimeout(() => ac.abort(new Error(`工具超时：${name}`)), budget)
+      const exec = { agent: AGENT, signal: ac.signal, ...execExtra }
+      try {
+        return await tool.execute(args, exec)
+      } finally {
+        clearTimeout(timer)
+      }
     },
   }
 }
@@ -420,7 +446,7 @@ function loadManifest() {
 
   const plugins = [...new Set([...listed, ...fromBundles])]
     .filter((n) => !disabled.has(n))
-    .filter((n) => Boolean(findPluginRoot(n)))   // 装了但没落盘的直接跳过
+    .filter((n) => Boolean(resolvePluginTarget(n).dir))   // 装了但没落盘的直接跳过
   return { ...base, plugins }
 }
 
@@ -431,7 +457,12 @@ if (PROBE) manifest.plugins = [PROBE_NAME]
 
 async function loadPlugins() {
   for (const name of manifest.plugins || []) {
-    const dir = findPluginRoot(name)
+    // 支持 "包名/子入口" 形式：cordis.patch.yml 里的组件包（如
+    // dsh-browser-use-automation/basic）挂在 exports 子路径下，早先只认包根，
+    // 这些组件永远加载不到，表现为「插件已加载，工具 0 个」。
+    let subPath = ''
+    let dir = findPluginRoot(name)
+    if (!dir) { const t = resolvePluginTarget(name); dir = t.dir; subPath = t.subPath }
     if (!dir) {
       loaded.set(name, { ok: false, error: `找不到插件目录：${name}` })
       log(`跳过 ${name}：目录不存在`, 'WARN')
@@ -443,7 +474,7 @@ async function loadPlugins() {
       // 以 exports["."] 为准：billion-context 这类包 main 指 CLI 实现，真正给 DSH
       // 的入口写在 exports["."]（dist/agent/dsh-native.js），按 main 取会拿到没有
       // apply 的模块，被判成"不兼容"。node 的解析顺序也是 exports 优先。
-      const exp = pkg.exports?.['.']
+      const exp = pkg.exports?.[subPath || '.']
       let expEntry = ''
       if (typeof exp === 'string') expEntry = exp
       else if (Array.isArray(exp)) expEntry = typeof exp[0] === 'string' ? exp[0] : ''
@@ -498,6 +529,8 @@ async function loadPlugins() {
 }
 
 // ---------------------------------------------------------------- HTTP 网关
+let frameCache = { at: 0, buf: null } // /browser/frame 的最后一帧（避免前端轮询把截图打满）
+let lastViewport = null // 预览要求的页视口（改了就重排一次，页面按抽屉宽度自适应，而不是等比缩小）
 function json(res, code, obj) {
   const body = JSON.stringify(obj, null, 2)
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
@@ -584,7 +617,174 @@ const server = createServer(async (req, res) => {
         const out = await agentTools.call(name, args || {})
         return json(res, 200, { ok: true, result: out })
       } catch (e) {
-        return json(res, 200, { ok: false, error: String(e) })
+        return json(res, 200, { ok: false, error: String(e), stack: String(e?.stack || '') })
+      }
+    }
+
+    // 画面预览：把浏览器插件当前页截图出来，给应用内面板轮询。
+    // 只读（不点不填），同一帧在 minms 内复用，避免前端轮询把 Playwright 打满。
+    if (path === '/browser/frame' && req.method === 'GET') {
+      const shot = agentTools.map.get('browser_use_screenshot')
+      if (!shot) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
+        return res.end(JSON.stringify({ ok: false, error: '浏览器插件未加载（dsh-browser-use-automation 没启用）' }))
+      }
+      const minms = Math.max(300, Math.min(5000, Number(url.searchParams.get('minms')) || 800))
+      // 自适应：前端把抽屉画面区的 CSS 宽高带上来，页视口跟着变，页面重排而不是被等比缩小。
+      const wantW = Math.round(Number(url.searchParams.get('w')) || 0)
+      const wantH = Math.round(Number(url.searchParams.get('h')) || 0)
+      if (agentTools.map.get('browser_use_viewport') && wantW >= 240 && wantH >= 240) {
+        const cw = Math.min(3000, wantW)
+        const ch = Math.min(3000, wantH)
+        if (!lastViewport || Math.abs(lastViewport.w - cw) > 8 || Math.abs(lastViewport.h - ch) > 8) {
+          try {
+            await agentTools.call('browser_use_viewport', { width: cw, height: ch })
+            lastViewport = { w: cw, h: ch }
+            frameCache = { at: 0, buf: null }
+          } catch (e) {
+            log('设置页视口失败：' + String(e?.message || e), 'WARN')
+          }
+        }
+      }
+      if (frameCache.buf && Date.now() - frameCache.at < minms) {
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'X-Page-Viewport',
+          'X-Page-Viewport': (frameCache.vw || 0) + 'x' + (frameCache.vh || 0),
+          'X-Frame-Age': String(Date.now() - frameCache.at),
+        })
+        return res.end(frameCache.buf)
+      }
+      try {
+        const r = await agentTools.call('browser_use_screenshot', {})
+        const p = r && r.path
+        if (!p) throw new Error('截图没有返回路径')
+        const buf = readFileSync(p)
+        try { unlinkSync(p) } catch {}
+        frameCache = { at: Date.now(), buf }
+        // 页面真实视口可能与图片尺寸不同（比如外部改了视口/滚动条占用），
+        // 把真实 CSS 视口随帧带回去，前端据此折算点击坐标，避免点偏。
+        let vw = lastViewport ? lastViewport.w : 0
+        let vh = lastViewport ? lastViewport.h : 0
+        try {
+          const q = await agentTools.call('browser_use_eval', { expression: 'innerWidth+"x"+innerHeight' })
+          const s = String((q && q.value) || '')
+          const m = /^(\d+)x(\d+)$/.exec(s)
+          if (m) { vw = Number(m[1]); vh = Number(m[2]) }
+        } catch {}
+        frameCache.vw = vw
+        frameCache.vh = vh
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': buf.length,
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'X-Page-Viewport',
+          'X-Page-Viewport': vw + 'x' + vh,
+        })
+        return res.end(buf)
+      } catch (e) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
+        return res.end(JSON.stringify({ ok: false, error: String(e?.message || e) }))
+      }
+    }
+
+    if (path === '/browser/status') {
+      const has = Boolean(agentTools.map.get('browser_use_screenshot'))
+      const tabs = has ? agentTools.map.get('browser_use_tabs') : null
+      return json(res, 200, { ok: true, available: has, tools: agentTools.map.size, tabs: Boolean(tabs),
+        input: Boolean(agentTools.map.get('browser_use_click_at')), viewport: Boolean(agentTools.map.get('browser_use_viewport')) })
+    }
+
+    // 标签列表 / 切换：只允许 list 与 select，新建和关闭交给模型自己决定。
+    if (path === '/browser/tabs' && req.method === 'GET') {
+      if (!agentTools.map.get('browser_use_tabs')) return json(res, 200, { ok: false, error: '插件没有 tabs' })
+      try {
+        const out = await agentTools.call('browser_use_tabs', { action: 'list' })
+        const tabs = (out?.tabs || []).map((t) => ({
+          id: t.id, title: (t.title || '').slice(0, 40), url: (t.url || '').slice(0, 120),
+        }))
+        return json(res, 200, { ok: true, activeTabId: out?.activeTabId || '', tabs })
+      } catch (e) {
+        return json(res, 200, { ok: false, error: String(e?.message || e) })
+      }
+    }
+
+
+    // 预览里的「接管」：把用户的坐标点击、滚轮、键入、拖拽、右键转成插件动作。
+    // 只转发坐标与增量，不接受任意工具名，避免这里变成一个万能执行口。
+    if (path === '/browser/input' && req.method === 'POST') {
+      const chunks = []
+      for await (const c of req) chunks.push(c)
+      let body = {}
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch (e) {
+        return json(res, 200, { ok: false, error: '请求体不是合法 JSON' })
+      }
+      const x = Math.round(Number(body.x))
+      const y = Math.round(Number(body.y))
+      const needCoord = body.kind === 'click' || body.kind === 'wheel' || body.kind === 'pointer'
+      if (needCoord && (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0)) return json(res, 200, { ok: false, error: '坐标不合法' })
+      // at：侧输入条把焦点还给页面用的落点（文本/按键两种 kind 会用）
+      const atX = Math.round(Number(body.at && body.at.x))
+      const atY = Math.round(Number(body.at && body.at.y))
+      const at = Number.isFinite(atX) && Number.isFinite(atY) && body.at && atX >= 0 && atY >= 0 ? { x: atX, y: atY } : null
+      try {
+        if (body.kind === 'click') {
+          if (!agentTools.map.get('browser_use_click_at')) return json(res, 200, { ok: false, error: '插件没有 click_at（补丁没加载）' })
+          const out = await agentTools.call('browser_use_click_at', { x, y })
+          frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: out })
+        }
+        if (body.kind === 'wheel') {
+          const deltaY = Math.round(Number(body.deltaY) || 0)
+          const deltaX = Math.round(Number(body.deltaX) || 0)
+          if (!deltaY && !deltaX) return json(res, 200, { ok: false, error: '滚动量为 0' })
+          const out = await agentTools.call('browser_use_scroll', { x, y, deltaX, deltaY })
+          frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: out })
+        }
+        if (body.kind === 'text') {
+          const text = typeof body.text === 'string' ? body.text : ''
+          if (!text) return json(res, 200, { ok: false, error: '文本为空' })
+          if (text.length > 2000) return json(res, 200, { ok: false, error: '单次文本超过 2000 字' })
+          if (!agentTools.map.get('browser_use_insert_text')) return json(res, 200, { ok: false, error: '插件没有 insert_text' })
+          // 用户先点页面、再点侧输入条敲字时，页面焦点已被输入条抢走，
+          // 这里按「最后一次点进页面的坐标」补一次点击，把焦点还给页面元素。
+          if (at && agentTools.map.get('browser_use_click_at')) await agentTools.call('browser_use_click_at', at)
+          const out = await agentTools.call('browser_use_insert_text', { text })
+          frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: out })
+        }
+        if (body.kind === 'key') {
+          const key = String(body.key || '')
+          const allowed = /^(Backspace|Delete|Enter|Tab|Escape|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Insert|Space|F([1-9]|1[0-2]))$/
+          if (!allowed.test(key)) return json(res, 200, { ok: false, error: '不支持的键：' + key })
+          if (at && agentTools.map.get('browser_use_click_at')) await agentTools.call('browser_use_click_at', at)
+          const out = await agentTools.call('browser_use_key', { key })
+          frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: out })
+        }
+        if (body.kind === 'pointer') {
+          if (!agentTools.map.get('browser_use_pointer')) return json(res, 200, { ok: false, error: '插件没有 pointer（补丁没加载）' })
+          const action = String(body.action || '')
+          const button = body.button === 'right' || body.button === 'middle' ? body.button : 'left'
+          const out = await agentTools.call('browser_use_pointer', { action, x, y, button })
+          if (action === 'up' || action === 'click') frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: out })
+        }
+        if (body.kind === 'tab') {
+          if (!agentTools.map.get('browser_use_tabs')) return json(res, 200, { ok: false, error: '插件没有 tabs' })
+          const tabId = String(body.tabId || '')
+          if (!tabId) return json(res, 200, { ok: false, error: '缺少 tabId' })
+          const out = await agentTools.call('browser_use_tabs', { action: 'select', tabId })
+          frameCache = { at: 0, buf: null }
+          return json(res, 200, { ok: true, result: { activeTabId: out?.activeTabId || '' } })
+        }
+        return json(res, 200, { ok: false, error: 'kind 只能是 click / wheel / text / key / pointer / tab' })
+      } catch (e) {
+        return json(res, 200, { ok: false, error: String(e?.message || e) })
       }
     }
 

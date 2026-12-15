@@ -47,8 +47,13 @@ HERE = pathlib.Path(__file__).resolve().parent
 STEER = HERE / "dfy-sdk-steer"          # fork 出来的 server（进 git，跟仓走）
 GUARD = HERE / "dfy-delete-guard"       # 删除阈值判定的硬闸门（进 git，跟仓走）
 PDF_FORM = HERE / "dfy-pdf-form"        # PDF 表单域枚举/填写（进 git，跟仓走）
+MEM_SEARCH = HERE / "dfy-memory-search" # 工作内核主动记忆检索（只读端点回连）
 PROFILE_DIR = _base.DSH_HOME / "profiles" / PROFILE
 PEER = _base.DSH_HOME / "profiles" / "dfyheadless"
+# 共用技能目录：主对话网关读它，内核也读它（经 $DSH_HOME/skills 目录联接）。
+# 一处内容、两边生效，不再各存一份副本。
+SHARED_SKILLS = pathlib.Path(os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu\skills")
+DSH_SKILLS = _base.DSH_HOME / "skills"
 
 _BUNDLES = [
     "@deepseek-ai/dsh-base",
@@ -175,6 +180,11 @@ __DFY_WORK_RULES__
     - id: dfy-pdf-form
       name: './dfy-pdf-form/lib/index.js'
       inject: [tools]
+    # 工作内核主动记忆检索：注册只读 memory_search 工具，回连主程序 11439
+    # 只读端点翻长期记忆；不挂回 OV 全量 MCP（mcpEnabled 保持 false）。
+    - id: dfy-memory-search
+      name: './dfy-memory-search/lib/index.js'
+      inject: [tools]
     # Office 能力：官方技能包（docx/xlsx/pptx 渐进加载说明） + 随包 Python 3.12
     # （自带 python-docx / python-pptx / openpyxl / pandas / Pillow，无需另装）。
     # 用插件市场/已装包里的现成方案，不自建一套文档工具。
@@ -231,7 +241,8 @@ def _sync_fork() -> None:
                            (GUARD, "dfy-delete-guard", ("package.json", "lib/index.js")),
                            # PDF 那侧多一个 python 脚本：仓库里在 tools/，落到插件的 lib/
                            (PDF_FORM, "dfy-pdf-form", ("package.json", "lib/index.js",
-                                                       "lib/dfy_pdf_form.py"))):
+                                                       "lib/dfy_pdf_form.py")),
+                           (MEM_SEARCH, "dfy-memory-search", ("package.json", "lib/index.js"))):
         dst = PROFILE_DIR / sub
         dst.mkdir(parents=True, exist_ok=True)
         for rel in rels:
@@ -268,6 +279,31 @@ def _sync_trash() -> None:
         pass
 
 
+def _link_shared_skills() -> str:
+    """把内核的 user 级技能根指到共用技能目录（目录联接，幂等）。
+
+    dsh-skill-filesystem 的六个发现根里，`$DSH_HOME/skills` 是 user-dsh（rank 400），
+    优先级高于包自带（bundled，rank 600）——放这里等于"主对话网关和内核读同一份文件"，
+    不再各存一份副本。该根默认开 fs watch，改 SKILL.md 不用重启内核。
+    只建联接、不复制内容；共用目录不存在就什么都不做。
+    """
+    try:
+        if not SHARED_SKILLS.is_dir():
+            return "shared-missing"
+        if DSH_SKILLS.exists():
+            return "exists"
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(DSH_SKILLS), str(SHARED_SKILLS)],
+                           capture_output=True,
+                           creationflags=_base._CREATE_NO_WINDOW)
+        if DSH_SKILLS.exists():
+            return "linked"
+        # mklink 的输出是 GBK，按字节收、忽略坏字符，别让解码异常冒到日志里
+        msg = (r.stderr or r.stdout or b"").decode("utf-8", "ignore").strip()[:80]
+        return "fail: " + (msg or "未知原因")
+    except Exception as exc:
+        return "error: %s" % exc
+
+
 def ensure_profile() -> dict:
     """把 dfysdk profile 建齐（幂等）。dshhome 在 .gitignore 里，重装/换机会丢。"""
     try:
@@ -296,6 +332,7 @@ def ensure_profile() -> dict:
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
         _sync_trash()
+        skills = _link_shared_skills()
         # 第三方插件（图像生成/记忆/免费车道）沿用 dfyheadless 那份安装，做目录联接
         nm = PROFILE_DIR / "node_modules"
         peer_nm = PEER / "node_modules"
@@ -305,7 +342,8 @@ def ensure_profile() -> dict:
                                capture_output=True, creationflags=_base._CREATE_NO_WINDOW)
             except Exception:
                 pass
-        return {"ok": True, "dir": str(PROFILE_DIR)}
+        return {"ok": True, "dir": str(PROFILE_DIR), "skills": skills,
+                "skills_dir": str(DSH_SKILLS), "skills_src": str(SHARED_SKILLS)}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -545,6 +583,13 @@ class _Rt:
                     "error": j.get("error"), "sid": self.sid,
                     "ms": j.get("ms"), "profile": PROFILE, "model": MODEL,
                 }, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        # 任务结算后补提炼（M1）：回调由主程序注册，写入 dsh 池记忆；不阻塞本线程。
+        try:
+            cb = getattr(_base, "_ON_SETTLE", None)
+            if cb:
+                cb(j)
         except Exception:
             pass
 

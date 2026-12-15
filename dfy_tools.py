@@ -68,7 +68,7 @@ TOOLS = [
     {
         "name": "run_python",
         "label": "跑代码",
-        "desc": "在这台电脑上执行一小段 Python，用来自动化处理文件、算数、批量改名这类活。用户明确要“帮我跑一下”再用。",
+        "desc": "在这台电脑上执行一小段 Python，用来自动化处理文件、算数、批量改名这类活。用户明确要“帮我跑一下”再用。临时产物一律写 G:\\dafeiyu\\data\\.dfy-tmp（不要自己拿用户名拼 C:\\Users\\xxx）。",
         "level": "exec",
         "timeout": 40,
         "params": {
@@ -80,14 +80,14 @@ TOOLS = [
     {
         "name": "memory_search",
         "label": "查记忆",
-        "desc": "翻自己的长期记忆。用户问「我之前跟你说过什么」「工作任务里定过什么」「把 DSH 那边的记忆调出来」时用它，不要凭印象答。scope 可选 all（默认）/ dsh（只翻 DSH 工作区）/ global（只翻全局）",
+        "desc": "翻自己的长期记忆。用户问「我之前跟你说过什么」「工作任务里定过什么」「把 DSH 那边的记忆调出来」时用它，不要凭印象答。scope 可选 all（默认）/ dsh（只翻 DSH 工作区）/ global（只翻全局）/ proj:<id>（只翻某个项目的记忆，id 取自当前项目上下文）",
         "level": "read",
         "timeout": 10,
         "params": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "要找的内容关键词，比如「液冷机房」「Revit 课程」"},
-                "scope": {"type": "string", "description": "all / dsh / global，默认 all"},
+                "scope": {"type": "string", "description": "all / dsh / global / proj:<id>，默认 all；proj: 后跟项目 id（如 proj:abc123）"},
             },
             "required": ["query"],
         },
@@ -138,7 +138,213 @@ TOOLS = [
             "required": ["task"],
         },
     },
+    {
+        "name": "skill",
+        "label": "技能目录",
+        "desc": "列出可用技能，或读取某个技能的说明书。要按某项技能的固定流程干活时先用它取说明书；读完不要把整套流程搬进主对话，要落地执行就用 skill_run 把它整段交出去。",
+        "level": "read",
+        "timeout": 15,
+        "params": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "open"],
+                    "description": "list 列目录；open 取某个技能的说明书开头",
+                },
+                "id": {"type": "string", "description": "open 时必填，技能 id（从 list 拿）"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "skill_run",
+        "label": "执行技能",
+        "desc": "在隔离子代理里按某个技能的流程完成具体任务，只回结论和产物路径，不把中间步骤带回来。",
+        "level": "exec",
+        "timeout": 600,
+        "params": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "技能 id"},
+                "task": {
+                    "type": "string",
+                    "description": "交给该技能的任务：目标、输入文件在哪、产物写到哪，一次说清楚",
+                },
+            },
+            "required": ["id", "task"],
+        },
+    },
+    {
+        "name": "pet_character",
+        "label": "桌宠设定",
+        "desc": "读桌面日常（DesktopDaily）里她的角色设定和演出规则。要让桌宠说话之前先读一次，换角色或换语言后再读一次。",
+        "level": "read",
+        "timeout": 20,
+        "params": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "pet_speak",
+        "label": "让桌宠说话",
+        "desc": "以桌面日常桌宠的身份说话（她自己的声音、表情和动作）。script 写 J=/D= 成对的行：J= 日文朗读文本（可带 <f=...> 表情、<p=...> 姿态等标记），D= 对应的简体中文字幕；一次 1 到 5 对。用户让你少说或别说时照做。",
+        "level": "read",
+        "timeout": 30,
+        "params": {
+            "type": "object",
+            "properties": {
+                "script": {
+                    "type": "string",
+                    "description": "台词，J=/D= 成对的行，每行一句，1 到 5 对",
+                }
+            },
+            "required": ["script"],
+        },
+    },
 ]
+
+# ---------------------------------------------------------------- 宿主插件工具（按需挂载）
+# 兼容宿主 dsh_host 里注册的插件工具默认不进模型上下文：光是 browser_use_*
+# 那 24 个，schema 就有 1.8 万字符（≈5k token），每轮挂着纯属浪费。
+# 这里做「本轮挂载」：这句话命中触发词才并进本轮工具清单，下一轮自动摘掉。
+# 开关 DFY_HOST_TOOLS=0 可整体关掉。
+HOST_TOOL_PREFIXES = ("browser_use_",)
+HOST_TOOL_TIMEOUT = 180
+HOST_READ_TOOLS = {
+    "browser_use_tabs", "browser_use_snapshot", "browser_use_state", "browser_use_read",
+    "browser_use_screenshot", "browser_use_pdf", "browser_use_downloads", "browser_use_requests",
+}
+_HOST_MOUNT = {"specs": [], "reason": "", "at": 0.0}
+
+
+def host_tools_enabled():
+    return str(os.environ.get("DFY_HOST_TOOLS", "1")).lower() not in ("0", "false", "off", "no")
+
+
+def _host_spec_to_tool(spec):
+    """宿主 /tools 的 parameters 是「属性名 → {type, description, required}」的平铺
+    映射，不是 JSON Schema；这里转成 OpenAI 认识的结构。"""
+    props = {}
+    required = []
+    raw = spec.get("parameters") or {}
+    for k, v in (raw.items() if isinstance(raw, dict) else []):
+        if not isinstance(v, dict):
+            continue
+        p = {kk: vv for kk, vv in v.items() if kk != "required"}
+        if v.get("required"):
+            required.append(k)
+        props[k] = p
+    params = {"type": "object", "properties": props}
+    if required:
+        params["required"] = required
+    name = str(spec.get("name") or "")
+    return {
+        "name": name,
+        "label": name.replace("browser_use_", "浏览器·"),
+        "desc": str(spec.get("description") or ""),
+        "level": "read" if name in HOST_READ_TOOLS else "write",
+        "timeout": HOST_TOOL_TIMEOUT,
+        "params": params,
+        "host": True,
+    }
+
+
+def mount_host_tools(specs, reason=""):
+    """把宿主工具并进本轮清单。返回实际挂载数量。"""
+    if not host_tools_enabled():
+        unmount_host_tools()
+        return 0
+    tools = []
+    for s in specs or []:
+        if not isinstance(s, dict):
+            continue
+        name = str(s.get("name") or "")
+        if not any(name.startswith(p) for p in HOST_TOOL_PREFIXES):
+            continue
+        if not name:
+            continue
+        tools.append(_host_spec_to_tool(s))
+    _HOST_MOUNT.update({"specs": tools, "reason": reason, "at": time.time()})
+    return len(tools)
+
+
+def unmount_host_tools():
+    if _HOST_MOUNT["specs"]:
+        _HOST_MOUNT.update({"specs": [], "reason": "", "at": 0.0})
+    return 0
+
+
+def host_tools_mounted():
+    return list(_HOST_MOUNT["specs"])
+
+
+def host_mount_reason():
+    return _HOST_MOUNT.get("reason") or ""
+
+
+# 触发词：命中才把这批工具挂上。宁可漏挂（模型还会用 web_search / skill 兜），
+# 也别为了「也许用得上」每轮多烧 5k token。
+_BROWSER_HINT = None
+
+
+def _browser_hint_re():
+    global _BROWSER_HINT
+    if _BROWSER_HINT is None:
+        import re
+        _BROWSER_HINT = re.compile(
+            r"(浏览器|网页|网址|打开.{0,8}(网站|链接|页面)|抓(取|一下).{0,8}(页面|网页|数据)"
+            r"|爬(取|一下|虫)|登录.{0,6}(网站|后台|系统)|截.{0,4}网页|browser)",
+            re.I)
+    return _BROWSER_HINT
+
+
+def apply_turn_gate(user_text, force=None):
+    """每轮开头调用：决定这一轮挂不挂宿主浏览器工具。
+
+    返回 {"mounted": n, "reason": str}，方便调用方写日志。
+    """
+    try:
+        if force is True:
+            mounted = _mount_browser_from_host("显式开启")
+            return {"mounted": mounted, "reason": host_mount_reason()}
+        txt = str(user_text or "")
+        if len(txt) < 2 or not _browser_hint_re().search(txt):
+            unmount_host_tools()
+            return {"mounted": 0, "reason": ""}
+        mounted = _mount_browser_from_host("命中触发词")
+        return {"mounted": mounted, "reason": host_mount_reason()}
+    except Exception as e:
+        try:
+            unmount_host_tools()
+        except Exception:
+            pass
+        return {"mounted": 0, "reason": "gate 失败：%r" % (e,)}
+
+
+def _mount_browser_from_host(reason):
+    try:
+        import dfy_dsh
+        if not dfy_dsh.enabled() or not dfy_dsh.online():
+            unmount_host_tools()
+            return 0
+        specs = dfy_dsh.tools()
+        n = mount_host_tools(specs, reason=reason)
+    except Exception:
+        unmount_host_tools()
+        return 0
+    try:
+        logdir = os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache"
+        with open(os.path.join(logdir, "_browser_gate.log"), "a", encoding="utf-8") as f:
+            f.write("%s [%s] 挂载 %d 个宿主工具\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), reason, n))
+    except Exception:
+        pass
+    return n
+
+
+def _all_tools():
+    """注册表 + 本轮挂载的宿主工具。"""
+    mounted = _HOST_MOUNT["specs"]
+    return TOOLS + mounted if mounted else TOOLS
+
 
 MAX_READ_BYTES = 4 * 1024 * 1024   # read_file 单次最多读这么多字节
 RUN_PY_SHOW = 3600                 # run_python 回填多少字（4000 上限留余量给提示行）
@@ -149,7 +355,7 @@ _LOCK = threading.RLock()
 
 
 def by_name(name):
-    for t in TOOLS:
+    for t in _all_tools():
         if t["name"] == name:
             return t
     return None
@@ -158,7 +364,7 @@ def by_name(name):
 def schemas():
     """OpenAI / Basalt 通用的 tools 数组。"""
     out = []
-    for t in TOOLS:
+    for t in _all_tools():
         item = {
             "type": "function",
             "function": {"name": t["name"], "description": t["desc"]},
@@ -171,7 +377,7 @@ def schemas():
 
 def public_list():
     """给界面用的轻量清单（不带 schema，省得每次渲染都传一大坨）。"""
-    return [{"name": t["name"], "label": t["label"], "level": t["level"]} for t in TOOLS]
+    return [{"name": t["name"], "label": t["label"], "level": t["level"]} for t in _all_tools()]
 
 
 # ---------------------------------------------------------------- 审批策略
@@ -356,6 +562,26 @@ def ask_allowed(name, auto=False, allowed=None, explain=False):
 
 # ---------------------------------------------------------------- 执行
 
+def _call_host_tool(name, args):
+    """把工具调用转发给兼容宿主。返回给模型看的字符串，失败也返回文字不抛。"""
+    try:
+        import dfy_dsh
+    except Exception as e:
+        return "宿主转接口不可用：%r" % (e,)
+    r = dfy_dsh.call_tool(name, args or {}, timeout=HOST_TOOL_TIMEOUT)
+    if not isinstance(r, dict):
+        return str(r)
+    if r.get("ok"):
+        res = r.get("result")
+        if isinstance(res, dict):
+            # 浏览器快照这类结果：正文在 elements/title 里，压成短文本够模型读就行
+            keep = {k: res[k] for k in ("url", "title", "tabId", "elements", "truncated",
+                                        "path", "bytes", "mime", "count", "text") if k in res}
+            return json.dumps(keep or res, ensure_ascii=False)
+        return res if isinstance(res, str) else json.dumps(res, ensure_ascii=False)
+    return "宿主报错：%s" % (r.get("error") or "未知错误")
+
+
 def _as_text(v):
     """把各种返回值压成给模型看的字符串，并截断。"""
     if v is None:
@@ -432,9 +658,28 @@ def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
         args = {}
     table = impls if impls is not None else default_impls()
     fn = table.get(name)
+    if not fn and t.get("host"):
+        # 宿主插件工具：本进程里没有实现，转发给 dsh_host 的 /tool。
+        fn = lambda a, _n=name: _call_host_tool(_n, a)
     if not fn:
         _audit(name, args, False, 0, source, "没有执行器")
         return {"ok": False, "content": "", "ms": 0, "error": "工具没有执行器：%s" % name}
+    # 策略层：只补可选参数、给一行提示，不拦截、不改工具本身。
+    # 拿不到策略（模块没装/策略坏了）就原样执行，绝不影响干活。
+    pol_meta = None
+    pol_hints = []
+    try:
+        import dfy_policy
+        _pol = dfy_policy.pre_dispatch(name, args)
+        if _pol and isinstance(_pol.get("args"), dict):
+            args = _pol["args"]
+        pol_hints = list(_pol.get("hints") or [])
+        pol_meta = _pol.get("meta") or None
+        if pol_hints:
+            pol_meta = dict(pol_meta or {})
+            pol_meta["hints"] = len(pol_hints)
+    except Exception:
+        pol_meta = None
     tmo = timeout if timeout is not None else t.get("timeout")
     try:
         if tmo and float(tmo) > 0:
@@ -442,14 +687,18 @@ def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
             if timed_out:
                 ms = int((time.time() - t0) * 1000)
                 note = "timeout(>%ss)" % tmo
-                _audit(name, args, False, ms, source, note)
+                _audit(name, args, False, ms, source, note, policy=pol_meta)
+                _after_policy(name, args, False)
                 return {"ok": False, "ms": ms, "error": note,
                         "content": "（%s 超过 %s 秒没返回，已放弃等待）" % (t["label"], tmo)}
         else:
             raw = fn(args)
         out = _as_text(raw)
+        if pol_hints and out:
+            out = "\n".join(pol_hints) + "\n" + out
         ms = int((time.time() - t0) * 1000)
-        _audit(name, args, True, ms, source, "", len(out))
+        _audit(name, args, True, ms, source, "", len(out), policy=pol_meta)
+        _after_policy(name, args, True)
         res = {"ok": True, "content": out, "ms": ms, "error": ""}
         # 工具能顺带回一张图（现在只有 take_screenshot）：不塞进 content，
         # 单独挂在 image 上，由 agent 循环决定怎么让模型「看见」。
@@ -459,17 +708,27 @@ def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
         return res
     except Exception as e:                      # 工具炸了也不能拖垮循环
         ms = int((time.time() - t0) * 1000)
-        _audit(name, args, False, ms, source, "%s: %s" % (type(e).__name__, e))
+        _audit(name, args, False, ms, source, "%s: %s" % (type(e).__name__, e), policy=pol_meta)
+        _after_policy(name, args, False)
         return {"ok": False, "content": "", "ms": ms,
                 "error": "%s: %s" % (type(e).__name__, e)}
 
 
-def _audit(name, args, ok, ms, source, error="", chars=0, extra=None):
+def _audit(name, args, ok, ms, source, error="", chars=0, extra=None, policy=None):
     """审计是旁路：模块没装 / 出任何问题都不许影响执行。"""
     try:
         import dfy_audit
         dfy_audit.record(name, args, ok=ok, ms=ms, source=source,
-                         error=error, content_chars=chars, extra=extra)
+                         error=error, content_chars=chars, extra=extra, policy=policy)
+    except Exception:
+        pass
+
+
+def _after_policy(name, args, ok):
+    """策略层记账（这轮读过什么/搜过什么），失败静默。"""
+    try:
+        import dfy_policy
+        dfy_policy.after(name, args, ok)
     except Exception:
         pass
 

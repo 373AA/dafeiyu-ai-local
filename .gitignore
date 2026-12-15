@@ -90,3 +90,6 @@ dsh_web/dshhome/
 dsh_web/node_modules/
 
 dsh_host/bin/store/
+
+# 本机临时区（agent 中间产物，不入库）
+/.dfy-tmp/

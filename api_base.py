@@ -18,7 +18,50 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(HERE, "cloud_config.json")
+
+
+def _resolve_config_path():
+    """cloud_config.json 的位置，优先级：
+
+    1. DFY_CLOUD_CONFIG 显式指定的文件；
+    2. DFY_DATA_DIR\\cloud_config.json（运行数据统一放 data，源码/部署目录可整体替换）；
+    3. 模块同目录 cloud_config.json（旧布局兼容）。
+    """
+    explicit = (os.environ.get("DFY_CLOUD_CONFIG") or "").strip()
+    if explicit:
+        return os.path.abspath(explicit)
+    data_dir = (os.environ.get("DFY_DATA_DIR") or "").strip()
+    if data_dir:
+        return os.path.join(os.path.abspath(data_dir), "cloud_config.json")
+    return os.path.join(HERE, "cloud_config.json")
+
+
+CONFIG_PATH = _resolve_config_path()
+
+
+def _migrate_legacy_config():
+    """目标配置不存在时，把旧的"模块同目录"配置一次性复制过去，避免升级后静默退回默认。
+
+    只复制、不删旧文件；data 已有配置时完全不动。config() 每次请求重读，
+    所以即使代理先于主程序启动、文件后出现，下一次请求也能读到。
+    """
+    try:
+        if os.path.exists(CONFIG_PATH):
+            return
+        legacy = os.path.join(HERE, "cloud_config.json")
+        if os.path.abspath(legacy) == os.path.abspath(CONFIG_PATH):
+            return
+        if os.path.exists(legacy):
+            import shutil
+            parent = os.path.dirname(CONFIG_PATH)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            shutil.copyfile(legacy, CONFIG_PATH)
+    except Exception:
+        pass
+
+
+_migrate_legacy_config()
 
 LOCAL_BASE = "http://127.0.0.1:11434"
 PROXY_BASE = "http://127.0.0.1:11435"
@@ -31,9 +74,16 @@ LLAMACPP_DEFAULT = "http://127.0.0.1:8080/v1"
 
 DEFAULTS = {
     "enabled": False,
-    # 本地模型后端：ollama（默认，11434 直连）| llamacpp（8080，经代理翻译）
-    "local_backend": "ollama",
+    # 显式主模型模式：cloud=云端 OFM/厂商 API；local=本机 Basalt(llama.cpp 8090)。
+    # 空串 = 按旧 enabled 派生（兼容旧配置）。保存时会把 enabled 与 mode 同步。
+    "mode": "",
+    # 本地后端：ollama（旧，11434 直连）| llamacpp（8090，经代理翻译，默认）
+    "local_backend": "llamacpp",
     "llamacpp_url": LLAMACPP_DEFAULT,
+    # 本地主模型（scope=local 清单里选）；缺省时取第一条本地模型
+    "local_model": "",
+    # 本地后端 key（Basalt 不校验，占位即可）
+    "local_key": "sk-basalt-local",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "",
     "model": "deepseek-chat",
@@ -47,6 +97,9 @@ DEFAULTS = {
     "thinking": False,
     "proxy": "",              # 出公网用的代理，如 http://127.0.0.1:7897；留空直连
     "max_tokens": 4096,
+    # 上游协议线：openai（默认，/v1/chat/completions）| anthropic（/v1/messages，
+    # 部分网关只在 Anthropic 线上回传 thinking 块 / tool_use）。
+    "wire": "openai",
     # 云端限流(429)/服务端故障(5xx)/网络不通时，自动改走本机 Ollama 继续对话，
     # 而不是把一句报错甩给用户。401/403 不回退——key 错了要说清楚，回退会掩盖问题。
     "fallback_local": True,
@@ -64,6 +117,12 @@ def config():
             c.update(json.load(f) or {})
     except Exception:
         pass
+    # 显式 mode 与旧 enabled 双向对齐：mode=cloud → enabled=True，反之 False。
+    m = str(c.get("mode") or "").strip().lower()
+    if m in ("cloud", "local"):
+        c["enabled"] = (m == "cloud")
+    elif not m:
+        c["mode"] = "cloud" if c.get("enabled") else "local"
     return c
 
 
@@ -79,6 +138,10 @@ def save_config(c):
             if k == "api_key" and not str(c[k] or "").strip():
                 continue
             old[k] = c[k]
+    # mode 落盘后同步旧 enabled，兼容只读 enabled 的旧链路
+    m = str(old.get("mode") or "").strip().lower()
+    if m in ("cloud", "local"):
+        old["enabled"] = (m == "cloud")
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(old, f, ensure_ascii=False, indent=2)
     return old
@@ -178,6 +241,8 @@ def cloud_models(c=None):
             # 会拿本机模型名去问百炼，直接被 404 顶回来；这份字段就是给前端
             # 按当前 scope 过滤下拉用的。
             "scope": str(item.get("scope") or "").strip().lower(),
+            # 单条模型可以覆盖顶层 wire：openai | anthropic
+            "wire": str(item.get("wire") or "").strip().lower(),
             "vision": bool(item.get("vision", c.get("vision", False))),
             "thinking": bool(item.get("thinking", c.get("thinking", False))),
             "tools": bool(item.get("tools", False)),
@@ -194,6 +259,7 @@ def cloud_models(c=None):
                 "id": mid,
                 "name": "",
                 "scope": "",
+                "wire": "",
                 "vision": bool(c.get("vision", False)),
                 "thinking": bool(c.get("thinking", False)),
                 "tools": False,
@@ -275,6 +341,84 @@ def cloud_model_ids(c=None):
     只会让人拿着本机模型名去问厂商，回来一句 model not found。
     """
     return [m["id"] for m in cloud_models(c) if str(m.get("scope") or "") != "local"]
+
+
+# ── 主模型模式：cloud / local 两块归一化（设置页双模式的数据来源）─────────────
+
+def active_mode(c=None):
+    """当前主模型模式：'cloud' | 'local'。
+
+    新配置显式写 `mode`；旧配置没写时按 `enabled` 派生（True=cloud，False=local）。
+    """
+    c = c if c is not None else config()
+    m = str(c.get("mode") or "").strip().lower()
+    if m in ("cloud", "local"):
+        return m
+    return "cloud" if c.get("enabled") else "local"
+
+
+def _split_models(c):
+    """把清单按 scope 拆成本地 / 云端两组（scope 为空的老条目两边都留）。"""
+    locals_, clouds_ = [], []
+    for m in cloud_models(c):
+        s = str(m.get("scope") or "").strip().lower()
+        if s == "local":
+            locals_.append(m)
+        elif s == "cloud":
+            clouds_.append(m)
+        else:
+            locals_.append(m)
+            clouds_.append(m)
+    return locals_, clouds_
+
+
+def local_block(c=None):
+    """本地主模型块：端点（默认 8090/v1）+ 当前模型 + 本地清单。
+
+    本地模型缺省时取清单第一条；key 用占位（Basalt 不校验）。
+    """
+    c = c if c is not None else config()
+    locals_, _ = _split_models(c)
+    model = str(c.get("local_model") or "").strip()
+    if not model and locals_:
+        model = locals_[0]["id"]
+    return {
+        "endpoint": llamacpp_url(c),
+        "model": model,
+        "key": str(c.get("local_key") or "sk-basalt-local").strip(),
+        "models": locals_,
+    }
+
+
+def cloud_block(c=None):
+    """云端主模型块：地址 / Key / 协议线 / 出网代理 / 当前模型 / 云端清单。"""
+    c = c if c is not None else config()
+    _, clouds_ = _split_models(c)
+    return {
+        "base_url": str(c.get("base_url") or "").strip(),
+        "api_key": str(c.get("api_key") or "").strip(),
+        "wire": str(c.get("wire") or "openai").strip().lower(),
+        "proxy": str(c.get("proxy") or "").strip(),
+        "model": str(c.get("model") or "").strip(),
+        "models": clouds_,
+    }
+
+
+def active_main(c=None):
+    """当前生效的主模型目标（供主对话与 dfy_models 主场景跟随）。
+
+    返回 {mode, base_url, api_key, model, wire, proxy, scope}：
+      · cloud → base_url 是云端厂商/OFM 地址；
+      · local → base_url 是本机回环端点（8090/v1），经代理转 OpenAI 协议。
+    """
+    c = c if c is not None else config()
+    if active_mode(c) == "local":
+        lb = local_block(c)
+        return {"mode": "local", "base_url": lb["endpoint"], "api_key": lb["key"],
+                "model": lb["model"], "wire": "openai", "proxy": "", "scope": "local"}
+    cb = cloud_block(c)
+    return {"mode": "cloud", "base_url": cb["base_url"], "api_key": cb["api_key"],
+            "model": cb["model"], "wire": cb["wire"], "proxy": cb["proxy"], "scope": "cloud"}
 
 
 # 各厂商"官方标注免费"的模型目录。

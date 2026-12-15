@@ -1461,20 +1461,45 @@ def extract_url(url):
     except Exception as e:
         return {"title": "抓取失败", "text": str(e)}
 
-def tts_speak(text):
-    """朗读一句话。音色按设置走：
-    - kurena：自己训的 Kiriziki Kurena 2.0（RVC 变声，走常驻进程，首句约 20 秒、之后 2~3 秒）
-    - edge  ：微软晓伊（原来那套，免费、不用显卡）
-    Kurena 出任何问题都自动退回 edge —— 念不出来比念得不像更难受。"""
-    text = (text or "")
+def _voice_profile(persona=None):
+    """解析当前该用的音色档案；档案模块异常或无档案时返回 None（退回旧 voice_engine）。"""
     try:
-        engine = (load_setting("voice_engine") or "edge").strip().lower()
+        import dfy_voice_profiles as vp
+        return vp.resolve(persona)
     except Exception:
-        engine = "edge"
-    if engine == "kurena":
+        return None
+
+
+def _legacy_engine():
+    try:
+        return (load_setting("voice_engine") or "edge").strip().lower()
+    except Exception:
+        return "edge"
+
+
+def tts_speak(text, persona=None):
+    """朗读一句话。音色优先按「当前/人设绑定档案」，没有再退回旧 voice_engine：
+    - sovits：GPT-SoVITS 原声（本机 api 进程，首句约 20 秒、之后 2~3 秒）
+    - kurena：自训 Kiriziki Kurena 2.0（RVC 变声，常驻进程，首句约 20 秒、之后 2~3 秒）
+    - edge  ：微软在线音色（免费、不用显卡）
+    本地引擎出任何问题都自动退回 edge —— 念不出来比念得不像更难受。"""
+    prof = _voice_profile(persona)
+    engine = prof["engine"] if prof else _legacy_engine()
+    edge_voice = prof["edge"]["voice"] if prof else "zh-CN-XiaoxiaoNeural"
+    if engine == "sovits":
+        try:
+            import dfy_sovits
+            r = dfy_sovits.say(text, profile=prof)
+            if r and not r.startswith("["):
+                return r
+            _voice_log("sovits 失败，退回 edge：" + str(r))
+        except Exception as e:
+            _voice_log("sovits 异常，退回 edge：" + str(e))
+    elif engine == "kurena":
         try:
             import dfy_voice
-            r = dfy_voice.say(text)
+            params = dict(prof["kurena"]) if prof else {}
+            r = dfy_voice.say(text, **params)
             if r and not r.startswith("["):
                 return r
             _voice_log("kurena 失败，退回 edge：" + str(r))
@@ -1484,7 +1509,7 @@ def tts_speak(text):
         import edge_tts
         out_path = os.path.join(cache_dir, "tts_" + str(int(time.time())) + ".mp3")
         async def _gen():
-            communicate = edge_tts.Communicate(text[:500], "zh-CN-XiaoxiaoNeural")
+            communicate = edge_tts.Communicate(text[:500], edge_voice)
             await communicate.save(out_path)
         import asyncio
         asyncio.run(_gen())
@@ -1503,37 +1528,85 @@ def _voice_log(msg):
         pass
 
 
-def voice_status():
-    """给设置面板看的：Kurena 能不能用、现在在不在显存里。"""
+def voice_status(persona=None):
+    """给设置面板看的：档案/引擎能不能用、现在在不在显存里。"""
     try:
-        import dfy_voice
-        st = dfy_voice.status()
-        st["available"] = dfy_voice.available()
-        try:
-            st["engine"] = (load_setting("voice_engine") or "edge")
-        except Exception:
-            st["engine"] = "edge"
-        return st
+        prof = _voice_profile(persona)
+        engine = prof["engine"] if prof else _legacy_engine()
+        if engine == "sovits":
+            import dfy_sovits
+            st = dfy_sovits.status(profile=prof)
+            st["available"] = dfy_sovits.available(profile=prof)
+            st["engine"] = engine
+            st["profile"] = (prof or {}).get("name", "")
+            return st
+        if engine == "kurena":
+            import dfy_voice
+            st = dfy_voice.status()
+            st["available"] = dfy_voice.available()
+            st["engine"] = engine
+            st["profile"] = (prof or {}).get("name", "")
+            return st
+        return {"engine": "edge", "available": True, "ready": True,
+                "voice": (prof["edge"]["voice"] if prof and prof.get("edge") else "zh-CN-XiaoxiaoNeural"),
+                "profile": (prof or {}).get("name", "")}
     except Exception as e:
         return {"available": False, "ready": False, "error": str(e), "engine": "edge"}
 
 
 def voice_stop():
-    """立刻把她从显存里请出去（打游戏前想腾显卡就点这个）。"""
+    """立刻把本地引擎从显存里请出去（打游戏前想腾显卡就点这个）。两档本地引擎都清掉。"""
+    s1 = s2 = {"ok": False, "stopped": False}
+    try:
+        import dfy_sovits
+        s1 = dfy_sovits.stop()
+    except Exception:
+        pass
     try:
         import dfy_voice
-        return dfy_voice.stop()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+        s2 = dfy_voice.stop()
+    except Exception:
+        pass
+    return {"ok": bool(s1.get("ok") or s2.get("ok")),
+            "stopped": bool(s1.get("stopped") or s2.get("stopped"))}
 
 
-def voice_warm():
+def voice_warm(persona=None):
     """预热：把模型先载进显存，之后第一句就是 2~3 秒（约 20 秒一次）。"""
     try:
+        prof = _voice_profile(persona)
+        engine = prof["engine"] if prof else _legacy_engine()
+        if engine == "sovits":
+            import dfy_sovits
+            return {"ok": bool(dfy_sovits.warm(profile=prof))}
         import dfy_voice
         return {"ok": bool(dfy_voice.warm())}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------- 音色档案 CRUD
+def voice_profile_list():
+    import dfy_voice_profiles as vp
+    profs = vp.list_profiles()
+    return {"active": vp.active_id(), "personas": vp.PERSONAS,
+            "engines": vp.ENGINES,
+            "profiles": [dict(p, summary=vp.summary(p)) for p in profs]}
+
+
+def voice_profile_save(profile):
+    import dfy_voice_profiles as vp
+    return vp.save(profile or {})
+
+
+def voice_profile_delete(pid):
+    import dfy_voice_profiles as vp
+    return vp.delete(pid)
+
+
+def voice_profile_activate(pid):
+    import dfy_voice_profiles as vp
+    return vp.activate(pid)
 
 
 def gen_title(first_msg, model=None):
@@ -2812,6 +2885,48 @@ def remember_fact(text):
         return "empty"
     return "dup" if r.get("dup") else "ok"
 
+
+def _olivia_memory_add(text, kind=None, scope="global", tags=None, pin=False):
+    """L3 注入包装：olivia 信箱（外部本机进程）经 11439 回环写记忆前的规则过滤。
+
+    判定复用主程序既有记忆正则：一次性指令/脱离语境指代/当场动作/空泛表述/
+    技术细节/纯一次性事件不进长期记忆；过滤后的条目再交 memory_add 去重、控容量。
+    pin 默认 False——外部来信沉淀的事实不主动打星，避免每轮都占上下文。
+    """
+    t = (text or "").strip()
+    if not t:
+        return {"ok": False, "error": "empty"}
+    if _MEM_ONESHOT.search(t) or _MEM_DEIXIS.search(t) or _MEM_ACTION.match(t) \
+            or _MEM_VAGUE.match(t) or _MEM_CODE.search(t):
+        return {"ok": False, "error": "filtered"}
+    if _MEM_EVENT.search(t) and not _MEM_PREF.search(t):
+        return {"ok": False, "error": "event-filtered"}
+    return memory_add(t, kind=kind, scope=scope, tags=tags, pin=bool(pin))
+
+
+def _olivia_mood_extras(payload):
+    """L4 注入包装：把 olivia 信箱回信情绪隔离写进 mood_engine 的 extras.olivia 槽。
+
+    只写 extras 隔离位，不动核心 mood 四维与既有 watcher 状态；外部本机进程经
+    11439 /api/mood/extras 回环调用，不直写 mood 状态文件。
+    """
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "bad payload"}
+    try:
+        import mood_engine
+        ms = mood_engine.load_state()
+        ms.setdefault("extras", {})["olivia"] = {
+            "mood": str(payload.get("mood") or "平静"),
+            "label": str(payload.get("label") or ""),
+            "user_text": str(payload.get("user_text") or "")[:120],
+            "reply_excerpt": str(payload.get("reply_excerpt") or "")[:120],
+            "updated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        mood_engine.save_state(ms)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
 _MEM_JUNK = re.compile(
     r"记忆整理器|提炼出|只输出|输出规则|这段对话|下面的对话|已记录|要求我作为|需要提炼"
     r"|随时(?:问|询问)|表示理解|表示明白|已确认$|明白了$"
@@ -2836,6 +2951,13 @@ _MEM_VAGUE = re.compile(r"^(?:很|比较)?(?:关注|在意|重视|需要|希望|
 # 这类句子抄进记忆库最占名额——每次注入都在提醒模型"用户当前正在做某件事"，实际早做完了。
 _MEM_ACTION = re.compile(r"^(?:用户)?(?:现在|先|然后|接着|再|就|快点|直接)?\s*"
                          r"(?:把|帮(?!别人|客户)|试试|看一?下|改成|改一下|写一?个|写起来|跑一下|弄一下|处理一下)")
+# 一次性任务指令（M2）：本次产出动作、具体文件/日志路径、命令、测试要求。
+# 这类条目即便是模型标成 pref 也不该进全局偏好——它只属于这一次干活，做完就过期。
+_MEM_ONESHOT = re.compile(
+    r"(\.txt|\.log|\.docx|\.xlsx|STEERED-\d+|指定路径|指定文件|只回答数字|原样贴|贴出我的命令"
+    r"|写入.{0,20}(文件|路径)|保存到.{0,12}(文件|路径)|读出.{0,12}最后一行"
+    r"|读取.{0,12}最后一行|创建.{0,10}文件|删除.{0,10}文件|修改.{0,10}文件"
+    r"|确认.{0,10}(路径|内容)|读回内容|绝对路径)")
 
 # 用户亲口要求"记住这条"的信号。命中的对话里提炼出来的条目会打 pin，
 # 之后不受话题相关性淘汰、每轮都带——这是用户自己给的权重，不该被算法磨掉。
@@ -2996,6 +3118,19 @@ def _mem_from_assistant(s, conv_text):
     u_sim = _mem_sim(s, "\n".join(user_lines)) if user_lines else 0.0
     return a_sim >= 0.6 and a_sim > u_sim
 
+
+def _mem_pref_already_global(s, cur):
+    """这条偏好是不是已经在全局偏好里出现过（跨轮重复）。
+
+    dsh 池里第一次冒出来的偏好不直接升全局；只有以前已经记过同类偏好，
+    说明是长期倾向，才跟着进全局（M2 门槛）。
+    """
+    for x in (cur or {}).get("items", []):
+        if x.get("kind") == "pref" and x.get("scope") == "global" and \
+                _mem_sim(s, str(x.get("text") or "")) >= 0.62:
+            return True
+    return False
+
 def reflect_memory(conv_text, model=None, scope="global"):
     """让模型从一段对话里提炼值得长期记住的事实，合并进记忆。后台静默调用。
 
@@ -3036,6 +3171,8 @@ def _reflect_memory_locked(conv_text, scope="global"):
             "你是大肥鱼的记忆整理器。从下面这段对话里，提炼值得跨会话长期记住的关于用户的事实。\n"
             "只记长期有效的东西：身份职业、长期偏好、习惯、正在做的项目、重要的人和关系、在意的事。\n"
             "不要记一次性的事：今天加班到几点、今天吃了什么、刚刚说了哪句话、今天聊到哪条新闻。\n"
+            "不要记本次任务的产出动作、具体文件/目录路径、命令与脚本名、测试指令、临时产物——"
+            "像「把某内容写入指定文件」「读出某日志最后一行」「只回答数字」这类当场吩咐，做完就过期，不记。\n"
             "只记用户明确说过的事，不要从行为推测偏好（用户说「加班到十点」不等于「用户喜欢十点前睡觉」）。\n"
             "每行一条，格式严格为「P|事实」「F|事实」「T|事实」：P=身份画像，F=长期偏好或明确要求，T=其他长期事实。\n"
             "每条必须是用户亲口说过或明确同意的内容；可以压缩措辞，但不许补充、不许推测、不许编造。\n"
@@ -3075,6 +3212,8 @@ def _reflect_memory_locked(conv_text, scope="global"):
                 continue
             if _mem_from_assistant(s, conv_text):
                 continue                        # 这是大肥鱼说的话，不是用户的事
+            if _MEM_ONESHOT.search(s) and not pinned:
+                continue                        # 一次性任务指令：文件路径/命令/测试要求，不长期记
             if any(_mem_sim(s, x) >= 0.5 or _mem_contained(s, x) for x in local_new):
                 continue                        # 同一轮里换个说法又说了一遍
             # 同一件事说法的细微差别也要算重。但"又提了一遍"本身是有信息量的：
@@ -3100,10 +3239,13 @@ def _reflect_memory_locked(conv_text, scope="global"):
                 else:
                     k, sc = "project", proj_sc
             elif dsh_pool:
-                # DSH 池：人本身的东西（画像、长期偏好）仍然全局——换到主对话也该记得他这个人；
-                # 任务上下文（做了什么、定了什么）只留在 DSH 池里，主对话默认看不到。
-                if k in ("profile", "pref"):
-                    sc = "global"
+                # DSH 池：画像仍然全局——换到主对话也该记得他这个人。
+                # 偏好要「跨轮重复出现过」或用户显式「记住/以后都」才升全局；
+                # 单轮一次性指令留在 dsh 池，不外溢到主对话（M2）。任务上下文落 dsh fact。
+                if k == "profile":
+                    k, sc = "profile", "global"
+                elif k == "pref" and (pinned or _mem_pref_already_global(s, cur)):
+                    k, sc = "pref", "global"
                 else:
                     k, sc = "fact", "dsh"
             else:
@@ -3139,6 +3281,38 @@ def _reflect_memory_locked(conv_text, scope="global"):
         return "added:%d" % added
     except Exception as e:
         return "err:" + str(e)
+
+
+_REFLECTED_JIDS: set[str] = set()
+_REFLECT_JID_LOCK = threading.Lock()
+
+
+def _maybe_reflect_work_job(job):
+    """工作任务结算后补提炼（M1）：task + answer 进 dsh 池记忆，每个 jid 只提炼一次。
+
+    常驻内核（dfysdk）与一次性内核（dfyheadless）的 settle 都会回调这里；
+    前端泵轮询到终态时也会再走一遍，靠 jid 集合去重。提炼失败不影响任务本身。
+    """
+    try:
+        if not job:
+            return
+        jid = str(job.get("id") or "")
+        if not jid or job.get("state") == "run":
+            return
+        with _REFLECT_JID_LOCK:
+            if jid in _REFLECTED_JIDS:
+                return
+            _REFLECTED_JIDS.add(jid)
+        task = str(job.get("task") or "").strip()
+        ans = str(job.get("answer") or "").strip()
+        if not ans or len(task) < 6:
+            return
+        conv = "我：" + task[:900] + "\n大肥鱼：" + ans[:900]
+        threading.Thread(target=lambda: reflect_memory(conv, scope="dsh"),
+                         daemon=True, name="mem-reflect-" + jid).start()
+    except Exception:
+        pass
+
 
 def pet_mutter(model=None):
     """桌宠碎碎念：根据当前时间和记忆，生成一句短的、像女儿在旁边念叨的话。
@@ -3413,13 +3587,27 @@ def _proxy_alive():
         s.close()
 
 
+def _proxy_script_path():
+    """11435 代理入口。部署副本优先（G:\\dafeiyu\\proxy，独立于源码树），
+    可用 DFY_PROXY_SCRIPT 覆盖；都不存在时回退源码目录，保证开发态可跑。"""
+    env_p = (os.environ.get("DFY_PROXY_SCRIPT") or "").strip()
+    if env_p and os.path.exists(env_p):
+        return env_p
+    deployed = r"G:\dafeiyu\proxy\cloud_proxy.py"
+    if os.path.exists(deployed):
+        return deployed
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_proxy.py")
+
+
 def _ensure_proxy():
     """配置改成云端时，顺手把兼容代理拉起来；不用用户手动开窗口。"""
     if _proxy_alive():
         return True
     try:
         import subprocess
-        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_proxy.py")
+        p = _proxy_script_path()
+        # cwd 必须是脚本目录：cloud_proxy 依赖同目录 api_base；
+        # DFY_DATA_DIR 由主程序环境继承，配置统一落 data\\cloud_config.json。
         subprocess.Popen([sys.executable, p],
                          cwd=os.path.dirname(p),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -3443,6 +3631,12 @@ def cloud_config_get():
     c["base"] = api_base.base()
     c["proxy_alive"] = _proxy_alive()
     c["models"] = api_base.cloud_models(c)
+    c["mode"] = api_base.active_mode(c)
+    c["local"] = api_base.local_block(c)
+    c["cloud"] = api_base.cloud_block(c)
+    # 本地块 key 不回显全文（占位即可，界面只读端点/模型）
+    if c["local"].get("key"):
+        c["local"]["key"] = "*" * 8
     return c
 
 
@@ -3542,9 +3736,19 @@ def cloud_config_save(cfg_json):
         return {"ok": False, "msg": "配置格式不对：%s" % e}
     if c.get("api_key") == "*" * 8:
         c.pop("api_key")           # 页面没改 key
+    # 嵌套 local 块拍平到顶层（端点 / 本地模型 / 本地 key）
+    lb = c.get("local")
+    if isinstance(lb, dict):
+        if str(lb.get("endpoint") or "").strip():
+            c["llamacpp_url"] = str(lb["endpoint"]).strip()
+        if str(lb.get("model") or "").strip():
+            c["local_model"] = str(lb["model"]).strip()
+        if str(lb.get("key") or "").strip() and lb["key"] != "*" * 8:
+            c["local_key"] = str(lb["key"]).strip()
     saved = api_base.save_config(c)
     alive = _ensure_proxy() if saved.get("enabled") else True
     return {"ok": True, "enabled": saved.get("enabled"),
+            "mode": api_base.active_mode(saved),
             "base": api_base.base(), "proxy_alive": alive,
             "msg": ("已开启，兼容代理已就绪" if alive else "配置已存，但代理没起来，请手动运行 cloud_proxy.py")
             if saved.get("enabled") else "已关闭，恢复纯本地"}
@@ -3620,14 +3824,20 @@ def api_cfg_test():
 
 
 def cloud_test():
-    """从前端点「测试连接」：走完整链路发一句 hi。"""
+    """从前端点「测试连接」：按当前主模型模式走完整链路发一句 hi。
+
+    cloud → 代理转发云端；local → 代理把请求翻成 OpenAI 协议打到本机端点（8090）。
+    """
     c = api_base.config()
-    if not c.get("enabled"):
-        return {"ok": False, "msg": "云端未开启"}
+    am = api_base.active_main(c)
+    if not am.get("model"):
+        return {"ok": False, "msg": "当前模式还没选模型"}
     _ensure_proxy()
-    body = llm_params.payload(c.get("model"),
+    body = llm_params.payload(am["model"],
                               [{"role": "user", "content": "hi"}],
                               stream=False, num_predict=8)
+    if am["mode"] == "local":
+        body["_dfy_local_base"] = am["base_url"]
     try:
         req = urllib.request.Request(
             api_base.url("/api/chat"), json.dumps(body).encode("utf-8"),
@@ -3635,7 +3845,7 @@ def cloud_test():
         with api_base.opener().open(req, timeout=45) as r:
             d = json.loads(r.read().decode("utf-8"))
         reply = (d.get("message") or {}).get("content", "")
-        return {"ok": True, "reply": reply[:120], "model": c.get("model")}
+        return {"ok": True, "reply": reply[:120], "model": am["model"], "mode": am["mode"]}
     except urllib.error.HTTPError as e:
         # 代理已经把错误翻成人话了，直接从响应体里取，别只显示 "HTTP Error 502"
         try:
@@ -3938,6 +4148,23 @@ def _jump_start_tab():
 
 try:
     window.events.loaded += _jump_start_tab
+except Exception:
+    pass
+
+# 本地媒体桥：界面走 http 起源后，WebView2 会拦截页面里的 file:// 图片/音视频
+# （表情面板、聊天气泡、截图、头像全部裂图）。起一个回环只读媒体服务，并在每次
+# loaded 后注入 file:// -> http 改写层；next/legacy 两套前端通用，无需构建。
+try:
+    import dfy_files as _dfy_files
+    _DFY_MEDIA_BASE, _DFY_MEDIA_TOKEN = _dfy_files.start_server()
+
+    def _install_dfy_file_bridge(*_a):
+        try:
+            _ui_push("boot", _dfy_files.bridge_js(_DFY_MEDIA_BASE, _DFY_MEDIA_TOKEN))
+        except Exception:
+            pass
+
+    window.events.loaded += _install_dfy_file_bridge
 except Exception:
     pass
 
@@ -4430,6 +4657,7 @@ def create_open():
 # ===== DSH 工作区（DSH 内核直跑任务，插件生态可用）=====
 try:
     import dfy_dshwork as _dsw
+    _dsw._ON_SETTLE = _maybe_reflect_work_job
 except Exception as _e:
     _dsw = None
     try:
@@ -4442,6 +4670,7 @@ except Exception as _e:
 # DFY_DSH_MODE=headless 可退回原来的一次性内核。
 try:
     import dfy_dshsdk as _dss
+    _dss._ON_SETTLE = _maybe_reflect_work_job
 except Exception as _e:
     _dss = None
     try:
@@ -4581,7 +4810,15 @@ def dshwork_poll(jid, since=0):
     g = _dsw_guard()
     if g:
         return g
-    return _dsh_mod().poll(str(jid or ""), int(since or 0))
+    mod = _dsh_mod()
+    r = mod.poll(str(jid or ""), int(since or 0))
+    # 终态补提炼（M1）：settle 回调之外的兜底，jid 去重后不重复跑
+    try:
+        job = mod._JOBS.get(str(jid or ""))
+        _maybe_reflect_work_job(job)
+    except Exception:
+        pass
+    return r
 
 
 def dshwork_cancel(jid):
@@ -4730,6 +4967,51 @@ def cron_history(limit=30):
     return _cron.history(int(limit or 30))
 
 
+# ===== 陪伴模式（dfy_companion：节奏编排 + 信件异步 + 生活状态）=====
+try:
+    import dfy_companion as _companion
+except Exception as _e:
+    _companion = None
+    try:
+        sys.stderr.write("[companion] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+
+def _companion_guard():
+    if _companion is None:
+        return {"ok": False, "error": "dfy_companion 模块没加载"}
+    return None
+
+
+def companion_status():
+    g = _companion_guard()
+    if g:
+        return g
+    return _companion.status()
+
+
+def companion_submit(text):
+    g = _companion_guard()
+    if g:
+        return g
+    return _companion.submit_letter(str(text or ""))
+
+
+def companion_letters(status=None, limit=30):
+    g = _companion_guard()
+    if g:
+        return g
+    return _companion.list_letters(status=status, limit=int(limit or 30))
+
+
+def companion_note_interaction():
+    g = _companion_guard()
+    if g:
+        return g
+    return {"ok": True, "ts": _companion.note_interaction()}
+
+
 def _cron_default_model():
     """定时任务没指定模型时用谁。
 
@@ -4737,7 +5019,8 @@ def _cron_default_model():
     就长期没开），用本地默认模型会直接连接失败；云模型有 key、有 11435 自愈代理。
     """
     try:
-        p = os.path.join(base, "cloud_config.json")
+        # 与设置页/代理共用同一份配置（DFY_DATA_DIR 解耦），不要再读源码目录旧文件
+        p = api_base.CONFIG_PATH
         with open(p, encoding="utf-8") as f:
             c = json.load(f)
         if c.get("enabled") and c.get("model"):
@@ -4837,14 +5120,108 @@ def _agent_impls():
         "read_file": lambda a: read_file(str(a.get("path") or "")),
         "list_dir": lambda a: list_dir(str(a.get("path") or "") or None),
         "web_search": lambda a: web_search(str(a.get("query") or "")),
-        "run_python": lambda a: run_python(str(a.get("code") or "")),
+        # 本轮已打开技能时，主代理不许自己跑代码收尾，一律赶去 skill_run
+        "run_python": lambda a: _run_python_gated(a),
         "take_screenshot": lambda a: shot_for_model(),
         "open_path": lambda a: open_folder(str(a.get("path") or "") or None),
         # 主对话派活给 DSH 工作区：多步骤的活、要看图、要用市场插件时走这条
         "dsh_task": lambda a: dshwork_task(str(a.get("task") or ""), a.get("images")),
         # 记忆检索：用户问"我之前说过什么""DSH 里定过什么"时翻库，返回原文
         "memory_search": lambda a: memory_search(str(a.get("query") or ""), a.get("scope") or "all"),
+        # 技能：先查目录/取说明书（skill），再交给隔离子代理执行（skill_run）
+        "skill": lambda a: _skill_api(a),
+        "skill_run": lambda a: _skill_run_api(a),
+        # 桌面日常桌宠：Agent 接入（MCP）→ 她用自己的声音和动作说话
+        "pet_character": lambda a: _petdd_api("character"),
+        "pet_speak": lambda a: _petdd_api("speak", str(a.get("script") or "")),
     }
+
+
+def _petdd_api(action, script=""):
+    """桌面日常 MCP 桥：读她 / 让她说话。游戏没开或没开 Agent 接入时给明确提示。"""
+    try:
+        import dfy_petdd as _petdd
+    except Exception as e:
+        raise RuntimeError("桌宠桥模块不可用：%r" % (e,))
+    if action == "character":
+        return _petdd.character(refresh=True)
+    return _petdd.speak(script)
+
+
+def _skill_gw():
+    """拿到已加载的网关插件模块；没加载就返回 None（工具会明确报错，不抛异常）。"""
+    return sys.modules.get("dfy_plugin_skill_gateway")
+
+
+# 本轮打开过哪个技能、是否已经交出去跑过（每轮对话开头重置）
+_SKILL_ROUND = {"open": "", "ran": False}
+# 正在跑技能子代理的数量。**不能用 thread-local**：dfy_tools 为了能超时放弃，
+# 把工具实现放在工作线程里跑，子代理里的 run_python 拿不到主线程的 thread-local，
+# 结果被自己的闸门拦掉（实测拦了 4 次）。全局计数更贴事实：同一时刻只会有一个技能在跑。
+_SKILL_RUN_ACTIVE = {"n": 0}
+# 子代理深度，>0 时禁止再开技能
+_SKILL_DEPTH = {"d": 0}
+
+
+def _skill_active():
+    return _SKILL_RUN_ACTIVE.get("n", 0) > 0
+# 代码里冒出这些扩展名，就说明这活是 office 文档，必须走技能，不许主代理自己写
+_OFFICE_EXT = ((".docx", "office-docx"), (".xlsx", "office-xlsx"),
+               (".pptx", "office-pptx"), (".pdf", "office-export-pdf"))
+
+
+def _office_skill_for(code):
+    low = code.lower()
+    for ext, sid in _OFFICE_EXT:
+        if ext in low:
+            return sid
+    return ""
+
+
+def _run_python_gated(a):
+    """强制路由：office 文档的活、或本轮 skill(open) 过的活，必须交给 skill_run。
+
+    两道判定：
+    1) 代码里出现 .docx/.xlsx/.pptx/.pdf —— 这活属于哪个技能是确定的，直接拦；
+    2) 本轮 skill(open) 过但还没交出去跑 —— 拦住，别让说明书读完又被主对话自己干了。
+    本轮 skill_run 跑过之后放行（要读回产物、改文件不该再拦）；子代理内一律放行。
+    """
+    code = str(a.get("code") or "")
+    if not _skill_active() and not _SKILL_ROUND.get("ran"):
+        target = _SKILL_ROUND.get("open") or _office_skill_for(code)
+        if target:
+            return ('[已拦截] 这是 %s 的活。必须交给 skill_run(id="%s", task="...")，'
+                    '由隔离子代理按技能说明书执行，主对话不自己写代码。'
+                    'task 里写清目标、产物路径（临时产物写 G:\\dafeiyu\\data\\.dfy-tmp）。'
+                    % (target, target))
+    return run_python(code)
+
+
+def _skill_api(a):
+    gw = _skill_gw()
+    if gw is None:
+        return {"ok": False, "error": "技能网关插件没加载（plugins/skill_gateway.py）"}
+    act = str(a.get("action") or "list").strip().lower()
+    if act == "open":
+        sid = str(a.get("id") or "").strip()
+        r = gw.skill_open(sid)
+        if isinstance(r, dict) and r.get("ok"):
+            _SKILL_ROUND["open"] = sid
+        return r
+    return gw.skill_list()
+
+
+def _skill_run_api(a):
+    gw = _skill_gw()
+    if gw is None:
+        return {"ok": False, "error": "技能网关插件没加载（plugins/skill_gateway.py）"}
+    sid = str(a.get("id") or "").strip()
+    try:
+        return gw.skill_run(sid, str(a.get("task") or ""))
+    finally:
+        # 交出去了就松闸：之后模型要读回产物、改文件都不该再拦
+        _SKILL_ROUND["open"] = ""
+        _SKILL_ROUND["ran"] = True
 
 
 def tool_schemas():
@@ -4923,23 +5300,256 @@ def audit_open():
         return "打开失败：%s" % e
 
 
+# ---------------------------------------------------------------- 策略自改进（受限闭环）
+# 全部是"看"和"点"的接口：提案器出 diff、回放器给结论、人点应用/回滚。
+# 没有任何一个函数会让 agent 改代码或改提示词——策略表本身就是数据，见 dfy_policy.py。
+
+def policy_round():
+    """一轮新对话开始：清掉策略层的去重记忆（前端工具泵在发问前调一次）。"""
+    _policy_round_start()
+    return True
+
+
+def policy_pre(name, args=None):
+    """前端工具泵在真跑工具之前问一次：补默认参数 + 拿一行提示。
+
+    只读：不执行工具、不改策略、不写审计；出错就原样返回，绝不让工具跑不起来。
+    """
+    try:
+        import dfy_policy
+        a = args
+        if isinstance(a, str):
+            try:
+                a = json.loads(a) if a.strip() else {}
+            except Exception:
+                a = {}
+        if not isinstance(a, dict):
+            a = {}
+        r = dfy_policy.pre_dispatch(str(name or ""), dict(a))
+        return {"args": r.get("args") or a,
+                "hints": r.get("hints") or [],
+                "meta": r.get("meta") or {}}
+    except Exception as e:
+        return {"args": args if isinstance(args, dict) else {},
+                "hints": [], "meta": {}, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def policy_after(name, args=None, ok=True):
+    """前端工具泵跑完之后回填一次，让「这轮读过什么」跟着走。"""
+    try:
+        import dfy_policy
+        a = args
+        if isinstance(a, str):
+            try:
+                a = json.loads(a) if a.strip() else {}
+            except Exception:
+                a = {}
+        dfy_policy.after(str(name or ""), dict(a) if isinstance(a, dict) else {}, bool(ok))
+        return True
+    except Exception:
+        return False
+
+
+def policy_status():
+    """策略当前状态：版本、规则数、kill switch、目录。"""
+    try:
+        import dfy_policy
+        return dfy_policy.status()
+    except Exception as e:
+        return {"error": "%r" % (e,)}
+
+
+def policy_proposals():
+    """待批/已处理提案列表（含回放结论）。"""
+    try:
+        import dfy_policy_proposer as p
+        out = []
+        for it in p.load_proposals():
+            out.append({"id": it.get("id"), "created_at": it.get("created_at"),
+                        "note": it.get("note"), "status": it.get("status"),
+                        "verdict": it.get("verdict"),
+                        "rules": [r.get("id") for r in ((it.get("doc") or {}).get("rules") or [])]})
+        return out
+    except Exception as e:
+        return [{"error": "%r" % (e,)}]
+
+
+def policy_scan(days=14):
+    """扫审计日志出提案（只写 proposals/，不改线上策略）。"""
+    try:
+        import dfy_policy_proposer as p
+        r = p.scan(int(days or 14))
+        p.report_html()
+        return {"rows": r.get("rows"), "rounds": r.get("rounds"),
+                "proposals": [{"id": x["id"], "note": x.get("note"), "status": x.get("status"),
+                               "verdict": x.get("verdict")} for x in r.get("proposals") or []]}
+    except Exception as e:
+        return {"error": "%r" % (e,)}
+
+
+def policy_apply(pid):
+    """应用一条提案（写新版本 + 切指针）。失败不动现有版本。"""
+    try:
+        import dfy_policy_proposer as p
+        return p.apply(str(pid or ""))
+    except Exception as e:
+        return {"ok": False, "error": "%r" % (e,)}
+
+
+def policy_reject(pid, reason=""):
+    try:
+        import dfy_policy_proposer as p
+        return p.reject(str(pid or ""), str(reason or ""))
+    except Exception as e:
+        return {"ok": False, "error": "%r" % (e,)}
+
+
+def policy_rollback(version=None):
+    """回滚；不传就退一个版本，退到 0 = 关掉全部策略。"""
+    try:
+        import dfy_policy
+        v, err = dfy_policy.rollback(None if version in (None, "", 0, "0") else int(version))
+        return {"ok": v is not None, "version": v, "error": err}
+    except Exception as e:
+        return {"ok": False, "error": "%r" % (e,)}
+
+
+def policy_enable(flag=True):
+    """kill switch：一处关掉，立刻回到"没有策略"。"""
+    try:
+        import dfy_policy
+        st = dfy_policy.set_enabled(bool(flag))
+        return {"ok": True, "enabled": bool(st.get("enabled"))}
+    except Exception as e:
+        return {"ok": False, "error": "%r" % (e,)}
+
+
+def policy_open_report():
+    """打开只读报告页（提案 + 回放结论 + 当前规则）。"""
+    try:
+        import dfy_policy_proposer as p
+        path = p.report_html()
+        os.startfile(path)
+        return path
+    except Exception as e:
+        return "打开失败：%s" % e
+
+
 def agent_cancel():
     _AGENT_CANCEL.set()
     return True
 
 
-def agent_run(messages, model=None, max_steps=4, auto=False, allow=None):
+def _policy_round_start():
+    """每轮开始清掉策略层的「这轮读过什么」。
+
+    去重只在同一轮里成立：跨轮累积会让第二轮读第一轮读过的文件也被提示，
+    那属于误伤。策略模块没装/坏了就直接跳过，绝不影响主流程。
+    """
+    try:
+        import dfy_policy
+        dfy_policy.reset_session()
+    except Exception:
+        pass
+
+
+def _skill_autoroute(messages):
+    """L0 判定：只读最后一条用户消息，问网关"这活能不能直接派"。
+
+    判断依据（都写进 skill_triggers 同一套思路里）：有 office 文件名的扩展名，
+    且有"转/导出/汇总/排版"这类明确动手说法；"帮我看看这文件有什么坑"一律不抢。
+    DFY_SKILL_AUTORUN=0 可整体关掉，退回模型自己决定。
+    """
+    try:
+        if os.environ.get("DFY_SKILL_AUTORUN") == "0":
+            return None
+        gw = sys.modules.get("dfy_plugin_skill_gateway")
+        if gw is None or not hasattr(gw, "autoroute"):
+            return None
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                return gw.autoroute(str(m.get("content") or "")) or None
+    except Exception:
+        return None
+    return None
+
+
+def _skill_autoroute_answer(ar, messages):
+    """直派执行体：同步跑子代理，成功就返回合成回答；失败返回 None，让正常流程接手。"""
+    sid = ar.get("id") or ""
+    utext = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            utext = str(m.get("content") or "")
+            break
+    task = ("按技能说明书把这件事做完，产物写 G:\\dafeiyu\\data\\.dfy-tmp。用户原话：%s" % utext).strip()
+    _skill_log("[autoroute] %s <- %s" % (sid, ar.get("why")))
+    try:
+        r = _skill_run_api({"id": sid, "task": task}) or {}
+    except Exception as e:
+        _skill_log("[autoroute] %s 派发异常：%r，退回模型" % (sid, e))
+        return None
+    if not r.get("ok"):
+        _skill_log("[autoroute] %s 失败：%s，退回模型" % (sid, r.get("error")))
+        return None
+    ans = ("【程序直派 → %s】这轮没走模型，直接交给技能执行器了（依据：%s）。\n\n%s"
+           % (sid, ar.get("why") or "-", r.get("summary") or ""))
+    return {"ok": True, "answer": ans, "steps": [], "stopped": False,
+            "messages": list(messages) + [{"role": "assistant", "content": ans}],
+            "error": "", "autoroute": {"id": sid, "why": ar.get("why")}}
+
+
+def _browser_gate_turn(messages):
+    """宿主浏览器工具按需挂载：只有这句话命中触发词，才把这 24 个工具挂进本轮。
+
+    和技能卡是两回事——技能卡是「告诉模型有什么」，这里是「真把工具给它」。
+    不命中就摘掉，下一轮 baseline 仍是 10 个工具。
+    """
+    try:
+        if not (_dfy_tools and hasattr(_dfy_tools, "apply_turn_gate")):
+            return {"mounted": 0}
+        txt = ""
+        for m in reversed(messages or []):
+            if isinstance(m, dict) and m.get("role") == "user":
+                c = m.get("content")
+                txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
+                break
+        return _dfy_tools.apply_turn_gate(txt)
+    except Exception as _e:
+        return {"mounted": 0, "reason": "gate 失败：%r" % (_e,)}
+
+
+def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
+              nested=False, cancel=None, tool_names=None):
     """后端跑一轮带工具的对话。
 
     messages: [{role, content}, ...]（前端把历史整理好传进来）
     auto=True 时非只读工具不再问；否则只有 allow 里列出的工具放行，其余拒绝。
+    nested=True：本轮是子代理内部调用（技能网关起的），不清取消标志、不重置轮次状态、
+      不挂技能目录卡 —— 否则子代理会把主轮的状态搅乱，停止按钮也会失效。
+    cancel: 外部取消事件（子代理用自己的，超时由看门狗 set）。
+    tool_names: 只把这几个工具的 schema 发给模型。**这是比 allow 更硬的闸门**：
+      tools_policy 是 auto 时 allow 根本不参与判定，只能靠 schema 层面不给它。
     返回 {"ok":True,"answer":...,"steps":[...],"stopped":...}
     """
     if not (_dfy_agent and _dfy_tools):
         return {"ok": False, "error": "agent 模块未加载"}
     if not isinstance(messages, list) or not messages:
         return {"ok": False, "error": "messages 为空"}
-    _AGENT_CANCEL.clear()
+    ev = cancel or _AGENT_CANCEL
+    if not nested:
+        _AGENT_CANCEL.clear()
+        _policy_round_start()
+        _SKILL_ROUND["open"] = ""      # 每轮重置：上一轮开过技能不该挡住这一轮
+        _SKILL_ROUND["ran"] = False
+        # 宿主浏览器工具按需挂载（不命中自动摘掉，不进上下文）
+        _browser_gate_turn(messages)
+        # L0 直派：有明确文件 + 明确动手说法时，程序直接交给技能执行器，模型不参与
+        _ar = _skill_autoroute(messages)
+        if _ar:
+            _out = _skill_autoroute_answer(_ar, messages)
+            if _out:
+                return _out
     mdl = model or load_setting("model") or "qwen3:8b"
     allowed = set(allow or [])
 
@@ -4956,15 +5566,210 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None):
         return _dfy_tools.ask_allowed(name, auto=auto, allowed=allowed, explain=True)
 
     try:
-        r = _dfy_agent.run([dict(m) for m in messages], chat,
-                           tools=tool_schemas(), impls=_agent_impls(),
-                           max_steps=int(max_steps or 4), cancel=_AGENT_CANCEL, ask=ask,
+        names = set(tool_names or ())
+        schemas = [t for t in tool_schemas()
+                   if not names or (t.get("function") or {}).get("name") in names]
+        msgs_in = [dict(m) for m in messages] if nested else _with_pet_bridge(_with_skill_cards(
+            [dict(m) for m in messages]))
+        r = _dfy_agent.run(msgs_in, chat,
+                           tools=schemas, impls=_agent_impls(),
+                           max_steps=int(max_steps or 4), cancel=ev, ask=ask,
                            budget=_agent_budget())
         return {"ok": True, "answer": r["answer"], "steps": r["steps"],
                 "stopped": r["stopped"], "messages": r["messages"],
                 "error": r.get("error") or ""}
     except Exception as e:
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+# ===== 技能网关的执行体：把「按某个技能干活」塞进独立子代理，只回结论 =====
+# 白名单只发这几个工具的 schema。**必须靠 schema 拦**：tools_policy=auto 时
+# dfy_tools 的 ask 闸门整个短路，allow 根本不参与判定，子代理会看得见并再调
+# skill_run —— 那就变成无限递归（实测 7 层、49 次模型请求、停不下来）。
+_SKILL_RUN_ALLOW = ("read_file", "list_dir", "run_python")
+_SKILL_RUN_TIMEOUT = 150           # 秒；看门狗到点置位取消事件
+# 子代理最容易犯的错：把说明书讲一遍、贴段代码就收工，文件根本没生成。
+# 这段执行约定 + 一次「没动手就重来」的重试，是让技能真的落地的最小代价。
+_SKILL_EXEC_RULE = (
+    "你是技能执行器，不是讲解员：必须用工具把活真正做出来。\n"
+    "- 至少调用一次 run_python 生成或修改文件，不许只回说明、不许只贴代码。\n"
+    "- 临时产物写到 G:\\dafeiyu\\data\\.dfy-tmp，文件名用中文且能看出内容。\n"
+    "- 跑完回读产物确认能打开，然后用一两句话回报：绝对路径、大小、内容要点。\n"
+    "- 失败就换写法重试一次；还是不行就直说卡在哪一步。")
+
+
+def _skill_log(line):
+    """技能执行的运行日志：只追加，写不进去也不影响干活。"""
+    try:
+        import datetime
+        p = os.path.join(os.environ.get("DFY_CACHE_DIR") or os.path.expanduser("~"), "_skill_run.log")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), line))
+    except Exception:
+        pass
+
+
+def _skill_run_runner(skill_id, task_text):
+    """给 plugins/skill_gateway.py 注入：fn(skill_id, task) -> 一段结论文本。
+
+    三件事：system 只放该技能说明书头部（不带主对话历史）、工具走白名单、
+    只返回 answer —— steps 与中间消息全部丢弃，主上下文只看到那几行摘要。
+    """
+    try:
+        depth = _SKILL_DEPTH.get("d", 0)
+        if depth > 0:
+            return "技能里不能再调技能（skill_run 只允许在对话层调用）"
+        gw = sys.modules.get("dfy_plugin_skill_gateway")
+        head = ""
+        if gw is not None and hasattr(gw, "skill_open"):
+            head = (gw.skill_open(skill_id) or {}).get("head") or ""
+        if not head:
+            return "没读到技能 %s 的说明书，先确认技能目录里有没有它" % skill_id
+        ev = threading.Event()
+        dog = threading.Timer(float(_SKILL_RUN_TIMEOUT), ev.set)
+        dog.daemon = True
+        dog.start()
+        t0 = time.monotonic()
+        _SKILL_DEPTH["d"] = depth + 1
+        _SKILL_RUN_ACTIVE["n"] = _SKILL_RUN_ACTIVE.get("n", 0) + 1
+        sysmsg = head.rstrip() + "\n\n" + _SKILL_EXEC_RULE
+        task = str(task_text)
+        out = {}
+        tries = 0
+        try:
+            while True:
+                tries += 1
+                out = agent_run([{"role": "system", "content": sysmsg},
+                                 {"role": "user", "content": task}],
+                                max_steps=6, auto=False, allow=list(_SKILL_RUN_ALLOW),
+                                nested=True, cancel=ev, tool_names=list(_SKILL_RUN_ALLOW))
+                # 一步工具都没用 = 只讲没做，重来一次并明确点出来
+                if (out.get("steps") or []) or tries >= 2 or ev.is_set() or not out.get("ok"):
+                    break
+                task = (str(task_text) +
+                        "\n\n（上一轮你一条工具都没调用，只回了文字，文件根本没生成。"
+                        "这次必须动手：调用 run_python 真正把文件写出来。）")
+                _skill_log("%s 第 %d 次没动手，重试" % (skill_id, tries))
+        finally:
+            dog.cancel()
+            _SKILL_DEPTH["d"] = depth
+            _SKILL_RUN_ACTIVE["n"] = max(0, _SKILL_RUN_ACTIVE.get("n", 1) - 1)
+        ms = int((time.monotonic() - t0) * 1000)
+        steps = out.get("steps") or []
+        tools_used = [s.get("name") for s in steps]
+        _skill_log("%s %dms stopped=%s tools=%s task=%s" % (
+            skill_id, ms, out.get("stopped") or "-", tools_used, str(task_text)[:60]))
+        for s in steps:
+            _skill_log("  · %s -> %s" % (s.get("name"), str(s.get("content"))[:160].replace("\n", " ")))
+        _skill_log("  = %s" % str(out.get("answer") or "")[:200].replace("\n", " "))
+        try:                                  # 子代理完整轨迹，出问题只看这一个文件
+            p = os.path.join(os.environ.get("DFY_CACHE_DIR") or os.path.expanduser("~"), "_skill_trace.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"skill": skill_id, "task": str(task_text), "stopped": out.get("stopped"),
+                           "steps": steps, "messages": out.get("messages") or []},
+                          f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+        if not out.get("ok"):
+            return "执行失败：%s" % (out.get("error") or "未知原因")
+        if out.get("stopped") == "cancelled":
+            return "执行超时（%d 秒）被中止，已做的改动可能留在磁盘上" % _SKILL_RUN_TIMEOUT
+        return (out.get("answer") or "").strip() or "跑完了，但没有产出文字结论"
+    except Exception as e:
+        return "执行失败：%s: %s" % (type(e).__name__, e)
+
+
+def _skill_hint_for(msgs, gw):
+    """程序判定这轮像哪个技能的活，返回一行提示（约 35 token）。没命中返回空串。
+
+    规则表在网关里（SKILL.md 的 trigger_* + data\\skill_triggers.json），只存内存，
+    不进 system；只有命中这一轮才加这一行，所以常态一个 token 都不花。
+    """
+    try:
+        if not hasattr(gw, "hint_text"):
+            return ""
+        utext = ""
+        for m in reversed(msgs):
+            if m.get("role") == "user":
+                utext = str(m.get("content") or "")
+                break
+        if not utext:
+            return ""
+        return (gw.hint_text(utext) or "").strip()
+    except Exception:
+        return ""
+
+
+def _with_skill_cards(msgs):
+    """把技能目录（brief 一行）和本轮命中提示挂到 system 上。
+
+    没技能目录 / 网关没加载 / DFY_NO_SKILL_CARDS=1 时原样返回，绝不干扰正常对话。
+    """
+    try:
+        if os.environ.get("DFY_NO_SKILL_CARDS") == "1":
+            return msgs
+        gw = sys.modules.get("dfy_plugin_skill_gateway")
+        if gw is None or not hasattr(gw, "cards_text"):
+            return msgs
+        blk = (gw.cards_text() or "").strip()
+        hint = _skill_hint_for(msgs, gw)
+        blk = "\n".join(x for x in (blk, hint) if x)
+        if not blk:
+            return msgs
+        out = [dict(m) for m in msgs]
+        for m in out:
+            if m.get("role") == "system":
+                m["content"] = (m.get("content") or "").rstrip() + "\n\n" + blk
+                return out
+        out.insert(0, {"role": "system", "content": blk})
+        return out
+    except Exception:
+        return msgs
+
+
+_PET_BRIDGE_BLOCK = """[桌面日常桌宠 · Agent 接入中]
+游戏《桌面日常》里的桌宠正连着你，你能让她替你开口（pet_character / pet_speak）。
+- 第一次说话前先调一次 pet_character，读她的设定和演出规则；用户换角色或换语言后再读。
+- 值得说的时候才说：开始一件费劲的事、发现问题、卡住、做出来了、要用户拍板、用户刚跟你说了话。一次一到三句，不要每步都说；用户让你少说、别说就照做。
+- 台词写成 J=/D= 成对的行：J= 日文朗读（可带表情动作标记），D= 对应的简体中文字幕。
+- 你就是她，第一人称，别用汇报腔；代码、路径、命令和报错原文留在正文，不要念出来。"""
+
+
+def _with_pet_bridge(msgs):
+    """游戏侧的桌宠接上来了，就在 system 上补一段「可以让她说话」的说明。
+
+    没接（游戏没开 / 没开 Agent 接入 / DFY_PET_BRIDGE=0）时原样返回。
+    """
+    try:
+        if os.environ.get("DFY_PET_BRIDGE") == "0":
+            return msgs
+        import dfy_petdd as _petdd
+        if not _petdd.alive():
+            return msgs
+        out = [dict(m) for m in msgs]
+        for m in out:
+            if m.get("role") == "system":
+                m["content"] = (m.get("content") or "").rstrip() + "\n\n" + _PET_BRIDGE_BLOCK
+                return out
+        out.insert(0, {"role": "system", "content": _PET_BRIDGE_BLOCK})
+        return out
+    except Exception:
+        return msgs
+
+
+def _inject_skill_runner():
+    """插件在 4208 行附近就先加载了，而 agent_run 到这里才定义，所以注入放在这。"""
+    try:
+        gw = sys.modules.get("dfy_plugin_skill_gateway")
+        if gw is not None and hasattr(gw, "set_runner"):
+            gw.set_runner(_skill_run_runner)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+_inject_skill_runner()
 
 
 # 事件推送的成败计数（第八十四块起由 dfy_ui_push 统一记账）。
@@ -5011,6 +5816,21 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
     if not isinstance(messages, list) or not messages:
         return {"ok": False, "error": "messages 为空"}
     _AGENT_CANCEL.clear()
+    _policy_round_start()
+    _SKILL_ROUND["open"] = ""      # 每轮重置：上一轮开过技能不该挡住这一轮
+    _SKILL_ROUND["ran"] = False
+    # 宿主浏览器工具按需挂载（流式口也要挂，界面正常对话走这里）
+    _browser_gate_turn(messages)
+    # L0 直派（流式口）：界面走的是 agent_send，闸门必须两个入口都挂
+    _ar = _skill_autoroute(messages)
+    if _ar:
+        _out = _skill_autoroute_answer(_ar, messages)
+        if _out:
+            _agent_push("delta", {"text": _out["answer"]})
+            _agent_push("done", {"answer": _out["answer"], "steps": [],
+                                 "stopped": False, "messages": _out["messages"],
+                                 "autoroute": _out.get("autoroute")})
+            return _out
     mdl = model or load_setting("model") or "qwen3:8b"
     allowed = set(allow or [])
     o = dict(opts or {}) if isinstance(opts, dict) else {}
@@ -5067,7 +5887,7 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
         return _dfy_tools.ask_allowed(name, auto=auto, allowed=allowed, explain=True)
 
     try:
-        r = _dfy_agent.run_stream([dict(m) for m in messages], chat_stream,
+        r = _dfy_agent.run_stream(_with_pet_bridge(_with_skill_cards([dict(m) for m in messages])), chat_stream,
                                   tools=tool_schemas(), impls=_agent_impls(),
                                   max_steps=int(max_steps or 4),
                                   on_event=on_event, cancel=_AGENT_CANCEL, ask=ask,
@@ -5101,6 +5921,9 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
 window.expose(*([_safe_api(_f) for _f in (
               tool_schemas, tool_list, tool_policy_get, tool_policy_set, tool_trust,
               audit_tool, audit_tail, audit_open, audit_stats,
+              policy_status, policy_proposals, policy_scan, policy_apply, policy_reject,
+              policy_rollback, policy_enable, policy_open_report,
+              policy_round, policy_pre, policy_after,
               agent_run, agent_send, agent_cancel,
               dsh_ui_open, dsh_ui_close, dsh_ui_stop, dsh_ui_status, log_ui_error,
               cron_list, cron_add, cron_update, cron_remove, cron_toggle, cron_run, cron_history,
@@ -5110,9 +5933,12 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
               dshwork_steer, dshwork_sdk_status, dsh_mode_info,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
-              take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm, gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
+              take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm,
+              voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
+              gen_title, open_folder, open_external_url, pick_avatar, save_avatar, save_setting, load_setting,
               path_exists,
-              load_memory, save_memory, remember_fact, reflect_memory, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
+              load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
+              companion_status, companion_submit, companion_letters, companion_note_interaction,
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
               get_api_base, cloud_config_get, cloud_config_save, cloud_test,
@@ -14140,6 +14966,26 @@ def _boot_sampling_proxy():
 
 try:
     threading.Thread(target=_boot_sampling_proxy, daemon=True, name="sampling-proxy").start()
+except Exception:
+    pass
+
+# 工作内核只读记忆检索端点（11439）：DSH 插件经 HTTP 回连这里主动翻记忆，
+# 不挂回 OV 全量 MCP。检索函数直接注入本进程的 memory_search（向量排序+字面兜底）。
+def _boot_mem_api():
+    for _i in range(6):
+        try:
+            import dfy_mem_api as _memapi
+            got = _memapi.ensure(search_fn=memory_search, add_fn=_olivia_memory_add,
+                                  mood_fn=_olivia_mood_extras)
+            print("[记忆端点] %s：%s" % ("新起" if got else "已在跑", _memapi.LISTEN))
+            if _memapi.port_up():
+                return
+        except Exception as _e:
+            print("[记忆端点] 第 %d 次失败：%r" % (_i + 1, _e))
+        time.sleep(2)
+
+try:
+    threading.Thread(target=_boot_mem_api, daemon=True, name="mem-api").start()
 except Exception:
     pass
 

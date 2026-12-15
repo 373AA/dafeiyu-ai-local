@@ -94,8 +94,9 @@ def is_moe_big(model):
     else:
         try:
             import urllib.request, json as _json
+            import api_base
             _op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with _op.open("http://127.0.0.1:11434/api/tags", timeout=6) as r:
+            with _op.open(api_base.url("/api/tags"), timeout=6) as r:
                 for m in _json.loads(r.read().decode("utf-8")).get("models", []):
                     if m.get("name") == model and (m.get("size") or 0) >= 15 * 2**30:
                         big = True

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -36,16 +37,19 @@ STAGE_DIR = os.path.join(HOST_DIR, "pkgstage")
 
 
 def _home_is_complete(home):
-    """这个 home 能不能真的把插件跑起来：profile 里得带齐内置包。
+    """这个 home 能不能真的把插件跑起来：内置包（dsh-llm / dsh-credentials）得能解析到。
 
-    2026-11-20 的坑：E:\\DSH-home 是台旧机器留下的残缺副本（pnpm 把
-    @deepseek-ai/dsh-llm、dsh-credentials 挪进了 .ignored），插件装进去
-    一加载就 ERR_MODULE_NOT_FOUND；而官方前端 6811 用的是 D 盘那份完整 home。
-    两边各认一个 home，就出现「界面上装了、宿主里加载失败」。
+    不再死认 profiles/desktop —— 现在工作区用的是 dfyheadless，内置包还可能被
+    提升到 home 顶层 node_modules。两处任一对得上就算完整。
     """
-    nm = os.path.join(home, "profiles", "desktop", "node_modules", "@deepseek-ai")
-    return (os.path.exists(os.path.join(nm, "dsh-llm"))
-            and os.path.exists(os.path.join(nm, "dsh-credentials")))
+    for prof in ("dfyheadless", "desktop"):
+        nm = os.path.join(home, "profiles", prof, "node_modules", "@deepseek-ai")
+        if (os.path.exists(os.path.join(nm, "dsh-llm"))
+                and os.path.exists(os.path.join(nm, "dsh-credentials"))):
+            return True
+    nm2 = os.path.join(home, "node_modules", "@deepseek-ai")
+    return (os.path.exists(os.path.join(nm2, "dsh-llm"))
+            and os.path.exists(os.path.join(nm2, "dsh-credentials")))
 
 
 def _looks_like_home(home):
@@ -104,11 +108,43 @@ def _dsh_home_path():
     return os.path.join(data, "dsh")
 
 
-DSH_HOME = _dsh_home_path()
-PROFILE_DIR = os.path.join(DSH_HOME, "profiles", "desktop")
+def _dshwork_home():
+    """与 dfy_dshwork 用同一份 DSH home —— 这是唯一真源。
+
+    历史坑（2026-12-14 定位）：市场自己那套兜底逻辑会把 home 算成
+    <data>\\dsh（G:\\dafeiyu\\data\\dsh），而那个目录根本不存在；工作区内核
+    实际跑的是源码旁的 dsh_web\\dshhome。于是市场把「已装/启用」记在幽灵目录，
+    真实 profile 一个字节都没变，表现为「市场显示装了、工作区/DSH 里没有」。
+    """
+    v = (os.environ.get("DFY_DSH_HOME") or "").strip()
+    if v:
+        return v
+    cand = os.path.join(_THIS_DIR, "dsh_web", "dshhome")
+    if os.path.isdir(os.path.join(cand, "profiles")):
+        return cand
+    return _dsh_home_path()
+
+
+DSH_HOME = _dshwork_home()
+# 工作区内核用的 profile（dfy_dshwork.PROFILE 同值）。插件装这里才算真装上。
+PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfyheadless").strip() or "dfyheadless"
+PROFILE_DIR = os.path.join(DSH_HOME, "profiles", PROFILE)
 PROFILE_MODULES = os.path.join(PROFILE_DIR, "node_modules")
 PROFILE_PKG = os.path.join(PROFILE_DIR, "package.json")
 PATCH_FILE = os.path.join(PROFILE_DIR, "cordis.patch.yml")
+
+# 还要照顾到的其它 profile：DSH 原生 web 页面用 web / dfyweb 启动，
+# 它们以前完全看不到市场装的东西。装完会镜像过去（junction + deps + bundles）。
+MIRROR_PROFILES = [p.strip() for p in
+                   (os.environ.get("DFY_MARKET_MIRROR") or "web,dfyweb").split(",") if p.strip()]
+
+# 共用技能根：插件包里自带的 skills\<技能>\SKILL.md 会联到这里。
+# 主对话技能网关的 roots 只配了这一处，工作区内核的 $DSH_HOME/skills 也联到这里
+# （dfy_dshsdk._link_shared_skills），所以挂一次两边都有。
+SKILLS_HOME = (os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu\skills").strip()
+
+# git / github 类条目必须走系统代理，直连 GitHub 基本没速度（见用户环境约定）
+GIT_PROXY = (os.environ.get("DFY_PROXY") or "http://127.0.0.1:7897").strip()
 
 # 兼容宿主真正用来决定"加载哪些插件"的名单。
 # 市场原先只写 profile/package.json + cordis.patch.yml，而 dsh_host/host.mjs
@@ -120,7 +156,9 @@ HOST_MANIFEST = os.path.join(HOST_DIR, "host-plugins.json")
 HOST_PLUGIN_MODULES = os.path.join(HOST_DIR, "plugins", "node_modules")
 
 CATALOG_URL = "https://awesome-dsh-plugin.com/plugins.json"
-NPM_REGISTRY = "https://registry.npmmirror.com"
+# 默认走国内镜像；镜像没收录的小包（如 @slyr/dsh-grill-me）可用 DFY_NPM_REGISTRY 临时切官方源。
+NPM_REGISTRY = ((os.environ.get("DFY_NPM_REGISTRY") or "").strip()
+                or "https://registry.npmmirror.com")
 LOG_PATH = os.path.join(CACHE_DIR, "market.log")
 
 # npm 可执行文件定位：不依赖父进程 PATH（pythonw 启动时往往没有 node/npm）。
@@ -808,6 +846,416 @@ def _write_profile_dep(name, version, spec):
     _write_json(PROFILE_PKG, d)
 
 
+def _write_work_dep(name, version, spec=""):
+    """把包装进工作区 profile 的 dependencies（dfy_dshwork 只写 bundles）。"""
+    if not name:
+        return False
+    d = _read_json(PROFILE_PKG, {}) or {}
+    deps = dict(d.get("dependencies") or {})
+    deps[name] = _dep_value(name, version, spec)
+    d["dependencies"] = deps
+    _write_json(PROFILE_PKG, d)
+    return True
+
+
+def _is_git_spec(spec):
+    s = (spec or "").strip()
+    return s.startswith(("github:", "git+", "git@", "https://github.com/",
+                         "https://gitee.com/", "https://www.github.com/"))
+
+
+def _https_spec(spec):
+    """github:owner/repo → git+https://github.com/owner/repo.git
+
+    npm 对 `github:` 简写的默认解析是 **ssh**（git+ssh://git@github.com/...），
+    本机没配 GitHub 公钥就直接 Permission denied —— 这就是「github 条目装不上」
+    的真实原因。统一改写成 https，走 443 端口（有代理走代理）。
+    """
+    s = (spec or "").strip()
+    m = re.match(r"^github:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(\.git)?(#[\w./-]+)?$", s)
+    if m:
+        return "git+https://github.com/%s.git%s" % (m.group(1), m.group(3) or "")
+    m2 = re.match(r"^https://(github\.com|gitee\.com)/([A-Za-z0-9_.\-/]+?)(\.git)?(#[\w./-]+)?$", s)
+    if m2:
+        return "git+https://%s/%s.git%s" % (m2.group(1), m2.group(2), m2.group(4) or "")
+    return s
+
+
+def _ensure_pnpm_conf():
+    """补 pnpm 的 store / workspace 配置（备忘 F1）。
+
+    以前 store 落在 E:\\.pnpm-store（机械盘），且 home 下没有 .npmrc /
+    pnpm-workspace.yaml，doctor 一直报「workspace 未配置；.npmrc 未配置」。
+    这里把 store 指到 G 盘（NVMe），registry 用国内镜像；幂等，可反复调用。
+    只写配置文件，不碰已有 node_modules。
+    """
+    store = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu\pnpm-store").strip()
+    body = ("registry=%s/\n"
+            "store-dir=%s\n"
+            "strict-peer-dependencies=false\n"
+            "auto-install-peers=true\n" % (NPM_REGISTRY.rstrip("/"), store))
+    written = []
+    targets = [DSH_HOME, PROFILE_DIR]
+    # doctor 的 store 检查锚在 dfyweb profile（历史布局），顺手补上，别让它一直报红
+    web_dir = os.path.join(DSH_HOME, "profiles", "dfyweb")
+    if os.path.isdir(web_dir):
+        targets.append(web_dir)
+    for d in targets:
+        try:
+            os.makedirs(d, exist_ok=True)
+            p = os.path.join(d, ".npmrc")
+            old = ""
+            try:
+                with open(p, encoding="utf-8") as f:
+                    old = f.read()
+            except Exception:
+                pass
+            if old.strip() != body.strip():
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(body)
+                written.append(p)
+        except Exception as e:
+            log("写 .npmrc 失败 %s：%r" % (d, e), "WARN")
+    try:
+        ws_body = ("packages:\n  - 'profiles/*'\nstoreDir: '%s'\n" % store)
+        for d in targets:
+            ws = os.path.join(d, "pnpm-workspace.yaml")
+            old = ""
+            try:
+                with open(ws, encoding="utf-8") as f:
+                    old = f.read()
+            except Exception:
+                pass
+            if old.strip() != ws_body.strip():
+                with open(ws, "w", encoding="utf-8") as f:
+                    f.write(ws_body)
+                written.append(ws)
+    except Exception as e:
+        log("写 pnpm-workspace.yaml 失败：%r" % e, "WARN")
+    if written:
+        log("pnpm 配置已补：%s" % "，".join(written))
+    return {"store": store, "written": written}
+
+
+def _proxy_alive(proxy=None):
+    """代理端口是不是真开着。开着才走代理 —— 没开还硬塞 7897 只会连不上。"""
+    p = proxy or GIT_PROXY
+    try:
+        u = urllib.parse.urlparse(p if "://" in p else "http://" + p)
+        with socket.create_connection((u.hostname or "127.0.0.1", u.port or 7897),
+                                      timeout=0.6):
+            return True
+    except Exception:
+        return False
+
+
+def _git_env(env=None):
+    """git / github 安装：有代理就走代理，没代理就直连（不硬塞死端口）。"""
+    e = dict(env or os.environ)
+    if e.get("HTTP_PROXY") or e.get("http_proxy"):
+        return e
+    if _proxy_alive():
+        e["HTTP_PROXY"] = GIT_PROXY
+        e["HTTPS_PROXY"] = GIT_PROXY
+    e.setdefault("NO_PROXY", "127.0.0.1,localhost")
+    e.setdefault("no_proxy", "127.0.0.1,localhost")
+    return e
+
+
+def _is_bundle_plugin(name):
+    """是不是 cordis bundle 插件（自带 dsh.bundle）：只有这类才进 bundles 名单。"""
+    meta = _read_json(os.path.join(PROFILE_MODULES, *name.split("/"), "package.json"), {}) or {}
+    return bool((meta.get("dsh") or {}).get("bundle"))
+
+
+def _spec_name(spec):
+    """从 npm spec 里取包名（去掉 @ 版本号）；git/github/http 源返回空串。"""
+    s = (spec or "").strip()
+    if not s or s.startswith(("github:", "git+", "http:", "https:", "file:")) or "://" in s:
+        return ""
+    if s.startswith("@"):
+        i = s.find("@", 1)
+        return s[:i] if i > 0 else s
+    return s.split("@", 1)[0]
+
+
+def _dep_value(name, version, spec):
+    if spec and (spec.startswith(("github:", "git+")) or "://" in spec):
+        return spec
+    if version and re.match(r"^\d", version):
+        return "^" + version
+    return version or "latest"
+
+
+def _mirror_to_profiles(name, version="", spec=""):
+    """把主 profile 里装好的包镜像到 web / dfyweb，让 DSH 原生 web 页面也看得到。
+
+    做法：profile/node_modules 下建目录 junction（同盘秒建、不占空间），
+    再在 profile 的 package.json 里记 dependencies；bundle 类插件同时进
+    dsh.profile.bundles，这样原生页面启动时就会加载，而不是只"躺在盘里"。
+    """
+    src = os.path.join(PROFILE_MODULES, *name.split("/"))
+    if not os.path.isdir(src):
+        return []
+    is_bundle = _is_bundle_plugin(name)
+    touched = []
+    for prof in MIRROR_PROFILES:
+        if not prof or prof == PROFILE:
+            continue
+        pdir = os.path.join(DSH_HOME, "profiles", prof)
+        if not os.path.isdir(pdir):
+            continue
+        try:
+            dst = os.path.join(pdir, "node_modules", *name.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if not os.path.lexists(dst):
+                r = subprocess.run(["cmd", "/c", "mklink", "/J", dst, src],
+                                   capture_output=True, text=True, timeout=60,
+                                   encoding="gbk", errors="replace")
+                if r.returncode != 0 or not os.path.isdir(dst):
+                    shutil.copytree(src, dst, symlinks=True)
+            pkgf = os.path.join(pdir, "package.json")
+            d = _read_json(pkgf, {}) or {}
+            d.setdefault("name", "dsh-profile-" + prof)
+            d.setdefault("private", True)
+            deps = dict(d.get("dependencies") or {})
+            deps[name] = _dep_value(name, version, spec)
+            d["dependencies"] = deps
+            if is_bundle:
+                pnode = d.setdefault("dsh", {}).setdefault("profile", {})
+                b = [x for x in (pnode.get("bundles") or []) if isinstance(x, str)]
+                if name not in b:
+                    b.append(name)
+                pnode["bundles"] = b
+            _write_json(pkgf, d)
+            touched.append(prof)
+        except Exception as e:
+            log("镜像到 profile %s 失败（不致命）：%r" % (prof, e), "WARN")
+    if touched:
+        log("镜像到 profile：%s（%s）" % (",".join(touched), name))
+    # 插件自带的技能顺手挂进技能根：装完就能被网关/内核扫到，不用再手动 ln
+    try:
+        link_plugin_skills(name)
+    except Exception as e:
+        log("挂插件技能失败（不致命）：%r" % e, "WARN")
+    return touched
+
+
+def _unmirror_from_profiles(name):
+    """卸载时把镜像一并撤掉，避免 web/dfyweb 里留一个指向空目录的链接。"""
+    done = []
+    try:
+        unlink_plugin_skills(name)   # 必须早于删包：要按包路径认领那几条联接
+    except Exception as e:
+        log("撤插件技能失败（不致命）：%r" % e, "WARN")
+    for prof in MIRROR_PROFILES:
+        if not prof or prof == PROFILE:
+            continue
+        pdir = os.path.join(DSH_HOME, "profiles", prof)
+        pkgf = os.path.join(pdir, "package.json")
+        if not os.path.isfile(pkgf):
+            continue
+        try:
+            d = _read_json(pkgf, {}) or {}
+            deps = dict(d.get("dependencies") or {})
+            hit = deps.pop(name, None) is not None
+            d["dependencies"] = deps
+            pnode = ((d.get("dsh") or {}).get("profile") or {})
+            b = [x for x in (pnode.get("bundles") or []) if x != name]
+            if isinstance(pnode, dict) and pnode:
+                pnode["bundles"] = b
+            if hit:
+                _write_json(pkgf, d)
+            dst = os.path.join(pdir, "node_modules", *name.split("/"))
+            if os.path.lexists(dst):
+                # 目录联接（mklink /J）在 Python 里 islink 是 False，直接 rmtree
+                # 会**钻进真实包目录**把它删掉。先 rmdir 拆链接；只有确实是
+                # 复制过去的真实目录（非空、rmdir 失败）才 rmtree。
+                try:
+                    os.rmdir(dst)
+                except OSError:
+                    if os.path.islink(dst):
+                        os.unlink(dst)
+                    else:
+                        shutil.rmtree(dst, ignore_errors=True)
+            done.append(prof)
+        except Exception as e:
+            log("撤镜像失败 %s：%r" % (prof, e), "WARN")
+    return done
+
+
+def _mklink_j(dst, src):
+    """建目录联接。mklink 的输出是 GBK，按字节收再解码 —— text=True 会在读线程里抛
+    UnicodeDecodeError（备忘里踩过一次）。返回是否真的建成了。"""
+    try:
+        parent = os.path.dirname(dst)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", dst, src],
+                           capture_output=True, timeout=60,
+                           creationflags=0x08000000)  # CREATE_NO_WINDOW
+        if r.returncode != 0 or not os.path.isdir(dst):
+            out = (r.stdout or b"") + (r.stderr or b"")
+            log("建目录联接失败 %s ← %s：%s"
+                % (dst, src, out.decode("gbk", "ignore").strip()), "WARN")
+            return False
+        return True
+    except Exception as e:
+        log("建目录联接异常 %s：%r" % (dst, e), "WARN")
+        return False
+
+
+def _skill_id(path):
+    """从 SKILL.md 的 front matter 取 name（取不到就空，由目录名兜底）。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(2000)
+    except Exception:
+        return ""
+    if not text.startswith("---"):
+        return ""
+    m = re.search(r"^name:\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?\s*$", text, re.M)
+    return m.group(1) if m else ""
+
+
+def plugin_skills(name):
+    """插件包自带的技能：<pkg>/skills/*/SKILL.md（也兼容 dist/skills）。→ [(id, path)]"""
+    base = os.path.join(PROFILE_MODULES, *name.split("/"))
+    out = []
+    for rel in ("skills", os.path.join("dist", "skills")):
+        d = os.path.join(base, rel)
+        if not os.path.isdir(d):
+            continue
+        try:
+            entries = sorted(os.listdir(d))
+        except Exception:
+            continue
+        for entry in entries:
+            p = os.path.join(d, entry, "SKILL.md")
+            if os.path.isfile(p):
+                out.append((_skill_id(p) or entry, p))
+    return out
+
+
+def link_plugin_skills(name, dry=False):
+    """把插件自带的技能挂进共用技能根（目录联接，幂等）。
+
+    挂的是 `<SKILLS_HOME>\<id>`，指回包里的 skills 目录：包升级换版本目录后，
+    这条联接按路径重新解析，正文自动跟着走，不用重挂也不用 sync。
+    """
+    res = {"linked": [], "skipped": [], "dry": bool(dry)}
+    if not name:
+        return res
+    skills = plugin_skills(name)
+    if not skills:
+        return res
+    if not os.path.isdir(SKILLS_HOME):
+        try:
+            os.makedirs(SKILLS_HOME, exist_ok=True)
+        except Exception as e:
+            log("技能根不存在且建不出来 %s：%r" % (SKILLS_HOME, e), "WARN")
+            return res
+    for sid, path in skills:
+        dst = os.path.join(SKILLS_HOME, sid)
+        if os.path.lexists(dst):
+            res["skipped"].append(sid)
+            continue
+        if dry:
+            res["linked"].append(sid)
+            continue
+        if _mklink_j(dst, os.path.dirname(path)):
+            res["linked"].append(sid)
+    if res["linked"]:
+        log("插件技能已挂进技能根：%s（来自 %s）" % ("，".join(res["linked"]), name))
+    return res
+
+
+def unlink_plugin_skills(name):
+    """卸载插件时把技能根里的联接拆掉。只 rmdir 拆链接，绝不碰包内目录。"""
+    removed = []
+    base = os.path.realpath(os.path.join(PROFILE_MODULES, *name.split("/")))
+    if not os.path.isdir(SKILLS_HOME):
+        return removed
+    try:
+        entries = os.listdir(SKILLS_HOME)
+    except Exception:
+        return removed
+    for entry in entries:
+        p = os.path.join(SKILLS_HOME, entry)
+        try:
+            real = os.path.realpath(p)
+        except Exception:
+            continue
+        if real == base or real.startswith(base + os.sep):
+            try:
+                os.rmdir(p)
+            except OSError:
+                shutil.rmtree(p, ignore_errors=True)
+            removed.append(entry)
+    if removed:
+        log("插件技能已从技能根撤下：%s（%s）" % ("，".join(removed), name))
+    return removed
+
+
+def _add_bundle(name):
+    """在主 profile 的 dsh.profile.bundles 里记一条（只有 cordis bundle 插件才记）。"""
+    if not _is_bundle_plugin(name):
+        return False
+    d = _read_json(PROFILE_PKG, {}) or {}
+    pnode = d.setdefault("dsh", {}).setdefault("profile", {})
+    b = [x for x in (pnode.get("bundles") or []) if isinstance(x, str)]
+    if name in b:
+        return False
+    b.append(name)
+    pnode["bundles"] = b
+    _write_json(PROFILE_PKG, d)
+    return True
+
+
+def sync_back_from_profiles(profile_list=None):
+    """把 web / dfyweb 里装好的插件补回主 profile（dfyheadless）并挂上它的技能。
+
+    为什么要这个方向：内置 DSH 页面装插件时，写的是它自己那个 profile 的
+    dependencies / dsh.profile.bundles，主 profile 和技能根都不会动 ——
+    于是在 DSH 里装了、大肥鱼工作任务那边却用不上。这里补的就是这个缺口。
+    只补「包已经落在那个 profile 的 node_modules 里」的条目，官方 @deepseek-ai/*
+    是 UI 壳不进内核，直接跳过。
+    """
+    srcs = list(profile_list or (MIRROR_PROFILES + ["dfyweb"]))
+    rep = {"profiles": [], "added": [], "bundled": [], "skills": [], "skipped": []}
+    for prof in dict.fromkeys([p for p in srcs if p and p != PROFILE]):
+        pdir = os.path.join(DSH_HOME, "profiles", prof)
+        pkgf = os.path.join(pdir, "package.json")
+        if not os.path.isfile(pkgf):
+            continue
+        rep["profiles"].append(prof)
+        d = _read_json(pkgf, {}) or {}
+        pnode = ((d.get("dsh") or {}).get("profile") or {})
+        names = [x for x in (pnode.get("bundles") or []) if isinstance(x, str)]
+        names += [x for x in (d.get("dependencies") or {}) if isinstance(x, str)]
+        for name in dict.fromkeys(names):
+            if name.startswith("@deepseek-ai/"):
+                continue
+            src = os.path.join(pdir, "node_modules", *name.split("/"))
+            if not os.path.isdir(src):
+                rep["skipped"].append(name)
+                continue
+            dst = os.path.join(PROFILE_MODULES, *name.split("/"))
+            if not os.path.lexists(dst):
+                if not _mklink_j(dst, src):
+                    rep["skipped"].append(name)
+                    continue
+                rep["added"].append(name)
+            _write_work_dep(name, "", "")
+            if _add_bundle(name):
+                rep["bundled"].append(name)
+            rep["skills"] += link_plugin_skills(name)["linked"]
+    if rep["added"] or rep["skills"]:
+        log("反向同步：补插件 %s；挂技能 %s"
+            % ("，".join(rep["added"]) or "无", "，".join(rep["skills"]) or "无"))
+    return rep
+
+
 def _register_patch(name):
     """登记为启用。
 
@@ -883,6 +1331,11 @@ def probe_plugin(main_name):
     fd, result_path = tempfile.mkstemp(suffix=".json", prefix="dfyprobe_", dir=CACHE_DIR)
     os.close(fd)
     env = dict(os.environ)
+    try:
+        import api_base
+        env["DFY_OLLAMA"] = api_base.base()
+    except Exception:
+        pass
     env.update({
         "DFY_PROBE": "1",
         "DFY_PROBE_PLUGIN": main_name,
@@ -989,8 +1442,15 @@ def _install_via_engine(cli, spec, name_hint=""):
     env.setdefault("npm_config_registry", NPM_REGISTRY)
     env.setdefault("NPM_CONFIG_REGISTRY", NPM_REGISTRY)
     env.setdefault("pnpm_config_registry", NPM_REGISTRY)
+    try:
+        env["npm_config_store_dir"] = _ensure_pnpm_conf().get("store") or ""
+    except Exception:
+        pass
     # .cmd 必须经 cmd.exe 解释；参数以列表传给 subprocess，不做字符串拼接
-    cmd = ["cmd", "/c", cli, "plugin", "--profile", "desktop", "add", spec]
+    cmd = ["cmd", "/c", cli, "plugin", "--profile", PROFILE, "add", spec]
+    if _is_git_spec(spec):
+        env = _git_env(env)
+        log("git 类条目走代理：%s" % GIT_PROXY)
     log("引擎安装：%s" % spec)
     t0 = time.time()
     try:
@@ -1092,8 +1552,8 @@ def _install_via_tarball(spec, name_hint=""):
     name, ver = _split_spec(spec)
     if not name:
         return {"ok": False,
-                "error": "这里只认 registry 包名（如 dsh-image-gen）；"
-                         "github: / http 链接请在 DSH 工作区「📦 插件 → 按路径装」里用本地目录"}
+                "error": "registry 直落只认包名（如 dsh-image-gen）；"
+                         "github 源已改走 codeload 直落，其余链接请用插件面板按路径装"}
     quoted = urllib.parse.quote(name, safe="@")
     try:
         doc = _http_json("%s/%s" % (NPM_REGISTRY.rstrip("/"), quoted))
@@ -1149,7 +1609,90 @@ def _install_via_tarball(spec, name_hint=""):
         r["engine"] = "tarball"
         r["from"] = "%s@%s" % (name, ver)
         r["bytes"] = size
+        # dfy_dshwork.install_dir 只写 bundles，不写 dependencies；顺手补上，
+        # 让 profile 的 package.json 与实际安装一致（市场页/DSH 插件页都读它）
+        try:
+            _write_work_dep(r.get("name") or name, r.get("version") or ver, spec)
+        except Exception as _e0:
+            log("补 profile dependencies 失败（不致命）：%r" % _e0, "WARN")
+        try:
+            r["mirrored"] = _mirror_to_profiles(r.get("name") or name,
+                                               r.get("version") or ver, spec)
+        except Exception as _e:
+            log("镜像到其它 profile 失败（不致命）：%r" % _e, "WARN")
     return r
+
+
+def _parse_github(spec):
+    """解析 github:owner/repo(#ref) / https://github.com/owner/repo(.git)。"""
+    s = (spec or "").strip()
+    m = re.match(r"^github:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(#[\w./-]+)?$", s)
+    if not m:
+        m = re.match(r"^(?:git\+)?https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)"
+                     r"(?:\.git)?(#[\w./-]+)?$", s)
+    if not m:
+        return None
+    ref = (m.group(3) or "").lstrip("#").strip()
+    return m.group(1), m.group(2), ref
+
+
+def _install_via_github(spec, name_hint=""):
+    """github 条目：直接拉 codeload 的 tar.gz，不走 npm/git。
+
+    为什么不用 npm install github:…：npm 会把简写解析成 **ssh**
+    （git+ssh://git@github.com/…），本机没配公钥就是 Permission denied；
+    而 ~/.gitconfig 里给 github 钉了 http.proxy=127.0.0.1:7897，代理没开时
+    连 https 也起不来。codeload 是纯 HTTPS 静态下载，两种坑都绕开。
+    """
+    gh = _parse_github(spec)
+    if not gh:
+        return {"ok": False, "error": "不是 github 仓库地址：%s" % spec}
+    owner, repo, ref = gh
+    refs = [ref] if ref else ["HEAD", "refs/heads/main", "refs/heads/master"]
+    stage = os.path.join(_data_root(), "dshwork", "_stage")
+    os.makedirs(stage, exist_ok=True)
+    last_err = ""
+    for rf in refs:
+        # HEAD 用 refs/heads/<r> 的形式拼不出来，单独走 /tar.gz/HEAD
+        if rf == "HEAD":
+            url = "https://codeload.github.com/%s/%s/tar.gz/HEAD" % (owner, repo)
+        elif rf.startswith("refs/"):
+            url = "https://codeload.github.com/%s/%s/tar.gz/%s" % (owner, repo, rf)
+        else:
+            url = "https://codeload.github.com/%s/%s/tar.gz/refs/heads/%s" % (owner, repo, rf)
+        tgz = os.path.join(stage, "gh-%s-%s-%s.tgz"
+                           % (owner, repo, re.sub(r"[^\w.-]+", "_", rf)))
+        work = os.path.join(stage, "gh-unpack-%s-%d" % (repo, int(time.time())))
+        try:
+            try:
+                size = _download(url, tgz)
+            except Exception as exc:
+                last_err = "%s ← %s" % (rf, exc)
+                continue
+            import tarfile
+            os.makedirs(work, exist_ok=True)
+            with tarfile.open(tgz, "r:gz") as tf:
+                tf.extractall(work)
+            subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
+            pkg_dir = os.path.join(work, subs[0]) if len(subs) == 1 else work
+            import dfy_dshwork
+            r = dfy_dshwork.install_dir(pkg_dir)
+            if r.get("ok"):
+                r["engine"] = "github-tarball"
+                r["from"] = "github:%s/%s@%s" % (owner, repo, rf)
+                r["bytes"] = size
+                r["_spec"] = spec
+                return r
+            last_err = r.get("error") or "落地失败"
+        except Exception as exc:
+            last_err = "%s ← %r" % (rf, exc)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            try:
+                os.remove(tgz)
+            except Exception:
+                pass
+    return {"ok": False, "error": "github 下载/落地失败：%s" % last_err}
 
 
 def install(spec, name_hint=""):
@@ -1157,6 +1700,60 @@ def install(spec, name_hint=""):
     spec = _guarded_spec(spec)
     if not spec:
         return {"ok": False, "error": "安装目标不合法：%s" % (spec or "(空)")}
+    # github: 简写会被 npm 解析成 ssh（没配公钥就 Permission denied），换 https
+    raw_spec = spec
+    spec = _https_spec(spec)
+    if spec != raw_spec:
+        log("安装目标改写：%s → %s" % (raw_spec, spec))
+
+    # 装之前先把 pnpm 的 store/registry 配置补齐（F1），别让包落到机械盘的旧 store
+    try:
+        _ensure_pnpm_conf()
+    except Exception as _e0:
+        log("补 pnpm 配置失败（不致命）：%r" % _e0, "WARN")
+
+    # 已经装过的 registry 包直接返回成功：重装没有任何收益，反而会走一遍
+    # npm 暂存 + 临时宿主自测（自测在已装场景下会报「探测没有返回结果」，
+    # 用户看到的就是一条吓人的失败提示）。要升级请先在抽屉里卸载。
+    _pre = _spec_name(spec)
+    if _pre:
+        try:
+            _hit = installed().get(_pre) or {}
+        except Exception:
+            _hit = {}
+        if _hit.get("present"):
+            log("已安装 %s，跳过重装" % _pre)
+            return {"ok": True, "already": True, "name": _pre,
+                    "version": _hit.get("version") or "", "spec": spec,
+                    "need_restart": False,
+                    "note": "已经装过 %s，无需重装" % _pre}
+
+    # ---------- github 条目：codeload tar.gz 直落 ----------
+    # 单独放在最前：npm 会把 github: 简写解析成 ssh（没公钥必挂），而 ~/.gitconfig
+    # 又给 github 钉了 7897 代理（代理没开时连 https 都起不来）。codeload 是纯
+    # HTTPS 静态下载，两者都绕开。catalog 里 15558 条中有 5664 条是 github 源。
+    if _parse_github(raw_spec):
+        try:
+            gr = _install_via_github(raw_spec, name_hint)
+        except Exception as _eg:
+            gr = {"ok": False, "error": "github 直落异常：%r" % (_eg,)}
+        if gr.get("ok"):
+            gr.pop("_spec", None)
+            gr["need_restart"] = False
+            gr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
+            try:
+                _write_work_dep(gr.get("name") or "", gr.get("version") or "", raw_spec)
+            except Exception:
+                pass
+            try:
+                gr["mirrored"] = _mirror_to_profiles(gr.get("name") or "",
+                                                     gr.get("version") or "", raw_spec)
+            except Exception as _em:
+                log("镜像到其它 profile 失败（不致命）：%r" % _em, "WARN")
+            log("github 直落成功：%s（%.1f MB）"
+                % (gr.get("from"), (gr.get("bytes") or 0) / 1048576.0))
+            return gr
+        log("github 直落未成功，回退 npm+git：%s" % str(gr.get("error"))[:200], "WARN")
 
     # ---------- 首选：registry tarball → 解包 → 装进 DSH 工作区 profile ----------
     try:
@@ -1165,13 +1762,18 @@ def install(spec, name_hint=""):
         tr = {"ok": False, "error": "tarball 直落异常：%r" % (_e,)}
     if tr.get("ok"):
         tr["need_restart"] = False
-        tr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % "dfyheadless"
+        tr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
         log("tarball 直落成功：%s（%.1f MB）" % (tr.get("from"), (tr.get("bytes") or 0) / 1048576.0))
         return tr
     log("tarball 直落未成功，回退引擎链路：%s" % str(tr.get("error"))[:200], "WARN")
 
     # ---------- 次选：内置引擎原生安装（100% 兼容，含 UI 槽位类插件）----------
+    # git/github 类条目不进引擎链路：这条路上是 pnpm，本机 pnpm 建链接必挂
+    # （EBADF），白等十几分钟还可能留下半装状态。直接交给下面的 npm+git 链路。
     cli, _root = _find_engine_cli()
+    if cli and _is_git_spec(spec):
+        log("git 类条目跳过引擎链路，直接走 npm+git：%s" % spec)
+        cli = None
     if cli:
         r = _install_via_engine(cli, spec, name_hint)
         if r.get("ok"):
@@ -1194,6 +1796,11 @@ def install(spec, name_hint=""):
             r["patch"] = patched
             r["host_enabled"] = host_on
             r["need_restart"] = True
+            # 同步到 web / dfyweb，DSH 原生 web 页面才看得到、加载得到
+            try:
+                r["mirrored"] = _mirror_to_profiles(name, version, spec)
+            except Exception as _e3:
+                log("镜像到其它 profile 失败（不致命）：%r" % _e3, "WARN")
             # 宿主是长驻进程：名单改了不重启就等于没装。装完顺手重启一次，
             # 用户切回对话时已经生效；重启失败不致命，交给前端提示手动重开。
             try:
@@ -1224,9 +1831,13 @@ def install(spec, name_hint=""):
                          "--registry=" + NPM_REGISTRY]
     log("安装：%s" % spec)
     t0 = time.time()
+    npm_env = _git_env() if _is_git_spec(spec) else None
+    if npm_env:
+        log("git 类条目走代理：%s" % GIT_PROXY)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900,
-                           cwd=STAGE_DIR, encoding="utf-8", errors="replace")
+                           cwd=STAGE_DIR, encoding="utf-8", errors="replace",
+                           env=npm_env)
     except Exception as e:
         return {"ok": False, "error": "执行 npm 失败：%s" % e}
 
@@ -1285,6 +1896,11 @@ def install(spec, name_hint=""):
 
     log("安装完成 %s v%s（挂载 %d，跳过 %d，%.1fs）"
         % (main_name, version, len(linked), len(skipped), time.time() - t0))
+    try:
+        mirrored = _mirror_to_profiles(main_name, version, spec)
+    except Exception as _e4:
+        log("镜像到其它 profile 失败（不致命）：%r" % _e4, "WARN")
+        mirrored = []
     return {
         "ok": True,
         "name": main_name,
@@ -1294,6 +1910,7 @@ def install(spec, name_hint=""):
         "failed": failed,
         "patch": patched,
         "host_enabled": host_on,
+        "mirrored": mirrored,
         "elapsed": round(time.time() - t0, 1),
         "need_restart": True,
         "tail": tail[-400:],
@@ -1314,6 +1931,19 @@ def uninstall(name):
             r = dfy_dshwork.uninstall(name)
             if r.get("ok"):
                 r["note"] = "已从 DSH 工作区卸载"
+                # dfy_dshwork 只摘 bundles，不摘 dependencies，这里补齐
+                try:
+                    d = _read_json(PROFILE_PKG, {}) or {}
+                    deps = dict(d.get("dependencies") or {})
+                    if deps.pop(name, None) is not None:
+                        d["dependencies"] = deps
+                        _write_json(PROFILE_PKG, d)
+                except Exception as _e1:
+                    log("清理 profile dependencies 失败：%r" % _e1, "WARN")
+                try:
+                    r["unmirrored"] = _unmirror_from_profiles(name)
+                except Exception as _e2:
+                    log("撤镜像失败（不致命）：%r" % _e2, "WARN")
             return r
     except Exception as _e:
         log("工作区卸载检查失败：%r" % _e, "WARN")
@@ -1359,6 +1989,10 @@ def uninstall(name):
 
     # 从宿主加载名单里摘掉，否则重启后它会继续加载一个已经被删的目录
     host_enable(name, False)
+    try:
+        _unmirror_from_profiles(name)
+    except Exception as _e3:
+        log("撤镜像失败（不致命）：%r" % _e3, "WARN")
 
     log("已卸载：%s" % name)
     return {"ok": True, "name": name, "need_restart": True}
@@ -1488,6 +2122,109 @@ def close_window():
         return {"ok": False, "error": str(e)}
 
 
+def set_enabled(name, on=True, only=None):
+    """启用/停用插件：只改 profile 的 dsh.profile.bundles（宿主和内核都读它）。
+
+    语义与 DSH 界面上的开关一致：禁用 = 从 bundles 删名，不动 dependencies
+    （包还在盘上，随时能再开）。only 用来限定 profile：纯界面插件（client
+    platform=web，比如 dshmarket）只该进 dfyweb，别让内核也去加载它。
+    """
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "error": "缺少插件名"}
+    profs = list(only) if only else [PROFILE] + [p for p in MIRROR_PROFILES if p and p != PROFILE]
+    changed, skipped = [], []
+    for prof in dict.fromkeys([p for p in profs if p]):
+        pkgf = os.path.join(DSH_HOME, "profiles", prof, "package.json")
+        if not os.path.isfile(pkgf):
+            skipped.append(prof)
+            continue
+        d = _read_json(pkgf, {}) or {}
+        pnode = d.setdefault("dsh", {}).setdefault("profile", {})
+        b = [x for x in (pnode.get("bundles") or []) if isinstance(x, str)]
+        if on:
+            if name in b:
+                skipped.append(prof)
+                continue
+            b.append(name)
+        else:
+            if name not in b:
+                skipped.append(prof)
+                continue
+            b = [x for x in b if x != name]
+        pnode["bundles"] = b
+        _write_json(pkgf, d)
+        changed.append(prof)
+    if changed:
+        log("插件%s：%s（%s）" % ("启用" if on else "停用", name, ",".join(changed)))
+    return {"ok": bool(changed), "name": name, "on": bool(on),
+            "changed": changed, "skipped": skipped}
+
+
 if __name__ == "__main__":
+    import sys as _sys
+    _args = [a for a in _sys.argv[1:] if a.strip()]
+    _cmd = _args[0] if _args else ""
+    if _cmd in ("--search", "--installed", "--install", "--uninstall",
+                "--enable", "--enable-web", "--disable"):
+        if _cmd == "--search":
+            q = " ".join(_args[1:]).strip()
+            res = search(q, size=15)
+            rows = res.get("rows") or []
+            print("命中 %s 条，显示 %d 条（按 star 排）：" % (res.get("total", 0), len(rows)))
+            for it in rows:
+                spec = it.get("npm") or it.get("name")
+                print("- %-32s ★%-5s %s%s" % (it.get("name"), it.get("stars") or 0,
+                                             str(it.get("desc") or "")[:56].replace("\n", " "),
+                                             "  [已装]" if it.get("installed") else ""))
+                print("  install: %s" % spec)
+        elif _cmd == "--installed":
+            ins = installed()
+            print("已装 %d 个：" % len(ins))
+            for nm, it in ins.items():
+                print("- %-32s v%-10s %s%s" % (nm, it.get("version") or "?",
+                                               "启用" if it.get("enabled") else "停用",
+                                               "" if it.get("present") else "  [盘上没有]"))
+        elif _cmd == "--install":
+            if len(_args) < 2:
+                print("用法：--install <包名|github:owner/repo>")
+                raise SystemExit(2)
+            r = install(_args[1])
+            print(json.dumps({k: r.get(k) for k in
+                              ("ok", "name", "version", "restart", "need_restart",
+                               "host_restarted", "skills", "error", "note") if k in r},
+                             ensure_ascii=False, indent=1))
+        elif _cmd == "--uninstall":
+            if len(_args) < 2:
+                print("用法：--uninstall <包名>")
+                raise SystemExit(2)
+            print(json.dumps(uninstall(_args[1]), ensure_ascii=False, indent=1)[:1500])
+        elif _cmd in ("--enable", "--disable", "--enable-web"):
+            if len(_args) < 2:
+                print("用法：%s <包名>" % _cmd)
+                raise SystemExit(2)
+            only = ["dfyweb", "web"] if _cmd == "--enable-web" else None
+            print(json.dumps(set_enabled(_args[1], on=(_cmd != "--disable"), only=only),
+                             ensure_ascii=False, indent=1))
+        raise SystemExit(0)
+    if _cmd in ("--sync-back", "--link-skills"):
+        if _cmd == "--sync-back":
+            print(json.dumps(sync_back_from_profiles(), ensure_ascii=False, indent=1))
+        else:
+            names = _args[1:]
+            if not names:
+                _d = _read_json(PROFILE_PKG, {}) or {}
+                names = [x for x in (((_d.get("dsh") or {}).get("profile") or {})
+                                     .get("bundles") or []) if isinstance(x, str)]
+            out = {}
+            for n in names:
+                res = link_plugin_skills(n)
+                for k, v in res.items():
+                    if isinstance(v, list):
+                        out.setdefault(k, []).extend(["%s:%s" % (n, x) for x in v])
+                    else:
+                        out.setdefault(k, v)
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+        raise SystemExit(0)
     print(json.dumps(status(), ensure_ascii=False, indent=1))
     print("total:", len(catalog(wait=True).get("plugins") or []))

@@ -69,8 +69,35 @@ class H(BaseHTTPRequestHandler):
         try:
             if self.path.endswith("/chat/completions"):
                 req = json.loads(body or b"{}")
-                rec = {"max_tokens": req.get("max_tokens"), "stream": bool(req.get("stream")),
+                rec = {"code": code, "model": req.get("model"),
+                       "max_tokens": req.get("max_tokens"),
+                       "max_completion_tokens": req.get("max_completion_tokens"),
+                       "stream": bool(req.get("stream")),
                        "msgs": len(req.get("messages") or []), "tools": len(req.get("tools") or [])}
+                if code >= 400:
+                    rec["http_err"] = data.decode("utf-8", "replace")[:1200]
+                # 转储完整请求/响应，便于离线回放与定位膨胀段（本机诊断，不外发）
+                try:
+                    with open(LOG + ".lastreq.json", "wb") as f:
+                        f.write(body or b"")
+                    with open(LOG + ".lastresp.txt", "wb") as f:
+                        f.write(data or b"")
+                    _sys = req.get("system")
+                    _parts = []
+                    if isinstance(_sys, str):
+                        _parts.append(("system-field", len(_sys)))
+                    elif isinstance(_sys, list):
+                        _parts.append(("system-field", len(json.dumps(_sys, ensure_ascii=False))))
+                    for _m in (req.get("messages") or []):
+                        _c = _m.get("content")
+                        if isinstance(_c, list):
+                            _n = len(json.dumps(_c, ensure_ascii=False))
+                        else:
+                            _n = len(str(_c or ""))
+                        _parts.append((str(_m.get("role")), _n))
+                    rec["chars"] = _parts
+                except Exception:
+                    pass
                 if rec["stream"]:
                     usage, finish, err = {}, None, None
                     for ln in data.decode("utf-8", "replace").splitlines():

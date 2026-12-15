@@ -1139,6 +1139,7 @@ select{border-radius:9px;background:var(--card)}
       <button class="stab on" id="stab-general" onclick="switchTab('general')">通用</button>
         <button class="stab" id="stab-persona" onclick="switchTab('persona')">人格卡 🐳</button>
         <button class="stab" id="stab-cloud" onclick="switchTab('cloud')">云端模型 ☁</button>
+        <button class="stab" id="stab-policy" onclick="switchTab('policy')">自改进 🧪</button>
       </div>
     <div id="page-general">
     <div class="set-row"><div class="set-label">显示模式</div><div class="opt-group" id="modeGroup"><button class="opt" data-mode="balanced" onclick="setMode('balanced')">均衡模式</button><button class="opt" data-mode="pro" onclick="setMode('pro')">专业模式</button></div></div>
@@ -1292,6 +1293,29 @@ select{border-radius:9px;background:var(--card)}
       </div>
       <div style="font-size:12px;color:var(--text2);margin-top:6px">「立即回到纯本地」不用保存、不用测试，点一下当场生效；云端配置会留着，下次想用再点开启。</div>
       <div id="cloudMsg" style="margin-top:12px;font-size:12.5px;line-height:1.7;color:var(--text2)"></div>
+    </div>
+
+    <div id="page-policy" style="display:none">
+      <div class="cloud-warn" style="border-color:rgba(140,180,255,.35)">
+        这里只管一件事：<b>工具怎么被调用</b>。策略是纯数据（哪些文件别重复读、空参数补什么默认值、同一个搜索别连打），
+        不含提示词、不改代码、不动安全规则——想改那些得你自己改源码。改前一律先出提案，人在此处点「应用」才生效，
+        随时一键回滚或冻结。
+      </div>
+      <div class="set-row" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="set-label" style="margin:0">当前策略</div>
+        <button class="opt" id="policyKill" onclick="policyToggle()">状态读取中…</button>
+        <button class="opt" onclick="policyScan()">🔍 扫日志出提案</button>
+        <button class="opt" onclick="policyRollback()">↩ 回滚上一版</button>
+        <button class="opt" onclick="policyReport()">📄 打开报告页</button>
+      </div>
+      <div id="policyState" style="font-size:12.5px;line-height:1.8;color:var(--text2);margin:2px 0 6px"></div>
+      <div class="set-row"><div class="set-label">待批提案 <span style="color:var(--text2);font-weight:400">—— 证据不足或回放没过的会自动标出来</span></div>
+        <div id="policyList" style="font-size:12.5px;line-height:1.8;color:var(--text2)">还没读</div>
+      </div>
+      <div style="font-size:12px;color:var(--text2);line-height:1.7">
+        生效方式：应用后新版本立刻对下一次工具调用生效，不用重启。冻结 = 回到「没有策略」，但历史版本都留着。
+        日志在 data\logs\tool-audit-*.jsonl，命中的调用会带 <code>p</code> 字段。
+      </div>
     </div>
 
     <div class="set-row" style="border-top:1px solid var(--border);padding-top:16px;margin-top:18px">
@@ -1595,11 +1619,87 @@ function switchTab(t){
   document.getElementById('stab-general').classList.toggle('on',t==='general');
   document.getElementById('stab-persona').classList.toggle('on',t==='persona');
   document.getElementById('stab-cloud').classList.toggle('on',t==='cloud');
+  document.getElementById('stab-policy').classList.toggle('on',t==='policy');
   document.getElementById('page-general').style.display=t==='general'?'':'none';
   document.getElementById('page-persona').style.display=t==='persona'?'':'none';
   document.getElementById('page-cloud').style.display=t==='cloud'?'':'none';
+  document.getElementById('page-policy').style.display=t==='policy'?'':'none';
   if(t==='persona')loadPersona();
   if(t==='cloud')loadCloudCfg();
+  if(t==='policy')loadPolicy();
+}
+// ---------------- 受限自改进：工具调用策略（纯数据，可应用/回滚/冻结） ----------------
+let _polCache=[];
+function _polEsc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function _polBtn(txt,fn,pid){return '<button class="opt" style="padding:5px 10px;font-size:12px" onclick="'+fn+'(\''+pid+'\')">'+txt+'</button>'}
+async function loadPolicy(){
+  try{
+    const st=await window.pywebview.api.policy_status();
+    const k=document.getElementById('policyKill');
+    if(st && !st.error){
+      k.textContent = st.enabled? '当前：开（点此冻结）' : '当前：已冻结（点此恢复）';
+      k.style.color = st.enabled? '' : '#e53e3e';
+      document.getElementById('policyState').innerHTML =
+        '版本 v'+(st.version||0)+' · 规则 '+(st.rules||0)+' 条'+(st.types&&st.types.length?('（'+st.types.join(' / ')+'）'):'（空策略）')+
+        ' · 历史版本 '+(st.versions||[]).length+' 个<br>目录：'+_polEsc(st.dir);
+    }else{
+      k.textContent='策略模块没加载（需重启主程序）';
+      document.getElementById('policyState').textContent=(st&&st.error)||'读不到状态';
+    }
+    const list=await window.pywebview.api.policy_proposals();
+    _polCache=Array.isArray(list)?list:[];
+    const box=document.getElementById('policyList');
+    if(!_polCache.length){box.textContent='暂无提案。点「扫日志出提案」，有重复毛病才会生成。';return}
+    box.innerHTML=_polCache.map(p=>{
+      const v=p.verdict||null;
+      const vt=v? (v.ok? '<span style="color:#2f9e68">回放通过</span>（'+_polEsc(v.reason)+'）' : '<span style="color:#e53e3e">回放未过</span>（'+_polEsc(v.reason)+'）') : '<span style="color:var(--text2)">未回放</span>';
+      const st2={'pending':'待批','verified':'已复核','applied':'已应用','rejected':'已忽略'}[p.status]||p.status||'?';
+      const acts = p.status==='applied' ? '<span style="color:var(--text2)">已生效</span>'
+        : (_polBtn('应用','policyApply',p.id)+' '+_polBtn('忽略','policyReject',p.id));
+      return '<div style="border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:8px">'
+        +'<div><b>'+_polEsc(p.note||'(无说明)')+'</b> <span style="color:var(--text2)">· '+_polEsc(st2)+' · '+_polEsc(p.id)+'</span></div>'
+        +'<div>规则：'+_polEsc((p.rules||[]).join(', '))+'</div>'
+        +'<div>复核：'+vt+'</div>'
+        +'<div style="margin-top:6px">'+acts+'</div></div>';
+    }).join('');
+  }catch(e){document.getElementById('policyState').textContent='读取失败：'+e}
+}
+async function policyToggle(){
+  try{
+    const st=await window.pywebview.api.policy_status();
+    await window.pywebview.api.policy_enable(!(st&&st.enabled));
+    loadPolicy();
+  }catch(e){alert('操作失败：'+e)}
+}
+async function policyScan(){
+  const box=document.getElementById('policyList');
+  box.textContent='扫描中…（日志多时会慢几秒）';
+  try{
+    const r=await window.pywebview.api.policy_scan(14);
+    if(r&&r.error){box.textContent='扫描失败：'+r.error;return}
+    await loadPolicy();
+  }catch(e){box.textContent='扫描失败：'+e}
+}
+async function policyApply(pid){
+  if(!confirm('应用 '+pid+' ？会生成新版本，可随时回滚。'))return;
+  try{const r=await window.pywebview.api.policy_apply(pid);
+    if(!r||!r.ok)alert('应用失败：'+((r&&r.error)||'未知'));
+  }catch(e){alert('应用失败：'+e)}
+  loadPolicy();
+}
+async function policyReject(pid){
+  try{await window.pywebview.api.policy_reject(pid,'用户忽略')}catch(e){}
+  loadPolicy();
+}
+async function policyRollback(){
+  if(!confirm('回滚到上一个版本？退到 0 等于关掉全部策略。'))return;
+  try{const r=await window.pywebview.api.policy_rollback();
+    if(!r||!r.ok)alert('回滚失败：'+((r&&r.error)||'未知'));}catch(e){alert('回滚失败：'+e)}
+  loadPolicy();
+}
+async function policyReport(){
+  try{const r=await window.pywebview.api.policy_open_report();
+    if(typeof r==='string'&&r.indexOf('打开失败')===0)alert(r);}catch(e){alert('打开失败：'+e)}
 }
 // ---------------- 云端模型（兼容代理） ----------------
 // 都是正规 OpenAI-compatible 端点，走官方免费额度，不需要逆向网页版 / 交出账号登录态

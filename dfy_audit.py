@@ -174,8 +174,12 @@ def clean_args(args):
 
 
 def record(name, args=None, ok=True, ms=0, source="agent", error="",
-           content_chars=0, extra=None):
-    """记一条。永远返回 None，永远不抛。"""
+           content_chars=0, extra=None, policy=None):
+    """记一条。永远返回 None，永远不抛。
+
+    policy：策略层这次的痕迹（版本、命中的规则、补了哪些默认参数），
+    跟 extra 分开存，免得复盘时把"为什么这么调"和"按哪条规则判的"搅在一起。
+    """
     if not enabled():
         return
     try:
@@ -192,6 +196,8 @@ def record(name, args=None, ok=True, ms=0, source="agent", error="",
             row["error"] = _clip(error, 300)
         if extra:
             row["extra"] = extra
+        if policy:
+            row["p"] = policy
         line = json.dumps(row, ensure_ascii=False)
         day = datetime.date.today().strftime("%Y-%m-%d")
         with _LOCK:

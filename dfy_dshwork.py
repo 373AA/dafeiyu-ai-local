@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import sys
 import shutil
 import subprocess
 import threading
@@ -326,6 +327,13 @@ def _runner(job: dict) -> None:
                     "error": job["error"], "sid": job["sid"],
                     "ms": job["ms"], "profile": PROFILE, "model": _profile_model(),
                 }, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        # 任务结算后补提炼（M1）：回调由主程序注册，写入 dsh 池记忆；不阻塞本线程。
+        try:
+            cb = getattr(sys.modules[__name__], "_ON_SETTLE", None)
+            if cb:
+                cb(job)
         except Exception:
             pass
 

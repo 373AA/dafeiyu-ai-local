@@ -443,10 +443,13 @@ async function doInstall(cardEl, btn){
     if (r.ok){
       btn.className = 'btn done';
       btn.textContent = '已安装';
+      btn.dataset.act = 'none';           // 装完就置灰，别再点一次又走一遍安装
       cardEl.classList.add('inst');
       p.installed = true;
       p.installed_version = r.version || '';
-      toast('✅ ' + (r.name||spec) + ' v' + (r.version||'') + ' 装好了，重启 DSH 生效', 'ok');
+      toast(r.already
+        ? '✅ ' + (r.name||spec) + ' 已经装过了，不用重装'
+        : '✅ ' + (r.name||spec) + ' v' + (r.version||'') + ' 装好了，重启 DSH 生效', 'ok');
     } else {
       btn.className = 'btn';
       btn.textContent = '重试';

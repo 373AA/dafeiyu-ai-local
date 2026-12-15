@@ -1,0 +1,7 @@
+{
+  "name": "dfy-memory-search",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js"
+}

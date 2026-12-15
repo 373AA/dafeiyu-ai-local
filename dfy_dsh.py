@@ -23,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import api_base
+
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 # 宿主目录按本文件所在目录解析（原版写死作者开发机 D:\大肥鱼AI），可用 DFY_DSH_HOST 覆盖
 HOST_DIR = os.path.normpath(os.environ.get("DFY_DSH_HOST") or os.path.join(_THIS_DIR, "dsh_host"))
@@ -31,16 +33,20 @@ HOST_LOG = os.path.join(HOST_DIR, "host-run.log")
 
 
 def _home_is_complete(home):
-    """这个 home 能不能真的把插件跑起来：profile 里得带齐内置包。
+    """这个 home 能不能真的把插件跑起来：内置包（dsh-llm / dsh-credentials）能解析到即可。
 
-    2026-11-20 的坑：E:\\DSH-home 是旧机器留下的残缺副本（pnpm 把
-    @deepseek-ai/dsh-llm、dsh-credentials 挪进了 .ignored），插件装进去一加载就
-    ERR_MODULE_NOT_FOUND；而官方前端 6811 用的是 D 盘那份完整 home。两边各认一个，
-    就出现「界面上装了、宿主里加载失败」。
+    以前死认 profiles/desktop，而工作区内核实际用 dfyheadless，内置包还常被提到
+    home 顶层 node_modules —— 于是真实 home 被判成"不完整"，回退到不存在的
+    <data>\\dsh，插件永远加载不到。
     """
-    nm = os.path.join(home, "profiles", "desktop", "node_modules", "@deepseek-ai")
-    return (os.path.exists(os.path.join(nm, "dsh-llm"))
-            and os.path.exists(os.path.join(nm, "dsh-credentials")))
+    for prof in ("dfyheadless", "desktop"):
+        nm = os.path.join(home, "profiles", prof, "node_modules", "@deepseek-ai")
+        if (os.path.exists(os.path.join(nm, "dsh-llm"))
+                and os.path.exists(os.path.join(nm, "dsh-credentials"))):
+            return True
+    nm2 = os.path.join(home, "node_modules", "@deepseek-ai")
+    return (os.path.exists(os.path.join(nm2, "dsh-llm"))
+            and os.path.exists(os.path.join(nm2, "dsh-credentials")))
 
 
 def _looks_like_home(home):
@@ -80,9 +86,21 @@ def _dsh_home_path():
     return os.path.join(data, "dsh")
 
 
-DSH_HOME = _dsh_home_path()
-# 插件源码所在的 profile（只读引用，不往里写东西）
-PROFILE_DIR = os.path.join(DSH_HOME, "profiles", "desktop")
+def _dshwork_home():
+    """与 dfy_dshwork 用同一份 home：源码旁 dsh_web\\dshhome 才是真正在跑的那份。"""
+    v = (os.environ.get("DFY_DSH_HOME") or "").strip()
+    if v:
+        return v
+    cand = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dsh_web", "dshhome")
+    if os.path.isdir(os.path.join(cand, "profiles")):
+        return cand
+    return _dsh_home_path()
+
+
+DSH_HOME = _dshwork_home()
+# 插件源码所在的 profile（只读引用，不往里写东西）—— 与工作区内核同一份
+PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfyheadless").strip() or "dfyheadless"
+PROFILE_DIR = os.path.join(DSH_HOME, "profiles", PROFILE)
 PLUGIN_ROOT = os.path.join(PROFILE_DIR, "node_modules")
 # 转接口自己的插件目录：市场装的新插件都落这里，不碰 DSH 的 pnpm 结构
 OWN_PLUGIN_DIR = os.path.join(HOST_DIR, "plugins")
@@ -170,6 +188,9 @@ def start(wait=25):
     env = dict(os.environ)
     env["DSH_HOME"] = DSH_HOME
     env["DFY_DSH_PORT"] = str(int(_cfg("dsh_host_port", 6800) or 6800))
+    # 宿主插件 llm（心情/表情判断）走 api_base 算出来的线路：11435 代理 → 8090 / 云端，
+    # 不再落到已停用的本机 Ollama 11434。host.mjs 仍保留 DFY_OLLAMA 覆盖能力。
+    env["DFY_OLLAMA"] = api_base.base()
     env["DFY_LLM_MODEL"] = str(_cfg("qq_fast_model", "") or _cfg("model", "qwen3.6:35b"))
     env["DFY_PLUGIN_ROOT"] = PLUGIN_ROOT
     # hindsight 长期记忆插件读这个配置（server 地址 / bank / token 等），

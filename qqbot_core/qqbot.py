@@ -104,14 +104,30 @@ def load_config():
 
 
 # ---------------------------------------------------------------- 表情包
+def _dfy_data_dir():
+    """数据目录：启动脚本的 DFY_DATA_DIR 优先；独立进程没带环境变量时，
+    依次探测 G 盘源码部署、打包版 APPDATA，最后回退旧 D 盘布局。"""
+    d = os.environ.get("DFY_DATA_DIR")
+    if d:
+        return d
+    for c in (r"G:\dafeiyu\data",
+              os.path.join(os.environ.get("APPDATA", ""), "大肥鱼AI", "data")):
+        if c and os.path.isdir(c):
+            return c
+    return r"D:\本地部署大肥鱼环境\data"
+
+
+_STICKER_DIR = os.path.join(_dfy_data_dir(), "plugins", "nekowhale_stickers")
+
+
 class StickerPicker:
-    """从大肥鱼AI 的 322 张本地图库里挑表情包，返回 gif 的 base64（OneBot 直接发）。
+    """从大肥鱼AI 的 322 张图库里挑表情包，返回 gif 本地路径（OneBot 直接发）。
 
     复用桌面版同一份 index.json 和 gif 缓存——所以 QQ 里发的图和桌面上是同一批。
-    纯标准库，ReadOnly：只读索引和 gif，不改任何文件。
+    索引只读；选中的图若尚未缓存，会按需从 kiriyuki.com 下载到共享 gif 目录。
     """
-    INDEX = r"D:\本地部署大肥鱼环境\data\plugins\nekowhale_stickers\index.json"
-    GIF_DIR = r"D:\本地部署大肥鱼环境\data\plugins\nekowhale_stickers\gif"
+    INDEX = os.path.join(_STICKER_DIR, "index.json")
+    GIF_DIR = os.path.join(_STICKER_DIR, "gif")
 
     def __init__(self):
         self.items = []
@@ -167,9 +183,46 @@ class StickerPicker:
             return None, ""
         h = str(cand.get("hash") or "")
         p = os.path.join(self.GIF_DIR, h + ".gif")
-        if not os.path.exists(p):
+        if not (h and os.path.exists(p)):
+            # 本地还没这张：按需下载（与桌面面板/QQ空间共享同一 hash 缓存）
+            p = self._download(cand)
+        if not p:
             return None, ""
         return cand, p
+
+    def _download(self, it, timeout=45):
+        """按 pack/file/hash 从 kiriyuki 下载选中的 gif；成功返回路径，否则 ''。"""
+        try:
+            import urllib.parse
+            import urllib.request
+            h = str(it.get("hash") or "").strip()
+            pack = str(it.get("pack") or "").strip()
+            fn = str(it.get("file") or "").strip()
+            if not (h and pack and fn):
+                return ""
+            os.makedirs(self.GIF_DIR, exist_ok=True)
+            p = os.path.join(self.GIF_DIR, h + ".gif")
+            if os.path.exists(p) and os.path.getsize(p) > 0:
+                return p
+            url = "https://kiriyuki.com/media/gif/%s/%s?h=%s" % (
+                urllib.parse.quote(pack), urllib.parse.quote(fn), h)
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "DaFeiYuAI-qqbot-sticker"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = r.read()
+            if not data:
+                return ""
+            tmp = "%s.part.%d" % (p, os.getpid())
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, p)
+            return p
+        except Exception as e:
+            try:
+                log("表情下载失败 %r: %r" % ((it.get("id") or it.get("name")), e), "WARN")
+            except Exception:
+                pass
+            return ""
 
     def image_segment(self, gif_path, max_mb=5):
         """把本地 gif 转成 OneBot image 段（base64://），太大或不存在返回 None。"""
@@ -389,6 +442,14 @@ class Brain:
     def __init__(self, cfg):
         self.cfg = cfg
         self.ollama = cfg.get("ollama", {})
+        # 未显式给 ollama host 时跟随 api_base（11435 代理 → 8090 / 云端），
+        # 兜底不再落到已停用的本机 Ollama 11434。
+        if not str(self.ollama.get("host") or "").strip():
+            try:
+                import api_base
+                self.ollama["host"] = api_base.base()
+            except Exception:
+                pass
         self.b = cfg.get("brain", {})
         self.sessions = Sessions(SESSION_PATH, int(self.b.get("history_turns", 8)))
         self.model_lock = threading.Lock()   # 同一时刻只跑一个模型请求，防止显存抖动

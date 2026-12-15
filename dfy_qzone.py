@@ -21,12 +21,23 @@ import time
 import urllib.parse
 import urllib.request
 
-LOG_PATH = r"D:\大肥鱼缓存\qzone.log"
-HIST_PATH = r"D:\大肥鱼缓存\qzone_hist.json"
-STATE_PATH = r"D:\大肥鱼缓存\qzone_state.json"
-SETTINGS = r"D:\大肥鱼AI\ds图片\settings.json"
-STICKER_INDEX = r"D:\本地部署大肥鱼环境\data\plugins\nekowhale_stickers\index.json"
-GIF_DIR = r"D:\本地部署大肥鱼环境\data\plugins\nekowhale_stickers\gif"
+# 路径跟随启动脚本注入的 DFY_DATA_DIR / DFY_CACHE_DIR（当前为 G:\dafeiyu\...）；
+# 未注入时回退旧的 D 盘部署布局，保证脱离启动脚本也能跑。
+_SRC_ROOT = os.path.dirname(os.path.abspath(__file__))
+_DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"D:\本地部署大肥鱼环境\data"
+_CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"D:\大肥鱼缓存"
+_STICKER_DIR = os.path.join(_DATA_DIR, "plugins", "nekowhale_stickers")
+
+LOG_PATH = os.path.join(_CACHE_DIR, "qzone.log")
+HIST_PATH = os.path.join(_CACHE_DIR, "qzone_hist.json")
+STATE_PATH = os.path.join(_CACHE_DIR, "qzone_state.json")
+# 旧版写死的 D:\大肥鱼AI 已不存在；设置实际随源码放在 ds图片\settings.json。
+SETTINGS = os.path.join(_SRC_ROOT, "ds图片", "settings.json")
+STICKER_INDEX = os.path.join(_STICKER_DIR, "index.json")
+# 与 plugins/nekowhale_stickers.py 共用同一份 gif/<hash>.gif 缓存。
+GIF_DIR = os.path.join(_STICKER_DIR, "gif")
+STICKER_SITE = "https://kiriyuki.com"
+STICKER_GIF_BASE = "/media/gif"
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/122.0 Safari/537.36")
@@ -490,35 +501,115 @@ def _sticker_names(n=18):
         return []
 
 
-def pick_sticker(hint=""):
-    """从 322 张图库里挑一张，返回 (name, path)。"""
+def _sticker_disk_path(it):
+    """插件统一用 gif/<hash前12>.gif；老索引可能只有 file，两种都认。"""
+    h = str(it.get("hash") or "").strip()
+    if h:
+        return os.path.join(GIF_DIR, h + ".gif")
+    fn = str(it.get("file") or it.get("gif") or "").strip()
+    if fn:
+        return fn if os.path.isabs(fn) else os.path.join(GIF_DIR, fn)
+    return ""
+
+
+def _download_sticker(it, timeout=45):
+    """缺图时从 kiriyuki 按需下载到共享缓存；成功返回本地路径，失败返回 ''。"""
+    p = _sticker_disk_path(it)
+    if not p:
+        return ""
+    if os.path.isfile(p) and os.path.getsize(p) > 0:
+        return p
+    pack = str(it.get("pack") or "").strip()
+    fn = str(it.get("file") or "").strip()
+    h = str(it.get("hash") or "").strip()
+    if not (pack and fn):
+        return ""
+    url = "%s%s/%s/%s%s" % (
+        STICKER_SITE, STICKER_GIF_BASE,
+        urllib.parse.quote(pack), urllib.parse.quote(fn),
+        ("?h=" + h) if h else "")
     try:
-        d = json.load(open(STICKER_INDEX, encoding="utf-8-sig"))
+        os.makedirs(GIF_DIR, exist_ok=True)
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "DaFeiYuAI-qzone-sticker"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        if not data:
+            return ""
+        tmp = p + ".part"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, p)
+        return p
+    except Exception as e:
+        try:
+            _log("下载表情失败 %s: %r" % (it.get("id") or fn, e))
+        except Exception:
+            pass
+        return ""
+
+
+def _sticker_text_score(it, hint):
+    """长文案命中情绪/标签/名字/用途的简单打分（命中词作为 hint 的子串）。"""
+    score = 0
+    emo = str(it.get("emotion") or "")
+    if emo and len(emo) >= 2 and emo in hint:
+        score += 3
+    for w in (it.get("tags") or []):
+        w = str(w or "").strip()
+        if len(w) >= 2 and w in hint:
+            score += 1
+    for key in ("name", "use", "text"):
+        w = str(it.get(key) or "").strip()
+        if len(w) >= 2 and w in hint:
+            score += 2 if key == "name" else 1
+    return score
+
+
+def pick_sticker(hint=""):
+    """从 322 张图库里挑一张，返回 (name, path)；缺图会按需联网下载。
+
+    hint 可以是表情名/代号（精确优先），也可以是一整句文案（按情绪标签打分）。
+    """
+    try:
+        with open(STICKER_INDEX, encoding="utf-8-sig") as f:
+            d = json.load(f)
     except Exception:
         return "", ""
-    items = [i for i in (d.get("items") or []) if i.get("name")]
+    items = [i for i in (d.get("items") or []) if i.get("name") or i.get("hash")]
     if not items:
         return "", ""
-    pick = None
+
     hint = (hint or "").strip()
+    pick = None
     if hint:
+        # 1) 名字 / 代号 / id 精确或包含
         for it in items:
-            if hint in str(it.get("name") or "") or str(it.get("code") or "") == hint:
+            if hint in (str(it.get("name") or ""), str(it.get("code") or ""),
+                        str(it.get("id") or "")):
                 pick = it
                 break
-    if not pick:
+        if pick is None:
+            best, best_score = None, 0
+            for it in items:
+                s = _sticker_text_score(it, hint)
+                if s > best_score:
+                    best, best_score = it, s
+            if best is not None:
+                pick = best
+    if pick is None:
         pick = random.choice(items)
-    fn = str(pick.get("file") or pick.get("gif") or "")
-    path = ""
-    if fn:
-        p = fn if os.path.isabs(fn) else os.path.join(GIF_DIR, fn)
-        if os.path.isfile(p):
-            path = p
+
+    path = _download_sticker(pick)
     if not path:
-        cand = [os.path.join(GIF_DIR, x) for x in os.listdir(GIF_DIR)[:200]] \
-            if os.path.isdir(GIF_DIR) else []
-        cand = [c for c in cand if os.path.isfile(c)]
-        path = random.choice(cand) if cand else ""
+        # 联网失败时退回已经在本地的任意 gif，至少别让说说没图
+        try:
+            cand = [os.path.join(GIF_DIR, x) for x in os.listdir(GIF_DIR)
+                    if x.lower().endswith(".gif")] if os.path.isdir(GIF_DIR) else []
+            cand = [c for c in cand if os.path.isfile(c)]
+            path = random.choice(cand) if cand else ""
+        except Exception:
+            path = ""
     return str(pick.get("name") or ""), path
 
 
@@ -530,7 +621,7 @@ def _moe_tune(model):
     return {}
 
 
-DOODLE_DIR = r"D://大肥鱼缓存//doodles"
+DOODLE_DIR = os.path.join(_CACHE_DIR, "doodles")
 
 
 def gen_doodle(hint="", model=None):
@@ -573,7 +664,12 @@ def gen_doodle(hint="", model=None):
 
 def _llm(prompt, model=None, timeout=300, num_predict=300):
     d = _settings()
-    host = str(d.get("ollama_host") or "http://127.0.0.1:11434").rstrip("/")
+    host = str(d.get("ollama_host") or "").rstrip("/")
+    # 未显式配置 ollama_host 时跟随 api_base（11435 代理 → 8090 / 云端），
+    # 不再落到已停用的本机 Ollama 11434。
+    if not host:
+        import api_base
+        host = api_base.base()
     model = model or str(d.get("model") or "qwen3.6:35b")
     payload = {
         "model": model,

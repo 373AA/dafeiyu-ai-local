@@ -17,6 +17,8 @@
     enabled    false 表示这个场景整体关掉（返回空串，调用方走自己的兜底）
     api        "openai" → POST {base_url}/chat/completions（llama.cpp / Basalt / 云厂商）
                "ollama" → POST {base_url}/api/chat
+    gateway    "direct"（默认，直连 base_url）| "proxy"（先走 11435 代理，
+               把 base_url 作为仅本机回环的本地目标带过去；代理不在听自动退回直连）
     base_url   到 /v1 为止（openai）或到根（ollama）
     model      模型 id
     其余        max_tokens / temperature / timeout / key 都可按场景覆盖
@@ -32,16 +34,17 @@ DEFAULTS = {
     "note": "场景 → 模型。改完即时生效。api: openai=OpenAI 兼容(/chat/completions)，ollama=Ollama(/api/chat)。",
     "fallback_scene": "chat",
     "scenes": {
-        # 主对话 / 工作区：走 11435 代理再进 8090，这里是代理直连的地址
-        "chat": {"enabled": True, "api": "openai",
-                 "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
+        # 主对话 / 工作区：source=main 跟随当前主模型模式（云端 OFM 或本地 8090），
+        # 端点/模型由 api_base.active_main() 解析，不在此写死。
+        "chat": {"enabled": True, "api": "openai", "gateway": "proxy", "source": "main",
+                 "base_url": "", "model": "",
                  "max_tokens": 8192, "temperature": 0.8, "timeout": 180},
-        "work": {"enabled": True, "api": "openai",
-                 "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
+        "work": {"enabled": True, "api": "openai", "gateway": "proxy", "source": "main",
+                 "base_url": "", "model": "",
                  "max_tokens": 8192, "temperature": 0.6, "timeout": 300},
-        # 看图 / 截图转述
-        "vision": {"enabled": True, "api": "openai",
-                   "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
+        # 看图 / 截图转述（跟随主模型）
+        "vision": {"enabled": True, "api": "openai", "gateway": "proxy", "source": "main",
+                   "base_url": "", "model": "",
                    "max_tokens": 512, "temperature": 0.1, "timeout": 90},
         # 对话标题（十几个字，短、快）—— 走 CPU 上的 Qwen3-1.7B，不占显存
         "title": {"enabled": True, "api": "openai",
@@ -51,9 +54,9 @@ DEFAULTS = {
         "memory": {"enabled": True, "api": "openai",
                    "base_url": "http://127.0.0.1:8081/v1", "model": "Qwen3-1.7B-Q4_K_M.gguf",
                    "max_tokens": 320, "temperature": 0.2, "timeout": 90, "no_think": True},
-        # 桌宠碎碎念 / 人格生成
-        "persona": {"enabled": True, "api": "openai",
-                    "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
+        # 桌宠碎碎念 / 人格生成（跟随主模型）
+        "persona": {"enabled": True, "api": "openai", "gateway": "proxy", "source": "main",
+                    "base_url": "", "model": "",
                     "max_tokens": 400, "temperature": 0.9, "timeout": 90},
         # 联网前的三分类（闲聊/创作/实时），只要几个字，压到最短
         "classify": {"enabled": True, "api": "openai",
@@ -63,9 +66,9 @@ DEFAULTS = {
         "rewrite": {"enabled": True, "api": "openai",
                     "base_url": "http://127.0.0.1:8083/v1", "model": "Qwen3-4B-Q4_K_M.gguf",
                     "max_tokens": 48, "temperature": 0.0, "timeout": 40, "no_think": True},
-        # AI 创作里的文案/提示词
-        "create": {"enabled": True, "api": "openai",
-                   "base_url": "http://127.0.0.1:8090/v1", "model": "qwen4-quality",
+        # AI 创作里的文案/提示词（跟随主模型）
+        "create": {"enabled": True, "api": "openai", "gateway": "proxy", "source": "main",
+                   "base_url": "", "model": "",
                    "max_tokens": 1024, "temperature": 0.9, "timeout": 120},
         # 向量：本机 Qwen3-Embedding-0.6B（CPU，1024 维，与百炼 text-embedding-v4 同维）
         "embed": {"enabled": True, "api": "openai",
@@ -132,6 +135,17 @@ def route(scene):
     return r
 
 
+def _proxy_base():
+    """11435 代理在听就返回其根地址，否则空串（场景退回直连，不因代理挂掉静默失效）。"""
+    try:
+        import api_base
+        if api_base.proxy_alive():
+            return api_base.PROXY_BASE
+    except Exception:
+        pass
+    return ""
+
+
 def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
          think=None, images=None):
     """按场景调一次模型，返回正文文本；失败抛异常（调用方自己兜底）。
@@ -148,14 +162,25 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
     if r.get("no_think") and not r.get("chat_template_kwargs"):
         r["chat_template_kwargs"] = {"enable_thinking": False}
     api = str(r.get("api") or "openai").lower()
-    base = str(r.get("base_url") or "").rstrip("/")
-    model = str(r.get("model") or "")
-    if not base or not model:
+    if str(r.get("source") or "") == "main":
+        # 跟随主模型模式：本地 → 8090 回环端点；云端 → 不带本地目标，代理按 cloud_config 走云端。
+        import api_base
+        am = api_base.active_main()
+        if am["mode"] == "local":
+            base = str(am["base_url"] or "").rstrip("/")
+            model = str(am["model"] or "")
+            key = str(am["api_key"] or "")
+        else:
+            base, model, key = "", str(am["model"] or ""), ""
+    else:
+        base = str(r.get("base_url") or "").rstrip("/")
+        model = str(r.get("model") or "")
+        key = str(r.get("key") or "")
+    if not model:
         return ""
     mt = max_tokens or r.get("max_tokens") or 512
     tp = r.get("temperature", 0.7) if temperature is None else temperature
     to = timeout or r.get("timeout") or 60
-    key = str(r.get("key") or "")
     reasoning = r.get("reasoning")       # "none" 让轻量场景不跑思考链（Basalt 支持 reasoning_effort）
 
     if images:
@@ -170,7 +195,22 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
         messages = list(messages[:-1]) + [msg]
 
     ctk = r.get("chat_template_kwargs")
-    if api == "ollama":
+    proxy = _proxy_base() if str(r.get("gateway") or "direct").lower() == "proxy" else ""
+    via_proxy = bool(proxy)
+
+    if via_proxy:
+        # 走 11435 代理：base 非空时把该本机回环实例作为本地目标带过去（CPU 小车）；
+        # base 留空则不带本地目标，代理按 cloud_config 走云端快档。
+        # 代理不在听时上面已退回直连。响应是 Ollama 形态（message.content）。
+        body = {"model": model, "messages": messages, "stream": False,
+                "options": {"num_predict": int(mt), "temperature": float(tp)}}
+        if base:
+            body["_dfy_local_base"] = base
+        body["think"] = bool(think) if think is not None else not bool(r.get("no_think"))
+        if isinstance(ctk, dict) and ctk:
+            body["chat_template_kwargs"] = ctk
+        url = proxy + "/api/chat"
+    elif api == "ollama":
         body = {"model": model, "messages": messages, "stream": False,
                 "options": {"num_predict": int(mt), "temperature": float(tp)}}
         if think is not None:
@@ -195,7 +235,7 @@ def chat(scene, messages, max_tokens=None, temperature=None, timeout=None,
     with opener.open(req, timeout=to) as resp:
         d = json.loads(resp.read().decode("utf-8", "ignore"))
 
-    if api == "ollama":
+    if via_proxy or api == "ollama":
         out = ((d.get("message") or {}).get("content") or "")
     else:
         ch = (d.get("choices") or [{}])[0]
@@ -223,10 +263,16 @@ def embed(texts, timeout=None):
         if r.get("key"):
             headers["Authorization"] = "Bearer " + str(r["key"])
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        proxy = _proxy_base()
         for i in range(0, len(texts), batch):
             chunk = texts[i:i + batch]
             body = {"model": r.get("model"), "input": chunk}
-            req = urllib.request.Request(base + "/embeddings",
+            if proxy:
+                body["_dfy_local_base"] = base
+                url = proxy + "/v1/embeddings"
+            else:
+                url = base + "/embeddings"
+            req = urllib.request.Request(url,
                                          json.dumps(body, ensure_ascii=False).encode("utf-8"),
                                          headers)
             with opener.open(req, timeout=tf) as resp:

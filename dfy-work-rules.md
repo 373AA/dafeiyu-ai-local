@@ -29,6 +29,7 @@
 
 ## 4. 工具选择偏好
 
+- 涉及用户背景、之前聊过并定下的事、工作区留下的结论时，先用 `memory_search` 翻长期记忆（`query` 给关键词，`scope` 可选 all/dsh/global），再作答；不要凭印象编。该工具只读，不写、不改记忆。
 - 读文件用 read，按文件名找用 glob，按内容搜用 grep，新建或整体改写用 write，局部修改用 edit。
 - 没有专用列目录工具时，可以用 `Get-ChildItem` 查看目录结构、文件大小和修改时间；但不要用 `cat`/`type`/`findstr` 代替 read 和 grep。
 - shell（pwsh）只用于运行、构建、测试、git、包管理、进程与环境操作。Windows 下用 pwsh，路径一律用绝对路径并用引号包住；没有依赖关系的多个读取/搜索在同一轮并发发起。

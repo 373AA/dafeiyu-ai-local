@@ -37,8 +37,14 @@ RECALL_MAX_TOPICS = 5
 RECALL_MAX_CHARS = 1600
 INJECT_MAX_CHARS = 24000
 
-# 旧 memory.json 的存放位置（主程序在用的那份）
+# 旧 memory.json 的存放位置（主程序默认路径；现网由启动脚本注入 DFY_DATA_DIR）
 LEGACY_MEMORY = r"D:\本地部署大肥鱼环境\data\memory.json"
+
+# 主记忆里哪些 kind 进入灵魂层镜像（pin 只是标记，kind 仍是 fact/pref）
+MIRROR_KINDS = {"profile", "pref", "fact", "topic"}
+
+# 最近一次镜像的 memory.json mtime，用于按文件变化触发同步
+_last_sync_mtime = None
 
 # 一眼就能看出的"模型推理痕迹"——这些不是事实，不该进记忆
 _NOISE_PAT = re.compile(
@@ -167,6 +173,132 @@ def _migrate_legacy():
     return kept, dropped
 
 
+# ---------------------------------------------------------------- 主记忆镜像
+def _memory_json_path():
+    """与主程序 大肥鱼AI.py 的 memory_file 解析保持一致：
+    优先 DFY_DATA_DIR（启动脚本注入），再试本机现网目录，最后旧默认路径。
+    """
+    dd = os.environ.get("DFY_DATA_DIR")
+    if dd:
+        return os.path.join(dd, "memory.json")
+    if os.path.exists(r"G:\dafeiyu\data\memory.json"):
+        return r"G:\dafeiyu\data\memory.json"
+    return LEGACY_MEMORY
+
+
+def _sync_memory_json(force=False):
+    """把主记忆 memory.json 的**全局条目**单向镜像到 core 话题。
+
+    主记忆（memory.json + 向量/相关性检索）是唯一事实源，灵魂层只提供
+    关键词话题召回和人格卡，不另起一套写入。按条目 id 对账：
+    - 新增 / 改字 / 删除都跟随主记忆；
+    - 条目被改成 dsh / proj:* 隔离域时，从灵魂层移除（工作细节不进闲聊人设）；
+    - 灵魂层手工写入（没有 mid 的条目）和人格卡保留；
+    - 同一 mtime 不重复解析；force=True 强制对账。
+
+    返回 (added, updated, removed)。
+    """
+    global _last_sync_mtime
+    if not _ctx:
+        return (0, 0, 0)
+    path = _memory_json_path()
+    try:
+        mtime = os.stat(path).st_mtime
+    except OSError:
+        return (0, 0, 0)
+    if not force and _last_sync_mtime == mtime:
+        return (0, 0, 0)
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        _ctx.log(PLUGIN_ID, "主记忆镜像读取失败：%r" % (e,))
+        return (0, 0, 0)
+
+    desired = {}
+    if isinstance(data, dict):
+        for it in data.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            mid = str(it.get("id") or "").strip()
+            text = str(it.get("text") or "").strip()
+            if not mid or not text:
+                continue
+            scope = str(it.get("scope") or "global")
+            if scope not in ("global", ""):
+                continue  # dsh / proj:* 是隔离池，不进闲聊灵魂层
+            if str(it.get("kind") or "") not in MIRROR_KINDS:
+                continue
+            try:
+                raw_ts = float(it.get("ts") or 0)
+                at = int(raw_ts / 1000) if raw_ts > 1e12 else int(raw_ts)
+            except Exception:
+                at = _now()
+            desired[mid] = (text, at)
+
+    s = _load()
+    topics = s.setdefault("topics", {})
+    core = topics.get("core", [])
+    if not isinstance(core, list):
+        core = []
+
+    added = updated = removed = 0
+    dirty = False
+    seen = set()
+    manual_by_text = {}
+    kept = []
+    for it in core:
+        if not isinstance(it, dict):
+            continue
+        mid = it.get("mid")
+        if mid:
+            if mid in desired:
+                text, at = desired[mid]
+                if str(it.get("text", "")) != text:
+                    it["text"] = text
+                    updated += 1
+                    dirty = True
+                if it.get("at") != at:
+                    it["at"] = at
+                    dirty = True
+                seen.add(mid)
+                kept.append(it)
+            else:
+                removed += 1
+                dirty = True  # 主记忆已删，或被移出全局域
+        else:
+            txt = str(it.get("text", ""))
+            if txt:
+                manual_by_text.setdefault(txt, it)
+            kept.append(it)
+
+    for mid, (text, at) in desired.items():
+        if mid in seen:
+            continue
+        claim = manual_by_text.get(text)
+        if claim is not None and not claim.get("mid"):
+            # 旧版一次性迁移/手工留下的同文条目：认领到对应 id，避免重复
+            claim["mid"] = mid
+            claim["at"] = at
+            seen.add(mid)
+            dirty = True
+        else:
+            kept.append({"at": at, "text": text, "mid": mid})
+            added += 1
+            dirty = True
+
+    if kept:
+        topics["core"] = kept
+    elif "core" in topics:
+        del topics["core"]
+
+    if dirty:
+        _save()
+    _last_sync_mtime = mtime
+    return added, updated, removed
+
+
 # ---------------------------------------------------------------- 记忆读写
 def _append(topic, text, save=True):
     s = _load()
@@ -212,6 +344,12 @@ def setup(ctx):
             ctx.log(PLUGIN_ID, "旧记忆迁移：保留 %d 条，丢弃 %d 条推理痕迹" % (kept, dropped))
     except Exception as e:
         ctx.log(PLUGIN_ID, "迁移失败：%r" % (e,))
+    try:
+        a, u, r = _sync_memory_json(force=True)
+        if a or u or r:
+            ctx.log(PLUGIN_ID, "主记忆镜像：新增 %d、更新 %d、移除 %d" % (a, u, r))
+    except Exception as e:
+        ctx.log(PLUGIN_ID, "主记忆镜像失败：%r" % (e,))
     ctx.log(PLUGIN_ID, "灵魂记忆就绪：%d 个话题" % len(_state.get("topics", {})))
 
 
@@ -299,6 +437,10 @@ def soul_context(query):
     """
     if not _ctx:
         return ""
+    try:
+        _sync_memory_json()  # memory.json 有变化时先对账，mtime 未变则零成本
+    except Exception:
+        pass
     s = _load()
     name = s.get("active", "") or "大肥鱼"
     card = s["cards"].get(name, "")
@@ -315,6 +457,10 @@ def memory_list():
     """列出所有话题和条目数。"""
     if not _ctx:
         return {"ok": False}
+    try:
+        _sync_memory_json()
+    except Exception:
+        pass
     s = _load()
     info = []
     for t, items in (s.get("topics") or {}).items():
@@ -365,6 +511,17 @@ def memory_forget(topic, text=""):
     return {"ok": True, "removed": before - len(s["topics"].get(t, []))}
 
 
+def memory_sync():
+    """手动触发一次与主记忆 memory.json 的对账（前端插件页可用）。"""
+    if not _ctx:
+        return {"ok": False}
+    try:
+        a, u, r = _sync_memory_json(force=True)
+        return {"ok": True, "added": a, "updated": u, "removed": r}
+    except Exception as e:
+        return {"ok": False, "error": repr(e)}
+
+
 def apis():
     return [soul_get, soul_update, memory_append, memory_recall, soul_context,
-            memory_list, memory_show, memory_forget]
+            memory_list, memory_show, memory_forget, memory_sync]

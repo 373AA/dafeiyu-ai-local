@@ -883,7 +883,15 @@ def save_avatar(b64):
         return "[error: " + str(e) + "]"
 
 
-# ============ 跨对话长期记忆 ============
+# ============ 跨对话长期记忆（【已弃用 · 旧平铺实现】） ============
+# ⚠️ 弃用说明（M6，2026-12-15）：
+#   本段是无 kind/scope 的旧版平铺 facts 记忆，唯一调用方是备选 Qt 前端
+#   大肥鱼AI_Qt.py（不在生产启动链路）。生产 pywebview 入口 大肥鱼AI.py 用的是
+#   同文件内自带的 load_memory/save_memory/remember_fact/reflect_memory
+#   （items + facts 只读投影，带 kind/scope/pin），不要混到本段来改。
+#   维护口径：本段只保留源码兼容，不再扩逻辑；新增/修改记忆规则一律改 大肥鱼AI.py。
+#   注意：若以生产 DFY_DATA_DIR 拉起 Qt 旧入口，旧 save_memory 会按平铺结构覆写
+#   memory.json，丢掉 items 投影——非必要不要启动 Qt 版。
 def _default_memory():
     return {"user": "", "relationship": "", "facts": [], "updated": ""}
 
@@ -938,6 +946,7 @@ def _sync_pet_memory(mem):
 
 
 def remember_fact(text):
+    # 【弃用】旧平铺入口，仅 Qt 备选前端调用；生产去重/容量/kind 判定见大肥鱼AI.py。
     text = (text or "").strip()
     if not text:
         return "empty"
@@ -953,6 +962,7 @@ def remember_fact(text):
 
 
 def reflect_memory(conv_text, model="qwen3:4b"):
+    # 【弃用】旧平铺提炼，仅 Qt 备选前端后台线程调用；生产提炼走大肥鱼AI.py reflect_memory。
     try:
         conv_text = (conv_text or "")[:2500]
         if len(conv_text) < 20:

@@ -59,6 +59,25 @@ def llama_cfg(c=None):
     return d
 
 
+def _loopback_target(base):
+    """校验「场景本地目标」只允许本机回环，避免被拿去打内网/公网。
+
+    dfy_models 的 CPU 小模型场景（8081/8083/8082）把自己的实例地址随请求带过来，
+    代理按这个地址转发；非回环一律拒绝（返回空串）。
+    """
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(str(base or ""))
+        host = (u.hostname or "").lower()
+        if u.scheme not in ("http", "https"):
+            return ""
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return ""
+        return u.geturl().rstrip("/")
+    except Exception:
+        return ""
+
+
 async def _llama_info():
     """llama-server 上有什么模型、上下文多大（/v1/models + /props）。"""
     base = api_base.llamacpp_url()
@@ -339,14 +358,23 @@ def resolve_model(body, c):
     """
     want = str((body or {}).get("model") or "").strip()
     models = api_base.cloud_models(c)
-    ids = [m["id"] for m in models]
-    if want and want in ids:
-        return want
     if not models:
         # 没有清单的极端情况：让请求里的模型名原样透传，
         # 至少比硬塞配置里的模型更贴近调用方的意图
         return want or str(c.get("model") or "")
-    return models[0]["id"] if models else str(c.get("model") or "")
+    # 按当前模式把"合法上游"限定到对应域。云端模式下，前端残留选中的本地模型名
+    # 不能透传给厂商（否则厂商回 model not found / 404）；本地模式同理挡掉云端名。
+    locals_, clouds_ = api_base._split_models(c)
+    mode = api_base.active_mode(c)
+    valid = clouds_ if mode == "cloud" else locals_
+    valid_ids = [m["id"] for m in valid]
+    if want and want in valid_ids:
+        return want
+    # 残留 / 陌生名 → 落到当前模式的主模型；主模型不在清单时取该域第一条兜底。
+    cfg_main = str(c.get("model") if mode == "cloud" else c.get("local_model") or "").strip()
+    if cfg_main and cfg_main in valid_ids:
+        return cfg_main
+    return valid[0]["id"] if valid else cfg_main or want
 
 
 def model_caps_for(model, c):
@@ -379,6 +407,183 @@ def upstream_url(c):
     if not urlparse(base).path.strip("/"):
         base += "/v1"
     return base + "/chat/completions"
+
+
+# ----------------------------------------------------------------  Anthropic 线
+# 部分网关只在 Anthropic 协议上回传独立 thinking 块与 tool_use 块；
+# OpenAI 兼容线把思维链剥掉。这条分支把 Anthropic 请求/响应都翻译成
+# 代理内部统一的 Ollama 形态，重试、回落、usage 归一化复用既有链路。
+
+def upstream_wire(c, model):
+    """这次请求走哪条上游协议线：openai | anthropic。单条模型可覆盖顶层 wire。"""
+    mc = model_cfg_for(model, c) or {}
+    w = str(mc.get("wire") or c.get("wire") or "openai").strip().lower()
+    return "anthropic" if w == "anthropic" else "openai"
+
+
+def anthropic_url(c):
+    """base_url 归一化成 Anthropic /v1/messages 地址。"""
+    base = (c.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        base = "https://api.anthropic.com/v1"
+    from urllib.parse import urlparse
+    if not urlparse(base).path.strip("/"):
+        base += "/v1"
+    if base.endswith("/messages"):
+        return base
+    if base.endswith("/chat/completions"):
+        return base[:-len("/chat/completions")] + "/messages"
+    return base + "/messages"
+
+
+def anthropic_headers(c):
+    h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
+    key = (c.get("api_key") or "").strip()
+    if key:
+        h["x-api-key"] = key
+    return h
+
+
+def _anthropic_image_block(b64):
+    """Ollama images 条目 → Anthropic image source 块；解析不了返回 None。"""
+    b = str(b64)
+    media, data = "image/jpeg", b
+    if b.startswith("data:"):
+        head, _, rest = b.partition(",")
+        media = head[5:].split(";")[0] or media
+        data = rest
+    return {"type": "image", "source": {"type": "base64",
+            "media_type": media, "data": data}}
+
+
+def _openai_tool_to_anthropic(tool):
+    fn = tool.get("function") or tool
+    name = fn.get("name") or ""
+    if not name:
+        return None
+    return {"name": name,
+            "description": fn.get("description") or "",
+            "input_schema": fn.get("parameters") or {"type": "object", "properties": {}}}
+
+
+def to_anthropic_messages(messages):
+    """Ollama/OpenAI 历史 → Anthropic messages；系统提示词抽到顶层 system 字段。
+
+    返回 (system, messages)：Anthropic 没有 role=system，必须放顶层。
+    """
+    system_parts = []
+    out = []
+    last_ids = {}
+    for m in messages or []:
+        role = m.get("role", "user")
+        text = m.get("content", "") or ""
+        if role == "system":
+            if isinstance(text, str) and text.strip():
+                system_parts.append(text)
+            continue
+        if role == "tool":
+            cid = m.get("tool_call_id")
+            if not cid:
+                nm = m.get("tool_name") or m.get("name") or ""
+                cid = last_ids.get(nm) or (next(iter(last_ids.values())) if last_ids else "call_0")
+            if not isinstance(text, str):
+                text = json.dumps(text, ensure_ascii=False)
+            out.append({"role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": cid,
+                                     "content": text if text.strip() else "（工具没有返回内容）"}]})
+            continue
+        tcs = m.get("tool_calls")
+        if role == "assistant" and tcs:
+            blocks = []
+            if isinstance(text, str) and text.strip():
+                blocks.append({"type": "text", "text": text})
+            for t in tcs:
+                fn = t.get("function") or {}
+                name = fn.get("name") or ""
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args) if args.strip() else {}
+                    except Exception:
+                        args = {"_raw": args}
+                if not isinstance(args, dict):
+                    args = {}
+                cid = t.get("id") or ("call_%d" % len(blocks))
+                last_ids[name] = cid
+                blocks.append({"type": "tool_use", "id": cid, "name": name, "input": args})
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+            continue
+        images = m.get("images") or []
+        if images:
+            blocks = []
+            if isinstance(text, str) and text.strip():
+                blocks.append({"type": "text", "text": text})
+            for b64 in images:
+                blk = _anthropic_image_block(b64)
+                if blk:
+                    blocks.append(blk)
+            out.append({"role": "user", "content": blocks})
+        else:
+            if not str(text or "").strip():
+                text = "（这一条没有文字）"
+            out.append({"role": role, "content": text})
+    return ("\n".join(system_parts), out)
+
+
+def to_anthropic_payload(body, c):
+    """Ollama 请求 → Anthropic /v1/messages 请求体。"""
+    opts = body.get("options") or {}
+    model = resolve_model(body, c)
+    mc = model_cfg_for(model, c) or {}
+    system, messages = to_anthropic_messages(body.get("messages"))
+    p = {"model": model, "messages": messages, "stream": bool(body.get("stream"))}
+    if system:
+        p["system"] = system
+    limit = api_base._int_or_none(mc.get("max_tokens")) or api_base._int_or_none(c.get("max_tokens"))
+    n = opts.get("num_predict")
+    if isinstance(n, int) and n > 0:
+        p["max_tokens"] = min(n, limit) if limit else n
+    elif limit:
+        p["max_tokens"] = limit
+    else:
+        p["max_tokens"] = 4096
+    want_thinking = bool(mc.get("thinking") if mc else c.get("thinking"))
+    if want_thinking:
+        budget = min(2048, max(256, int(p["max_tokens"]) - 512))
+        p["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        p["max_tokens"] = max(int(p["max_tokens"]), budget + 512)
+    m = str(model).lower()
+    reasoner = "reasoner" in m or m.startswith("o1") or m.startswith("o3")
+    if not reasoner:
+        p["temperature"] = opts.get("temperature", 0.7)
+    tools = body.get("tools") or []
+    if tools:
+        at = [x for x in (_openai_tool_to_anthropic(t) for t in tools) if x]
+        if at:
+            p["tools"] = at
+    tc = str(body.get("tool_choice") or "").lower()
+    if tc == "required":
+        p["tool_choice"] = {"type": "any"}
+    elif tc == "none":
+        pass
+    else:
+        p["tool_choice"] = {"type": "auto"}
+    return p
+
+
+def _anthropic_tool_uses_to_ollama(blocks):
+    """Anthropic tool_use 块 → Ollama tool_calls（arguments 还原成对象）。"""
+    out = []
+    for i, b in enumerate(blocks or []):
+        if not isinstance(b, dict) or b.get("type") != "tool_use":
+            continue
+        args = b.get("input")
+        if not isinstance(args, dict):
+            args = {}
+        out.append({"id": b.get("id") or ("call_%d" % i),
+                    "function": {"name": b.get("name") or "", "arguments": args}})
+    return out
 
 
 def session_kwargs(c):
@@ -775,7 +980,135 @@ async def _cloud_attempt(request, c, payload, streaming, state):
             return resp
 
 
-async def _local_models():
+async def _cloud_attempt_anthropic(request, c, payload, streaming, state):
+    """Anthropic 线一次尝试：非流式 / SSE 两路都翻译成 Ollama 形态。"""
+    model = payload["model"]
+    async with ClientSession(**session_kwargs(c)) as s:
+        async with s.post(anthropic_url(c), json=payload,
+                          headers=anthropic_headers(c)) as up:
+            if up.status != 200:
+                text = await up.text()
+                raise CloudError(up.status, extract_msg(text),
+                                 parse_retry_after(up, text))
+
+            if not streaming:
+                data = await up.json()
+                blocks = data.get("content") or []
+                thinking_parts, text_parts, tool_uses = [], [], []
+                for b in blocks:
+                    t = b.get("type")
+                    if t == "thinking":
+                        thinking_parts.append(b.get("thinking") or "")
+                    elif t == "text":
+                        text_parts.append(b.get("text") or "")
+                    elif t == "tool_use":
+                        tool_uses.append(b)
+                out = {"role": "assistant", "content": "".join(text_parts)}
+                thinking = "".join(thinking_parts)
+                if thinking:
+                    out["thinking"] = thinking
+                tcs = _anthropic_tool_uses_to_ollama(tool_uses)
+                if tcs:
+                    out["tool_calls"] = tcs
+                resp = {"model": model, "message": out, "done": True,
+                        "done_reason": "tool_calls" if tcs else "stop"}
+                try:
+                    resp.update(usage_fields(data.get("usage") or {}))
+                except Exception:
+                    pass
+                return web.json_response(resp, headers=CORS)
+
+            # ---- 流式：Anthropic SSE → 下游 Ollama NDJSON ----
+            resp = web.StreamResponse(headers=dict(
+                CORS, **{"Content-Type": "application/x-ndjson",
+                         "Cache-Control": "no-cache"}))
+            await resp.prepare(request)
+            state["prepared"] = True
+
+            buf = ""
+            usage = {}
+            blocks = {}        # index -> {kind, id, name, input_acc}
+            final_tcs = []
+            _clen = [0]
+            async for raw in up.content.iter_any():
+                buf += raw.decode("utf-8", errors="replace")
+                frames, buf = sse_payloads(buf)
+                for data in frames:
+                    try:
+                        j = json.loads(data)
+                    except Exception:
+                        continue
+                    etype = j.get("type")
+                    try:
+                        if etype == "message_start":
+                            u = (j.get("message") or {}).get("usage")
+                            if isinstance(u, dict) and u:
+                                usage = u
+                        elif etype == "content_block_start":
+                            blk = j.get("content_block") or {}
+                            blocks[j.get("index")] = {
+                                "kind": blk.get("type"), "id": blk.get("id"),
+                                "name": blk.get("name"),
+                                "input_acc": blk.get("input")}
+                        elif etype == "content_block_delta":
+                            d = j.get("delta") or {}
+                            b = blocks.get(j.get("index")) or {}
+                            dt = d.get("type")
+                            if dt == "text_delta":
+                                content = d.get("text") or ""
+                                if content:
+                                    _clen[0] += len(content)
+                                    await resp.write(ollama_chunk(
+                                        model, content, "").encode("utf-8"))
+                            elif dt == "thinking_delta":
+                                thinking = d.get("thinking") or ""
+                                if thinking:
+                                    await resp.write(ollama_chunk(
+                                        model, "", thinking).encode("utf-8"))
+                            elif dt == "input_json_delta":
+                                b["input_acc"] = (b.get("input_acc") or "") + (d.get("partial_json") or "")
+                        elif etype == "message_delta":
+                            u = j.get("usage")
+                            if isinstance(u, dict) and u:
+                                usage.update(u)
+                    except Exception:
+                        continue
+
+            # 收口 tool_use：id/name 在 block_start，arguments 是逐段拼的 JSON
+            for b in blocks.values():
+                if b.get("kind") != "tool_use":
+                    continue
+                raw_args = b.get("input_acc") or ""
+                try:
+                    args = json.loads(raw_args) if raw_args.strip() else {}
+                except Exception:
+                    args = {"_raw": raw_args}
+                if not isinstance(args, dict):
+                    args = {}
+                final_tcs.append({"id": b.get("id") or "call",
+                                  "function": {"name": b.get("name") or "",
+                                               "arguments": args}})
+            try:
+                with open(r"G:\dafeiyu\logs\proxy-tools.log", "a", encoding="utf-8") as _f:
+                    _f.write("%s   <- anth tc=%d [%s] text=%d\n"
+                             % (time.strftime("%H:%M:%S"), len(final_tcs),
+                                ",".join(x["function"]["name"] for x in final_tcs),
+                                _clen[0]))
+            except Exception:
+                pass
+            if final_tcs:
+                msg = {"role": "assistant", "content": "", "tool_calls": final_tcs}
+                await resp.write((json.dumps({"model": model, "message": msg},
+                                             ensure_ascii=False) + "\n").encode("utf-8"))
+            final = {"model": model, "done": True,
+                     "done_reason": "tool_calls" if final_tcs else "stop"}
+            try:
+                final.update(usage_fields(usage))
+            except Exception:
+                pass
+            await resp.write(json.dumps(final, ensure_ascii=False).encode("utf-8"))
+            await resp.write_eof()
+            return resp
     try:
         async with ClientSession(trust_env=False,
                                  timeout=ClientTimeout(total=3)) as s:
@@ -789,6 +1122,20 @@ async def _local_models():
 
 
 LOCAL_PREFER = ["qwen2.5vl:7b", "qwen3-vl:4b-instruct", "deepseek-r1:8b", "qwen3.6:35b"]
+
+
+async def _local_models():
+    """Ollama 11434 上实际有哪些模型名（旧 Ollama 后端回落用）。"""
+    try:
+        async with ClientSession(trust_env=False,
+                                 timeout=ClientTimeout(total=3)) as s:
+            async with s.get(LOCAL + "/api/tags") as r:
+                if r.status != 200:
+                    return []
+                d = await r.json()
+        return [m.get("name") or m.get("model") for m in (d.get("models") or [])]
+    except Exception:
+        return []
 
 
 async def _pick_local_model():
@@ -829,6 +1176,22 @@ async def _fail(request, raw_body, c, streaming, err):
 
     fb = c.get("fallback_local", True)
     if fb and should_fallback(err.status):
+        # 本地后端是 llama.cpp / Basalt：走翻译链路回落 8090，不透传 11434。
+        # cL 里 fallback_local=False，二次失败直接报错，不会递归再回落。
+        if llama_mode(c):
+            cL = llama_cfg(c)
+            info = await _llama_info()
+            cL["models"] = [{"id": i, "vision": True, "thinking": False,
+                             "context": info.get("n_ctx") or 32768}
+                            for i in info["ids"]]
+            try:
+                body = json.loads(raw_body or b"{}")
+            except Exception:
+                body = {"messages": []}
+            _STATE["fallbacks"] += 1
+            return await cloud_chat(request, body, cL, raw_body)
+
+        # 旧 Ollama 后端：透传 11434，并把模型名换成本机真有的那个。
         local_model = await _pick_local_model()
         if local_model:
             # 把请求里的模型名换成本机真有的，否则 Ollama 直接 404
@@ -874,13 +1237,17 @@ async def _fail(request, raw_body, c, streaming, err):
 
 
 async def cloud_chat(request, body, c, raw_body):
-    payload = to_openai_payload(body, c)
+    wire = upstream_wire(c, resolve_model(body, c))
+    payload = (to_anthropic_payload(body, c) if wire == "anthropic"
+              else to_openai_payload(body, c))
     streaming = bool(body.get("stream"))
     state = {"prepared": False}
 
     # 429 先自己重试两次（尊重 Retry-After），很多限流是瞬时的，等几秒就好
     for attempt in range(3):
         try:
+            if wire == "anthropic":
+                return await _cloud_attempt_anthropic(request, c, payload, streaming, state)
             return await _cloud_attempt(request, c, payload, streaming, state)
         except asyncio.CancelledError:
             raise
@@ -936,6 +1303,27 @@ async def handle_chat(request):
         body = json.loads(body_bytes or b"{}")
     except Exception:
         return web.json_response({"error": "请求体不是 JSON"}, status=400, headers=CORS)
+
+    # 场景本地目标：dfy_models 的 CPU 小模型场景带 _dfy_local_base，强制打到该
+    # 回环实例（8081/8083…），不经云端、不跨车道回落；复用翻译/瞬时重试/归一化链路。
+    raw_target = str(body.get("_dfy_local_base") or "").strip()
+    local_base = _loopback_target(raw_target)
+    if raw_target and not local_base:
+        return web.json_response({"error": "本地目标仅限本机回环地址"}, status=400, headers=CORS)
+    if local_base:
+        want = str(body.get("model") or "").strip()
+        cL = llama_cfg(c)
+        cL["base_url"] = local_base
+        cL["wire"] = "openai"               # 本地 llama.cpp 只讲 OpenAI 协议
+        cL["proxy"] = ""                    # 回环直连，别绕梯子
+        cL["models"] = [{"id": want, "vision": False, "thinking": False,
+                          "context": 8192}]
+        cL["fallback_local"] = False
+        body.pop("_dfy_local_base", None)
+        body.pop("_dfy_local_model", None)
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        return await cloud_chat(request, body, cL, raw)
+
     return await cloud_chat(request, body, c, body_bytes)
 
 
@@ -1111,6 +1499,38 @@ async def handle_generate(request):
     return web.json_response(out, headers=CORS)
 
 
+async def handle_embeddings(request):
+    """向量场景透传：把 _dfy_local_base 指向的回环 embedding 实例转发出去。
+
+    不做协议翻译、不做跨车道回落（换 embedding 模型会让向量维度/语义对不上，
+    检索召回直接歪）；上游非 200 由调用方 dfy_models.embed 兜成空列表。
+    """
+    raw = await request.read()
+    try:
+        body = json.loads(raw or b"{}")
+    except Exception:
+        return web.json_response({"error": "请求体不是 JSON"}, status=400, headers=CORS)
+    raw_target = str(body.get("_dfy_local_base") or "").strip()
+    target = _loopback_target(raw_target)
+    if raw_target and not target:
+        return web.json_response({"error": "本地目标仅限本机回环地址"}, status=400, headers=CORS)
+    if not target:
+        target = api_base.llamacpp_url()
+    body.pop("_dfy_local_base", None)
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    url = target.rstrip("/") + "/embeddings"
+    try:
+        async with ClientSession(trust_env=False,
+                                 timeout=ClientTimeout(total=None, sock_read=120)) as s:
+            async with s.post(url, data=raw,
+                              headers={"Content-Type": "application/json"}) as up:
+                data = await up.read()
+                return web.Response(status=up.status, body=data,
+                                    headers=dict(CORS, Content_Type="application/json"))
+    except Exception as e:
+        return web.json_response({"error": str(e)[:200]}, status=502, headers=CORS)
+
+
 async def handle_any_post(request):
     """其它 Ollama 接口（generate/embed 等）一律透传，避免插件用到时 404。"""
     return await passthrough(request, request.path, await request.read())
@@ -1222,6 +1642,7 @@ def make_app():
     app.router.add_post("/api/chat", handle_chat)
     app.router.add_post("/api/generate", handle_generate)
     app.router.add_post("/api/show", handle_show)
+    app.router.add_post("/v1/embeddings", handle_embeddings)
     app.router.add_get("/api/tags", handle_tags)
     app.router.add_get("/api/ps", handle_ps)
     app.router.add_get("/_health", handle_health)
