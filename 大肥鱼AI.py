@@ -1510,7 +1510,7 @@ def tts_speak(text, persona=None):
         import edge_tts
         out_path = os.path.join(cache_dir, "tts_" + str(int(time.time())) + ".mp3")
         async def _gen():
-            communicate = edge_tts.Communicate(text[:500], edge_voice)
+            communicate = edge_tts.Communicate(text, edge_voice)
             await communicate.save(out_path)
         import asyncio
         asyncio.run(_gen())
