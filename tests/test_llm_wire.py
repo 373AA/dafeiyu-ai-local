@@ -157,9 +157,17 @@ def t_url_detect():
 
 def t_chat_target():
     import api_base
+    c = api_base.config()
     u, wire = api_base.chat_target("qwen4-quality")
     cfg_model = (api_base.local_block().get("model") or "")
-    if api_base.local_backend() != "llamacpp" or api_base.enabled():
+    if api_base.active_mode(c) != "local":
+        # 云端模式直连厂家 /chat/completions，不再绕 11435（那层翻译已废弃）
+        cb = str(api_base.cloud_block(c).get("base_url") or "").rstrip("/")
+        if cb:
+            check("chat_target 云端直连", wire == "openai" and u == cb + "/chat/completions", (u, wire))
+        else:
+            check("chat_target 云端没配地址时退回 ollama", wire == "ollama", (u, wire))
+    elif api_base.local_backend(c) != "llamacpp":
         check("chat_target 非本地直连场景", wire == "ollama" and u.endswith("/api/chat"), (u, wire))
     else:
         check("chat_target 本地直连", wire == "openai" and u.endswith("/chat/completions"), (u, wire))

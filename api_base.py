@@ -590,11 +590,25 @@ def served_model(c=None, timeout=2.0):
 
 
 def normalize_model(model=None, c=None):
-    """本地模式下把模型名对齐到 8090 真正在服务的那一个。
+    """把模型名对齐到当前模式真正能服务的那个。
 
-    只处理"Basalt 族"（不带冒号的本地名）；`qwen3-vl:2b` 这种 Ollama 模型原样返回。
+    本地：只处理"Basalt 族"（不带冒号的本地名），问 8090 实际在服务哪个；
+    `qwen3-vl:2b` 这种 Ollama 模型原样返回。
+    云端：前端可能还记着上一个本地名（`qwen4-speed`），直接发给厂家就是
+    "model not found"，所以名单里没有的一律落回 cloud_config 的主模型。
     """
     name = str(model or "").strip()
+    c = c if c is not None else config()
+    if active_mode(c) != "local":
+        blk = cloud_block(c)
+        ids = set()
+        for m in (blk.get("models") or []):
+            if isinstance(m, dict) and m.get("id"):
+                ids.add(str(m["id"]).strip())
+        main = str(blk.get("model") or "").strip()
+        if name and ids and name not in ids and ":" not in name and main:
+            return main
+        return name
     if local_backend(c) == "llamacpp" and not enabled(c) and is_basalt_model(name, c):
         served = served_model(c)
         if served:
@@ -606,10 +620,12 @@ def chat_target(model=None, c=None):
     """主对话该打到哪儿：返回 (url, wire)。
 
     本地模式且 8090 在听 → 直连 `/v1/chat/completions`（OpenAI 线），
-    不再经 11435 翻译一层；云端模式或点名了 Ollama 模型 → 仍走 `url('/api/chat')`。
+    不再经 11435 翻译一层；
+    云端模式 → 直连厂家的 `/chat/completions`（同样是 OpenAI 线），
+    11435 那层翻译已经废弃，云端不再绕它。
 
     这就是"把 11435 从必经之路降级为按需件"的那一刀：只要模型属于 Basalt，
-    请求不碰代理。
+    请求不碰代理；只要模式是云端，请求也不碰代理。
     """
     c = c if c is not None else config()
     if (local_backend(c) == "llamacpp"
@@ -617,6 +633,10 @@ def chat_target(model=None, c=None):
             and is_basalt_model(model, c)
             and llamacpp_alive()):
         return llamacpp_url(c).rstrip("/") + "/chat/completions", "openai"
+    if active_mode(c) != "local" and ":" not in str(model or ""):
+        b = str(cloud_block(c).get("base_url") or "").rstrip("/")
+        if b:
+            return b + "/chat/completions", "openai"
     return url("/api/chat"), "ollama"
 
 

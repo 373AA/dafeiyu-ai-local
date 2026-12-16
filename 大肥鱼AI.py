@@ -3262,11 +3262,13 @@ def cloud_config_save(cfg_json):
         if str(lb.get("key") or "").strip() and lb["key"] != "*" * 8:
             c["local_key"] = str(lb["key"]).strip()
     saved = api_base.save_config(c)
-    alive = _ensure_proxy() if saved.get("enabled") else True
+    # 云端直连厂家，不再依赖 11435 那层翻译；这里只报告"代理不再需要"，不再自动拉起。
+    alive = True
     return {"ok": True, "enabled": saved.get("enabled"),
             "mode": api_base.active_mode(saved),
             "base": api_base.base(), "proxy_alive": alive,
-            "msg": ("已开启，兼容代理已就绪" if alive else "配置已存，但代理没起来，请手动运行 cloud_proxy.py")
+            "msg": ("已开启云端（直连，不需要 11435）" if api_base.active_mode(saved) == "cloud"
+                    else "已开启本地模型")
             if saved.get("enabled") else "已关闭，恢复纯本地"}
 
 
@@ -3348,9 +3350,6 @@ def cloud_test():
     am = api_base.active_main(c)
     if not am.get("model"):
         return {"ok": False, "msg": "当前模式还没选模型"}
-    if am["mode"] != "local":
-        # 只有云端才需要 11435 那层翻译；本地 Basalt 走 chat_target() 直连 8090
-        _ensure_proxy()
     body = llm_params.payload(am["model"],
                               [{"role": "user", "content": "hi"}],
                               stream=False, num_predict=8)

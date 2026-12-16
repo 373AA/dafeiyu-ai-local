@@ -54,10 +54,28 @@ class StreamBroken(Exception):
         super().__init__(("%s: %s" % (self.err_name, self.err_text)).strip(": ") or "stream broken")
 
 
+def _cloud_auth(req, url):
+    """云端直连时补 Authorization。
+
+    11435 那层翻译废弃后，主对话直接打厂家 /chat/completions，密钥没人替它加，
+    不加就是 401。只在 url 命中 cloud_config 的 base_url 时补，别的地址一律不动。
+    """
+    try:
+        import api_base
+        cb = api_base.cloud_block()
+        base = str(cb.get("base_url") or "").rstrip("/").lower()
+        key = str(cb.get("api_key") or "")
+        if base and key and str(url or "").lower().startswith(base):
+            req.add_header("Authorization", "Bearer " + key)
+    except Exception:
+        pass
+
+
 def _post(url, body, timeout, opener=None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data,
                                  headers={"Content-Type": "application/json"})
+    _cloud_auth(req, url)
     return (opener or LOCAL_OPENER).open(req, timeout=timeout)
 
 
@@ -87,11 +105,14 @@ def _image_part(img):
     return {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (mime, s)}}
 
 
-def to_openai_body(body):
-    """把 Ollama 形状的请求体翻成 OpenAI 形状。调用方不用自己拼两套。"""
+def to_openai_body(body, url=""):
+    """把 Ollama 形状的请求体翻成 OpenAI 形状。调用方不用自己拼两套。
+
+    url 只用来判断厂商的思考链开关写法（DeepSeek 默认开思考、要显式关）。
+    """
     b = dict(body or {})
     b.pop("keep_alive", None)
-    b.pop("think", None)
+    _think = b.pop("think", None)
     fmt = b.pop("format", None)
     opts = b.pop("options", None) or {}
     if opts.get("num_predict"):
@@ -118,6 +139,11 @@ def to_openai_body(body):
             m2["tool_call_id"] = "call_0"
         msgs.append(m2)
     b["messages"] = msgs
+    # DeepSeek 默认把思考链打开：实测同一句话，开思考 prompt 35 tokens、关思考 9 tokens，
+    # 输出还要多烧 20~200 个 reasoning token（都按输出 4 元/M 计费）。
+    # 深度思考关着（think=False）时按官方参数显式关掉；别的厂商不动——未知字段容易整轮 400。
+    if _think is False and "deepseek" in str(url or "").lower():
+        b["thinking"] = {"type": "disabled"}
     return b
 
 
@@ -161,7 +187,7 @@ def chat_once(url, body, timeout=180, opener=None):
     和原来 agent_run.chat() 等价：只取顶层 message，其它字段丢掉。
     """
     if is_openai(url):
-        with _post(url, to_openai_body(body), timeout, opener) as r:
+        with _post(url, to_openai_body(body, url), timeout, opener) as r:
             obj = json.loads(r.read().decode("utf-8"))
         if isinstance(obj, dict) and obj.get("choices"):
             return from_openai_message((obj["choices"][0] or {}).get("message"))
@@ -276,7 +302,7 @@ def chat_stream(url, body, timeout=300, opener=None, on_delta=None, on_meta=None
     """
     if is_openai(url):
         try:
-            with _post(url, to_openai_body(body), timeout, opener) as r:
+            with _post(url, to_openai_body(body, url), timeout, opener) as r:
                 return _stream_openai(r, on_delta, on_meta)
         except Exception as _e:
             raise StreamBroken("", [], _e) from _e

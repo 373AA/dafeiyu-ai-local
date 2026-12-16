@@ -169,21 +169,35 @@ def resolve(scene, max_tokens=None, temperature=None, timeout=None, think=None):
         r["chat_template_kwargs"] = {"enable_thinking": False}
     api = str(r.get("api") or "openai").lower()
     if str(r.get("source") or "") == "main":
-        # 跟随主模型模式：本地 → 8090 回环端点；云端 → 不带本地目标，代理按 cloud_config 走云端。
+        # 跟随主模型：本地模式打 8090 回环端点，云端模式打厂家 base_url。
+        # 都拿真地址真 key——11435 已废弃，不再"base 留空让代理转"。
         import api_base
         am = api_base.active_main()
-        if am["mode"] == "local":
-            base = str(am["base_url"] or "").rstrip("/")
-            model = str(am["model"] or "")
-            key = str(am["api_key"] or "")
-        else:
-            base, model, key = "", str(am["model"] or ""), ""
+        base = str(am["base_url"] or "").rstrip("/")
+        model = str(am["model"] or "")
+        key = str(am["api_key"] or "")
     else:
         base = str(r.get("base_url") or "").rstrip("/")
         model = str(r.get("model") or "")
         key = str(r.get("key") or "")
+        # 场景指向云端地址但没单独填 key：复用 cloud_config 里那份，避免明文密钥多副本。
+        if not key and base:
+            try:
+                import api_base
+                cb = api_base.cloud_block()
+                if base.lower() == str(cb.get("base_url") or "").rstrip("/").lower():
+                    key = str(cb.get("api_key") or "")
+            except Exception:
+                pass
     if not model:
         return {"enabled": False, "reason": "场景 %s 没配模型" % scene}
+    # DeepSeek 默认开思考链（官方参数 thinking.type=disabled 才能关），
+    # 写进 chat_template_kwargs 它会 400，所以 true/no_think 按厂商分开落。
+    if r.get("no_think") and "deepseek" in base.lower():
+        r.pop("chat_template_kwargs", None)
+        r["reasoning"] = r.get("reasoning") or "none"
+    elif r.get("no_think") and r.get("chat_template_kwargs") == {"enable_thinking": False}:
+        pass
     proxy = _proxy_base() if str(r.get("gateway") or "direct").lower() == "proxy" else ""
     via_proxy = bool(proxy)
     if via_proxy:
