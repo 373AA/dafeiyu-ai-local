@@ -4361,6 +4361,95 @@ def dshwork_install_path(path):
     return _dsw.install_path(str(path or ""))
 
 
+# ===== 酒馆（SillyTavern）角色卡接入端口 =====
+try:
+    import dfy_charcard as _charcard_mod
+except Exception as _e:
+    _charcard_mod = None
+    try:
+        sys.stderr.write("[charcard] import failed: %r\n" % (_e,))
+    except Exception:
+        pass
+
+
+def _charcard_guard():
+    if _charcard_mod is None:
+        return {"ok": False, "error": "角色卡模块没加载"}
+    return None
+
+
+def charcard_list():
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.list_cards()
+
+
+def charcard_import_dialog():
+    g = _charcard_guard()
+    if g:
+        return g
+    try:
+        picked = window.create_file_dialog(
+            webview.OPEN_DIALOG,
+            file_types=("酒馆角色卡 (*.json;*.png)", "所有文件 (*.*)"))
+    except Exception as e:
+        return {"ok": False, "error": "对话框打不开：%s" % e}
+    if not picked:
+        return {"ok": False, "error": "取消了"}
+    path = picked[0] if isinstance(picked, (list, tuple)) else picked
+    return _charcard_mod.import_path(path)
+
+
+def charcard_import_path(path):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.import_path(str(path or ""))
+
+
+def charcard_get(card_id):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.get_card(str(card_id or ""))
+
+
+def charcard_activate(card_id):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.set_active(str(card_id or ""))
+
+
+def charcard_clear():
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.clear_active()
+
+
+def charcard_delete(card_id):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.delete_card(str(card_id or ""))
+
+
+def charcard_greeting(card_id=""):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.greeting(str(card_id or ""))
+
+
+def charcard_active(text="", history=""):
+    g = _charcard_guard()
+    if g:
+        return g
+    return _charcard_mod.active_prompt(str(text or ""), str(history or ""))
+
+
 # ===== 定时任务（豆包式一级入口：几点、周期、做什么）=====
 try:
     import dfy_cron as _cron
@@ -5362,6 +5451,8 @@ window.expose(*([_safe_api(_f) for _f in (
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_hist, dshwork_open, dshwork_task,
               dshwork_steer,  dsh_mode_info,
+              charcard_list, charcard_import_dialog, charcard_import_path, charcard_get,
+              charcard_activate, charcard_clear, charcard_delete, charcard_greeting, charcard_active,
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm,
               voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
