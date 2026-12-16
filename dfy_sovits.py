@@ -20,6 +20,7 @@
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -68,6 +69,97 @@ _reaper = None
 # 已加载进程的权重签名：跨档案切到不同模型目录/权重时必须重载
 _loaded_sig = None
 _stats = {"calls": 0, "miss_ms": 0, "last_ms": 0}
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _sanitize(text):
+    """去掉 GBK 编不出的字符（emoji/音标等），避免 GPT-SoVITS 在 Windows 控制台打印时 400 被迫退回在线 edge。"""
+    out = []
+    for ch in str(text or ""):
+        if ch in "\r\n\t":
+            out.append(" ")
+            continue
+        try:
+            ch.encode("gbk")
+            out.append(ch)
+        except Exception:
+            if ch.isalnum():
+                out.append(" ")
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _pid_alive(pid):
+    if not pid or int(pid) <= 0:
+        return False
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return False
+        ctypes.windll.kernel32.CloseHandle(h)
+        return True
+    except Exception:
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except Exception:
+            return False
+
+
+def _port_pid(port):
+    """找占用本机端口的进程：优先 psutil（独立 venv 有），否则解析 netstat。"""
+    try:
+        import psutil
+        for c in psutil.net_connections(kind="tcp"):
+            if c.status == psutil.CONN_LISTEN and int(c.lport) == int(port) and c.pid:
+                return int(c.pid)
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["netstat", "-ano", "-p", "TCP"], creationflags=_NO_WINDOW, stderr=subprocess.DEVNULL
+        ).decode("mbcs", "ignore")
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" \
+                    and parts[1].endswith(":%d" % int(port)) and parts[3].upper() == "LISTENING":
+                return int(parts[4])
+    except Exception:
+        pass
+    return None
+
+
+class _ExternalProc:
+    """接管上次主程序重启遗留的 api_v2 进程：不重复起进程，也能被 stop/unload 正常结束。"""
+    def __init__(self, pid):
+        self.pid = int(pid)
+
+    def poll(self):
+        return None if _pid_alive(self.pid) else 0
+
+    def terminate(self):
+        try:
+            os.kill(self.pid, 15)
+        except Exception:
+            pass
+
+    def kill(self):
+        try:
+            os.kill(self.pid, 9)
+        except Exception:
+            try:
+                subprocess.run(["taskkill", "/PID", str(self.pid), "/F"],
+                               capture_output=True, creationflags=_NO_WINDOW)
+            except Exception:
+                pass
+
+    def wait(self, timeout=5):
+        end = time.time() + max(0, timeout)
+        while time.time() < end:
+            if not _pid_alive(self.pid):
+                return 0
+            time.sleep(0.2)
+        raise TimeoutError("process %d still alive" % self.pid)
 
 
 # ---------------------------------------------------------------- 配置解析
@@ -208,6 +300,18 @@ def _ensure(cfg):
         _last_use = time.time()
         return _proc
     _kill()
+    # 主程序重启后，上一实例拉起的 api_v2 可能还占着 9880 且仍在显存里；
+    # 直接接管它，避免新起进程抢端口失败后误退回在线 edge。
+    if _tcp_ok(port):
+        pid = _port_pid(port)
+        if pid and _pid_alive(pid):
+            _proc = _ExternalProc(pid)
+            _loaded_sig = _sig(cfg)
+            _last_use = time.time()
+            if _reaper is None:
+                _reaper = threading.Thread(target=_reap_loop, daemon=True)
+                _reaper.start()
+            return _proc
     _spawn(cfg)
     _last_use = time.time()
     if _reaper is None:
@@ -257,18 +361,22 @@ def _http_tts(port, payload, timeout=180):
 
 
 def _cfg_from_profile(profile):
-    """档案 → SoVITS 运行配置；profile 缺省走默认模型目录与 config.json。"""
+    """档案 → SoVITS 运行配置；profile 缺省走默认模型目录与 config.json。
+    朗读音色固定走显卡显存合成：除非显式设置 DFY_SOVITS_DEVICE=cpu，否则强制 cuda + half。"""
     sv = (profile or {}).get("sovits") or {}
     model_dir = sv.get("model_dir") or MODEL_DIR
     cfg = _load_cfg(model_dir)
     cfg.update({k: v for k, v in sv.items() if v is not None})
     cfg["model_dir"] = model_dir
+    device = os.environ.get("DFY_SOVITS_DEVICE") or "cuda"
+    cfg["device"] = device
+    cfg["is_half"] = bool(device.startswith("cuda"))
     return cfg
 
 
 def say(text, profile=None, **over):
     """合成一句带档案音色的语音，返回 wav 路径；出错返回 "[...]"（和 tts_speak 契约一致）。"""
-    text = (text or "").strip()
+    text = _sanitize(text)
     if not text:
         return "[空文本]"
     text = text[:SAY_LIMIT]
@@ -295,7 +403,7 @@ def say(text, profile=None, **over):
                 "text": text,
                 "text_lang": cfg.get("text_lang", "zh"),
                 "ref_audio_path": ref,
-                "prompt_text": cfg.get("ref_text") or cfg.get("prompt_text") or "",
+                "prompt_text": _sanitize(cfg.get("ref_text") or cfg.get("prompt_text") or ""),
                 "prompt_lang": cfg.get("prompt_lang", "zh"),
                 "top_k": int(cfg.get("top_k", 15)),
                 "top_p": float(cfg.get("top_p", 1.0)),
@@ -332,6 +440,8 @@ def status(profile=None):
     return {
         "engine": "sovits",
         "ready": alive,
+        "device": cfg.get("device", "cuda"),
+        "is_half": bool(cfg.get("is_half", True)),
         "voice": cfg.get("voice", "Olivia Lin 林离"),
         "runtime_python": RUNTIME_PY,
         "model_dir": cfg.get("model_dir") or MODEL_DIR,
