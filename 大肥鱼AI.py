@@ -1534,6 +1534,27 @@ def _voice_profile(persona=None):
     林离的合成设备读设置 voice_sovits_device（cuda/cpu），支持设置页实时切换。"""
     try:
         import dfy_voice_profiles as vp
+        # 设置页「朗读音色」下拉手动选了内置音色（晓伊/Kurena）：优先于档案，不改写任何档案
+        try:
+            builtin = (load_setting("voice_builtin_pick") or "").strip().lower()
+        except Exception:
+            builtin = ""
+        if builtin in ("edge", "kurena"):
+            p = vp.normalize({
+                "id": "",
+                "name": "晓伊（在线）" if builtin == "edge" else "Kurena（自训 RVC）",
+                "persona": "none",
+                "engine": builtin,
+                "note": "设置页手动选择",
+            })
+            try:  # 沿用当前档案里存的 edge / kurena 细项（音色名、音高、索引率等）
+                base = vp.resolve(None)
+                if base:
+                    p["edge"] = dict(base.get("edge") or p["edge"])
+                    p["kurena"] = dict(base.get("kurena") or p["kurena"])
+            except Exception:
+                pass
+            return p
         prof = vp.resolve(persona)
         if prof and str(prof.get("engine") or "").lower() == "sovits":
             try:
@@ -1657,6 +1678,8 @@ def voice_warm(persona=None):
         if engine == "sovits":
             import dfy_sovits
             return {"ok": bool(dfy_sovits.warm(profile=prof))}
+        if engine == "edge":
+            return {"ok": True}
         import dfy_voice
         return {"ok": bool(dfy_voice.warm())}
     except Exception as e:
@@ -1667,7 +1690,14 @@ def voice_warm(persona=None):
 def voice_profile_list():
     import dfy_voice_profiles as vp
     profs = vp.list_profiles()
-    return {"active": vp.active_id(), "personas": vp.PERSONAS,
+    try:
+        builtin = (load_setting("voice_builtin_pick") or "").strip().lower()
+    except Exception:
+        builtin = ""
+    if builtin not in ("edge", "kurena"):
+        builtin = ""
+    return {"active": vp.active_id(), "builtin": builtin,
+            "personas": vp.PERSONAS,
             "engines": vp.ENGINES,
             "profiles": [dict(p, summary=vp.summary(p)) for p in profs]}
 
@@ -1684,7 +1714,13 @@ def voice_profile_delete(pid):
 
 def voice_profile_activate(pid):
     import dfy_voice_profiles as vp
-    return vp.activate(pid)
+    r = vp.activate(pid)
+    if r.get("ok"):
+        try:  # 选了具体档案就取消内置音色覆盖
+            save_setting("voice_builtin_pick", "")
+        except Exception:
+            pass
+    return r
 
 
 # ---------------------------------------------------------------- 实时语音通话（voice_call 独立服务，19400）

@@ -166,7 +166,98 @@ def normalize(raw):
     }
 
 
+def _models_root():
+    """GPT-SoVITS 音色模型根目录（每个子目录一个音色）。"""
+    env = os.environ.get("DFY_SOVITS_ROOT")
+    if env:
+        return env
+    return os.path.dirname(DEFAULT_MODEL_DIR)
+
+
+def discover():
+    """自动检测模型根目录下新增的 GPT-SoVITS 音色目录，缺档案就补一条。
+    判定条件：目录里有 config.json + gpt.ckpt + sovits.pth（其余半成品目录忽略）。
+    已建档的 model_dir 不重复建；返回本次新增的档案 id 列表。字段规则与 _seed 一致。"""
+    root = _models_root()
+    if not root or not os.path.isdir(root):
+        return []
+    store = _load()
+    profs = store.get("profiles") or []
+    known = set()
+    for p in profs:
+        if str(p.get("engine") or "").lower() != "sovits":
+            continue
+        md = (p.get("sovits") or {}).get("model_dir")
+        if md:
+            known.add(os.path.normcase(os.path.abspath(md)))
+    added = []
+    try:
+        names = sorted(os.listdir(root))
+    except Exception:
+        return []
+    for name in names:
+        d = os.path.join(root, name)
+        if not os.path.isdir(d):
+            continue
+        key = os.path.normcase(os.path.abspath(d))
+        if key in known:
+            continue
+        cfg_path = os.path.join(d, "config.json")
+        if not os.path.isfile(cfg_path):
+            continue
+        try:
+            with open(cfg_path, encoding="utf-8-sig") as f:
+                cfg = json.load(f) or {}
+        except Exception:
+            cfg = {}
+        gpt = cfg.get("gpt_ckpt") or "gpt.ckpt"
+        pth = cfg.get("sovits_pth") or "sovits.pth"
+        if not (os.path.isfile(os.path.join(d, gpt)) and os.path.isfile(os.path.join(d, pth))):
+            continue
+        sovits = dict(SOVITS_DEFAULTS)
+        sovits.update({
+            "model_dir": d,
+            "gpt_ckpt": gpt,
+            "sovits_pth": pth,
+            "ref_audio": cfg.get("ref_audio") or "ref.wav",
+            "ref_text": cfg.get("ref_text") or cfg.get("prompt_text") or "",
+        })
+        for k in ("version", "device", "is_half", "text_lang", "prompt_lang", "port",
+                  "speed_factor", "top_k", "top_p", "temperature", "repetition_penalty",
+                  "seed", "text_split_method"):
+            if cfg.get(k) is not None:
+                sovits[k] = cfg[k]
+        base = _slug(name)
+        pid, n = base, 2
+        used = {str(p.get("id") or "") for p in profs}
+        while pid in used:
+            pid = "%s-%d" % (base, n)
+            n += 1
+        prof = normalize({
+            "id": pid,
+            "name": str(cfg.get("voice") or "").strip() or name,
+            "persona": "none",
+            "engine": "sovits",
+            "sovits": sovits,
+            "note": "自动检测到的新音色",
+        })
+        profs.append(prof)
+        known.add(key)
+        added.append(pid)
+    if added:
+        store["profiles"] = profs
+        try:
+            _save(store)
+        except Exception:
+            pass
+    return added
+
+
 def list_profiles():
+    try:
+        discover()
+    except Exception:
+        pass
     store = _load()
     return [normalize(p) for p in store["profiles"]]
 
