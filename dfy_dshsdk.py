@@ -556,6 +556,9 @@ class _Rt:
         self._wait: dict[int, dict] = {}
         self.err = ""
         self.job: dict | None = None
+        self.pending: list[tuple[dict, str]] = []
+        self.worker = None
+        self.turn_ready = threading.Event()
         self.last = time.time()
         self.target = _target()
         self._sig = _sig_of(self.target)
@@ -839,21 +842,60 @@ class _Rt:
     def steer(self, text: str) -> dict:
         return self._call("session/steer", {"sessionId": self.sid, "text": text}, timeout=30)
 
+    def wait_turn(self, timeout: float = 8.0) -> bool:
+        """等当前这一轮真正投进内核（刚点发送时内核可能还在冷启动/initialize）。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            j = self.job
+            if j is None or j.get("state") != "run":
+                return False
+            if self.turn_ready.is_set() and self.alive():
+                return True
+            time.sleep(0.1)
+        return bool(self.job is not None and self.job.get("state") == "run"
+                    and self.turn_ready.is_set() and self.alive())
+
     def interrupt(self) -> dict:
         return self._call("session/interrupt", {"sessionId": self.sid}, timeout=15)
 
 
 # ---------------------------------------------------------------- 对外接口
 
+def _find_rt_locked(session_id: str):
+    """按 key 找常驻内核；也兼容 sdk 侧会话 id，以及旧版前端重复拼出的 sdk-sdk-... 前缀。"""
+    raw = (session_id or "").strip()
+    if not raw:
+        return None
+    rt = _RTS.get(raw)
+    if rt is not None:
+        return rt
+    rt = next((r for r in _RTS.values() if r.sid == raw), None)
+    if rt is not None:
+        return rt
+    cand = raw
+    while cand.startswith("sdk-"):
+        cand = cand[4:]
+        rt = _RTS.get(cand)
+        if rt is not None:
+            return rt
+    return None
+
+
 def _rt_for(session_id: str) -> tuple[_Rt, str]:
     ensure_profile()
-    key = (session_id or "").strip() or uuid.uuid4().hex[:10]
+    raw = (session_id or "").strip()
+    # 旧版前端把 sdk- 前缀一层层拼进了 workKey（sdk-sdk-...），这里剥回原始 key，
+    # 让老会话仍能 resume 到原来那个 sdk-<key>，新任务也复用同一个常驻内核/会话。
+    base = raw
+    while base.startswith("sdk-"):
+        base = base[4:]
     with _LOCK:
-        rt = _RTS.get(key)
+        rt = _find_rt_locked(raw) or _find_rt_locked(base)
         if rt is None:
+            key = base or raw or uuid.uuid4().hex[:10]
             rt = _Rt(key)
             _RTS[key] = rt
-    return rt, key
+    return rt, rt.key
 
 
 def submit(task: str, session_id: str = "", delivery: str = "queue") -> dict:
@@ -878,6 +920,8 @@ def submit(task: str, session_id: str = "", delivery: str = "queue") -> dict:
     if busy and delivery == "steer":
         # 正在跑：把这句投进当前这一轮的下一步，不另开任务
         try:
+            if not rt.wait_turn(8.0):
+                raise RuntimeError("当前这一轮还没就绪，稍后再试")
             r = rt.steer(task)
             job["state"] = "done"
             job["answer"] = ""
@@ -892,18 +936,38 @@ def submit(task: str, session_id: str = "", delivery: str = "queue") -> dict:
             job["state"] = "err"
             job["error"] = str(exc)[:300]
             return {"ok": False, "error": job["error"]}
-    threading.Thread(target=_run, args=(rt, job, task), daemon=True,
-                     name="dfysdk-" + jid).start()
+    # 同会话任务在后台 worker 里逐个串行：前一轮结算后才投下一轮，
+# 避免同一常驻内核被并发 session/prompt 撞坏（前端队列 + 这里双保险）。
+    with rt.lock:
+        rt.pending.append((job, task))
+        need_worker = rt.worker is None or not rt.worker.is_alive()
+        if need_worker:
+            rt.worker = threading.Thread(target=_worker, args=(rt,), daemon=True,
+                                        name="dfysdk-%s" % key)
+            rt.worker.start()
     return {"ok": True, "id": jid, "sid": rt.sid, "key": key}
 
 
-def _run(rt: _Rt, job: dict, task: str) -> None:
-    try:
-        rt.ensure()
-        rt.prompt(job, task)
-    except Exception as exc:
-        job["error"] = str(exc)[:400]
-        rt._settle(job)
+def _worker(rt: _Rt) -> None:
+    while True:
+        with rt.lock:
+            if not rt.pending:
+                rt.worker = None
+                return
+            job, task = rt.pending.pop(0)
+            rt.job = job
+            rt.turn_ready.clear()
+        try:
+            rt.ensure()
+            rt.prompt(job, task)
+            rt.turn_ready.set()
+            # session/prompt 有时立刻返回、回合仍在跑：等 turn/end 结算后再投下一条
+            t0 = time.time()
+            while job.get("state") == "run" and time.time() - t0 < 3600:
+                time.sleep(0.25)
+        except Exception as exc:
+            job["error"] = str(exc)[:400]
+            rt._settle(job)
 
 
 def steer(session_id: str, text: str) -> dict:
@@ -911,13 +975,14 @@ def steer(session_id: str, text: str) -> dict:
     if not text:
         return {"ok": False, "error": "内容不能为空"}
     key = (session_id or "").strip()
-    rt = _RTS.get(key)
-    if rt is None:  # 也允许直接传 sdk 侧会话 id
-        rt = next((r for r in _RTS.values() if r.sid == key), None)
+    with _LOCK:
+        rt = _find_rt_locked(key)
     if rt is None:
         return {"ok": False, "error": "这个会话没有常驻内核"}
-    if not rt.alive():
-        return {"ok": False, "error": "常驻内核已退出，下一轮会自动重启"}
+    if rt.job is None or rt.job.get("state") != "run":
+        return {"ok": False, "error": "当前没有在跑的任务可以引导"}
+    if not rt.wait_turn(12.0):
+        return {"ok": False, "error": "常驻内核还没就绪，稍后再试"}
     try:
         r = rt.steer(text)
         cur = rt.job
