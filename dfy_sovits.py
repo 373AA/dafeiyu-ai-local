@@ -251,6 +251,20 @@ def _yaml_device(model_dir=None):
         return ""
 
 
+def _yaml_weights(model_dir=None):
+    """读 tts_infer.yaml 里 custom 块的两条权重路径（t2s / vits），用来核对端口上的进程装的是不是当前档案的模型。"""
+    p = os.path.join(model_dir or MODEL_DIR, "tts_infer.yaml")
+    try:
+        txt = open(p, encoding="utf-8").read()
+        t2s = re.search(r'^\s*t2s_weights_path:\s*"?([^"\n]+)"?', txt, re.M)
+        vits = re.search(r'^\s*vits_weights_path:\s*"?([^"\n]+)"?', txt, re.M)
+        if not (t2s and vits):
+            return None
+        return (t2s.group(1).strip(), vits.group(1).strip())
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- 进程管理
 def _tcp_ok(port, timeout=2):
     try:
@@ -316,7 +330,9 @@ def _kill():
 
 
 def _ensure(cfg):
-    global _proc, _last_use, _reaper, _last_port
+    # _loaded_sig 必须声明 global：下面 takeover 分支会赋值，漏了它整函数里就成了局部变量，
+    # 第二次调用 alive 判定读它时会 UnboundLocalError → 误杀进程退回 edge。
+    global _proc, _last_use, _reaper, _last_port, _loaded_sig
     port = int(cfg.get("port", 9880))
     _last_port = port
     alive = (_proc is not None and _proc.poll() is None
@@ -335,7 +351,12 @@ def _ensure(cfg):
         pid = _port_pid(port)
         want = str(cfg.get("device") or "cuda").strip().lower()
         have = _yaml_device(cfg.get("model_dir"))
-        if pid and _pid_alive(pid) and have == want:
+        gpt, sovits, _ref = _weight_paths(cfg)
+        have_w = _yaml_weights(cfg.get("model_dir"))
+        same_w = bool(have_w) and all(
+            os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+            for a, b in zip(have_w, (gpt, sovits)))
+        if pid and _pid_alive(pid) and have == want and same_w:
             _proc = _ExternalProc(pid)
             _loaded_sig = _sig(cfg)
             _last_use = time.time()
@@ -343,6 +364,7 @@ def _ensure(cfg):
                 _reaper = threading.Thread(target=_reap_loop, daemon=True)
                 _reaper.start()
             return _proc
+        # 端口上是旧档案的模型（设备或权重对不上）：结束它，按当前档案重起
         if pid and _pid_alive(pid):
             try:
                 _kill_proc_pid(pid)
@@ -377,6 +399,8 @@ def _cache_key(text, cfg):
     raw = json.dumps([
         text, cfg.get("voice"), cfg.get("speed_factor"),
         cfg.get("text_lang"), cfg.get("prompt_lang"), ref,
+        cfg.get("ref_text") or cfg.get("prompt_text") or "",
+        gpt, sovits, cfg.get("version"),
         cfg.get("temperature"), cfg.get("top_k"), cfg.get("top_p"),
         cfg.get("repetition_penalty"), cfg.get("text_split_method"),
     ], ensure_ascii=False, sort_keys=True)
