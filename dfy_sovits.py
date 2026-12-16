@@ -283,6 +283,12 @@ def _spawn(cfg):
     creation = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW：别弹黑框
     env = dict(os.environ)
     env["PATH"] = os.path.join(PACKAGE_ROOT, "runtime") + os.pathsep + env.get("PATH", "")
+    # CPU 模式只改 yaml 的 device 不够：torch 仍会初始化 CUDA 上下文白占约 420MB 显存。
+    # 清空 CUDA_VISIBLE_DEVICES 才真正零显存（语音通话 CPU 实例一直这么干，实测有效）。
+    if str(cfg.get("device") or "cuda").strip().lower() == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    else:
+        env.pop("CUDA_VISIBLE_DEVICES", None)
 
     _proc = subprocess.Popen(
         [RUNTIME_PY, "api_v2.py", "-a", "127.0.0.1", "-p", str(port), "-c", yaml_path],
@@ -537,6 +543,36 @@ def warm(profile=None):
         except Exception:
             _kill()
             return False
+
+
+def ensure_loaded(profile=None):
+    """只负责把 api_v2 进程按当前档案/设备拉起来并等它就绪（不合成、不走缓存）。
+
+    给设置页/语音通话的「显存（GPU）/ 处理器（CPU）」按钮用：切完设备要真的
+    把模型载起来并确认端口可用，才算切换成功，不能只是改一行配置。
+    """
+    cfg = _cfg_from_profile(profile)
+    gpt, sovits, ref = _weight_paths(cfg)
+    t0 = time.time()
+    if not (os.path.isfile(RUNTIME_PY) and os.path.isfile(gpt)
+            and os.path.isfile(sovits) and os.path.isfile(ref)):
+        return {"ok": False, "error": "缺运行时或模型/参考音频", "device": cfg.get("device"),
+                "model_dir": cfg.get("model_dir"), "ms": 0}
+    with _lock:
+        try:
+            proc = _ensure(cfg)
+            ok = proc is not None and proc.poll() is None
+            err = "" if ok else "api_v2 进程未就绪"
+        except Exception as e:
+            _kill()
+            ok = False
+            err = str(e)
+    res = {"ok": ok, "device": cfg.get("device"), "model_dir": cfg.get("model_dir"),
+           "voice": cfg.get("voice"), "ms": int((time.time() - t0) * 1000),
+           "pid": getattr(_proc, "pid", None)}
+    if err:
+        res["error"] = err
+    return res
 
 
 def stop():

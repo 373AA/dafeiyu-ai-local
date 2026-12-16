@@ -1620,6 +1620,61 @@ def voice_profile_activate(pid):
     return vp.activate(pid)
 
 
+# ---------------------------------------------------------------- 实时语音通话（voice_call 独立服务，19400）
+VOICE_CALL_URL = "http://127.0.0.1:19400/"
+
+
+def _voice_call_health(timeout=1.5):
+    """探 19400/health；必须绕开系统代理（127.0.0.1 走代理会误判没起）。"""
+    try:
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with op.open("http://127.0.0.1:19400/health", timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except Exception:
+        return None
+
+
+def voice_call_status():
+    h = _voice_call_health()
+    return {"ok": bool(h), "running": bool(h), "url": VOICE_CALL_URL, "health": h or {}}
+
+
+def voice_call_open():
+    """打开实时语音通话：19400 没起就先用启动脚本拉起来，再交给系统浏览器打开。
+
+    为什么用浏览器而不是应用内嵌：语音通话要麦克风，独立页在 Chrome/Edge 里权限
+    与音频输出设备都调通了；应用内嵌 WebView 的麦克风授权没验过。"""
+    try:
+        import webbrowser
+        h = _voice_call_health()
+        if not h:
+            ps1 = os.path.join(os.path.dirname(DATA_DIR), "start-voice-call.ps1")
+            if not os.path.isfile(ps1):
+                return {"ok": False, "error": "找不到启动脚本：" + ps1}
+            flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden",
+                 "-ExecutionPolicy", "Bypass", "-File", ps1],
+                creationflags=flags, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            t0 = time.time()
+            while time.time() - t0 < 45:
+                time.sleep(0.5)
+                h = _voice_call_health()
+                if h:
+                    break
+        if not h:
+            return {"ok": False, "error": "语音服务 45 秒内没起来，看 G:\\dafeiyu\\data\\voice_call\\server.log.err"}
+        try:
+            webbrowser.open(VOICE_CALL_URL)
+        except Exception:
+            pass
+        return {"ok": True, "url": VOICE_CALL_URL, "tts": h.get("tts"),
+                "device": h.get("device"), "profile": h.get("profile")}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def gen_title(first_msg, model=None):
     """给对话起个短标题。模型由 dfy_models 的 title 场景决定。
 
@@ -5466,6 +5521,7 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm,
               voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
+              voice_call_open, voice_call_status,
               gen_title, open_folder, open_external_url,  save_avatar, save_setting, load_setting,
               path_exists,
               load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
