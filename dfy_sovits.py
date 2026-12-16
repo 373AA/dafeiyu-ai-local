@@ -69,6 +69,7 @@ _reaper = None
 # 已加载进程的权重签名：跨档案切到不同模型目录/权重时必须重载
 _loaded_sig = None
 _stats = {"calls": 0, "miss_ms": 0, "last_ms": 0}
+_last_port = 9880
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -162,6 +163,18 @@ class _ExternalProc:
         raise TimeoutError("process %d still alive" % self.pid)
 
 
+def _kill_proc_pid(pid):
+    p = _ExternalProc(pid)
+    try:
+        p.terminate()
+        try:
+            p.wait(5)
+        except Exception:
+            p.kill()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- 配置解析
 def _load_cfg(model_dir=None):
     cfg = dict(DEFAULTS)
@@ -225,6 +238,17 @@ def _render_yaml(cfg, gpt, sovits):
     with open(yaml_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     return yaml_path
+
+
+def _yaml_device(model_dir=None):
+    """读 tts_infer.yaml 的 custom.device，用来判断端口上遗留进程跑的是 GPU 还是 CPU。"""
+    p = os.path.join(model_dir or MODEL_DIR, "tts_infer.yaml")
+    try:
+        txt = open(p, encoding="utf-8").read()
+        m = re.search(r'^\s*device:\s*["\']?([^"\'\s]+)', txt, re.M)
+        return (m.group(1) if m else "").strip().lower()
+    except Exception:
+        return ""
 
 
 # ---------------------------------------------------------------- 进程管理
@@ -292,19 +316,26 @@ def _kill():
 
 
 def _ensure(cfg):
-    global _proc, _last_use, _reaper
+    global _proc, _last_use, _reaper, _last_port
     port = int(cfg.get("port", 9880))
+    _last_port = port
     alive = (_proc is not None and _proc.poll() is None
              and _tcp_ok(port) and _loaded_sig == _sig(cfg))
     if alive:
         _last_use = time.time()
         return _proc
     _kill()
+    # 等旧进程彻底让出端口（切换 GPU/CPU 或换权重后重启时避免新进程 bind 失败）
+    end = time.time() + 8
+    while _tcp_ok(port) and time.time() < end:
+        time.sleep(0.2)
     # 主程序重启后，上一实例拉起的 api_v2 可能还占着 9880 且仍在显存里；
-    # 直接接管它，避免新起进程抢端口失败后误退回在线 edge。
+    # 只有在 yaml 记录的目标设备与本次一致时才接管，设备不一致（例如刚切 GPU/CPU）先清掉再重起。
     if _tcp_ok(port):
         pid = _port_pid(port)
-        if pid and _pid_alive(pid):
+        want = str(cfg.get("device") or "cuda").strip().lower()
+        have = _yaml_device(cfg.get("model_dir"))
+        if pid and _pid_alive(pid) and have == want:
             _proc = _ExternalProc(pid)
             _loaded_sig = _sig(cfg)
             _last_use = time.time()
@@ -312,6 +343,14 @@ def _ensure(cfg):
                 _reaper = threading.Thread(target=_reap_loop, daemon=True)
                 _reaper.start()
             return _proc
+        if pid and _pid_alive(pid):
+            try:
+                _kill_proc_pid(pid)
+            except Exception:
+                pass
+            end = time.time() + 8
+            while _tcp_ok(port) and time.time() < end:
+                time.sleep(0.2)
     _spawn(cfg)
     _last_use = time.time()
     if _reaper is None:
@@ -362,15 +401,20 @@ def _http_tts(port, payload, timeout=180):
 
 def _cfg_from_profile(profile):
     """档案 → SoVITS 运行配置；profile 缺省走默认模型目录与 config.json。
-    朗读音色固定走显卡显存合成：除非显式设置 DFY_SOVITS_DEVICE=cpu，否则强制 cuda + half。"""
+    设备按档案/设置页选择（cuda 显存优先，cpu 走处理器），环境变量 DFY_SOVITS_DEVICE 可强制覆盖。"""
     sv = (profile or {}).get("sovits") or {}
     model_dir = sv.get("model_dir") or MODEL_DIR
     cfg = _load_cfg(model_dir)
     cfg.update({k: v for k, v in sv.items() if v is not None})
     cfg["model_dir"] = model_dir
-    device = os.environ.get("DFY_SOVITS_DEVICE") or "cuda"
+    device = os.environ.get("DFY_SOVITS_DEVICE") or sv.get("device") or cfg.get("device") or "cuda"
+    device = str(device).strip().lower()
+    if device.startswith("cuda"):
+        device = "cuda"
+    elif device != "cpu":
+        device = "cuda"
     cfg["device"] = device
-    cfg["is_half"] = bool(device.startswith("cuda"))
+    cfg["is_half"] = bool(device == "cuda")
     return cfg
 
 
@@ -474,7 +518,12 @@ def warm(profile=None):
 def stop():
     global _proc
     with _lock:
-        had = _proc is not None
+        had = _proc is not None and _proc.poll() is None
+        if _proc is None and _tcp_ok(_last_port):
+            pid = _port_pid(_last_port)
+            if pid and _pid_alive(pid):
+                _proc = _ExternalProc(pid)
+                had = True
         _kill()
     return {"ok": True, "stopped": had}
 

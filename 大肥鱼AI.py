@@ -1463,10 +1463,20 @@ def extract_url(url):
         return {"title": "抓取失败", "text": str(e)}
 
 def _voice_profile(persona=None):
-    """解析当前该用的音色档案；档案模块异常或无档案时返回 None（退回旧 voice_engine）。"""
+    """解析当前该用的音色档案；档案模块异常或无档案时返回 None（退回旧 voice_engine）。
+    林离的合成设备读设置 voice_sovits_device（cuda/cpu），支持设置页实时切换。"""
     try:
         import dfy_voice_profiles as vp
-        return vp.resolve(persona)
+        prof = vp.resolve(persona)
+        if prof and str(prof.get("engine") or "").lower() == "sovits":
+            try:
+                dev = (load_setting("voice_sovits_device") or "cuda").strip().lower()
+            except Exception:
+                dev = "cuda"
+            if dev not in ("cuda", "cpu"):
+                dev = "cuda"
+            prof.setdefault("sovits", {})["device"] = dev
+        return prof
     except Exception:
         return None
 
