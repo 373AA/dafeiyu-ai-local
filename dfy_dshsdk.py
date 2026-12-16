@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import threading
 import time
@@ -32,11 +33,15 @@ import dfy_dshwork as _base
 NODE = _base.NODE
 DSH_BIN = _base.DSH_BIN
 CWD = _base.CWD
-TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 300)
-IDLE = int(os.environ.get("DFY_DSH_SDK_IDLE") or 900)
+TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 1800)
+IDLE = int(os.environ.get("DFY_DSH_SDK_IDLE") or 7200)
 PROFILE = os.environ.get("DFY_DSH_SDK_PROFILE") or "dfysdk"
+# 工作内核不再死钉本地 Basalt：provider/model 每次启动时按主模型模式现算
+# （云端模式 ⇒ cloud 提供方走 cloud_config 的云端主模型；本地模式 ⇒ basalt 走 11437）。
+# 这两个常量只留作本地模式的默认值 / 调试环境变量的兜底。
 PROVIDER = os.environ.get("DFY_DSH_SDK_PROVIDER") or "basalt"
 MODEL = os.environ.get("DFY_DSH_SDK_MODEL") or "qwen4-quality"
+_CLOUD_ENV_KEY = "DFY_CLOUD_API_KEY"
 # 模型入口。默认走工作区采样中转 11437；排查上下文用量时可临时指到
 # tools/ctx_probe_proxy.py（11438）看真实 prompt/completion token。
 BASALT_BASE = os.environ.get("DFY_BASALT_BASE") or "http://127.0.0.1:11437/v1"
@@ -102,11 +107,12 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
               - text
               - image
             supportsVision: true
+__CLOUD_PROVIDER__
 
 - id: agent-default-model
   config:
-    provider: basalt
-    model: qwen4-quality
+    provider: __DEFAULT_PROVIDER__
+    model: __DEFAULT_MODEL__
 
 # 工作区要能自由改文件（删临时文件、重写产物）。SDK 侧没有审批通道，
 # 默认 workspace-write 一旦升权就报 "requires approval" 直接失败，
@@ -143,7 +149,7 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
 - id: tool-subagent-control
   disabled: true
 - id: tool-jobs            # 后台任务工具（job_*）
-  disabled: true
+  disabled: false
 - id: tool-goal            # 目标工具（create_goal / update_goal…）
   disabled: true
 - id: goal
@@ -304,6 +310,118 @@ def _link_shared_skills() -> str:
         return "error: %s" % exc
 
 
+def _yaml_str(v) -> str:
+    """JSON 字符串就是合法 YAML 双引号标量，统一走它避免转义踩坑。"""
+    return json.dumps(str(v or ""), ensure_ascii=False)
+
+
+def _cloud_cfg() -> dict:
+    """当前主模式为云端且云端主模型配置齐时，返回云端块；否则 {}。
+
+    主程序 api_base.cloud_block() 与主对话完全同源：改设置页的云端模型
+    / base_url / key，工作内核下一次启动或换挡时自动跟随。
+    """
+    try:
+        import api_base
+        c = api_base.config()
+        if api_base.active_mode(c) != "cloud":
+            return {}
+        blk = api_base.cloud_block(c)
+        base = str(blk.get("base_url") or "").strip().rstrip("/")
+        model = str(blk.get("model") or "").strip()
+        if not base or not model:
+            return {}
+        models = [m for m in (blk.get("models") or [])
+                  if isinstance(m, dict) and str(m.get("id") or "").strip()]
+        wire = str(blk.get("wire") or "openai").strip().lower()
+        if wire and wire != "openai":
+            # 工作内核 llm-pi-ai 这里只声明了 openai-completions 协议；
+            # 其他协议（anthropic 等）不硬套，退回本地 Basalt。
+            return {}
+        return {"base_url": base, "api_key": str(blk.get("api_key") or "").strip(),
+                "model": model, "models": models, "wire": wire,
+                "proxy": str(blk.get("proxy") or "").strip()}
+    except Exception:
+        return {}
+
+
+def _target() -> dict:
+    """这一轮工作该用的 provider / model。
+
+    优先级：显式 DFY_DSH_SDK_PROVIDER / DFY_DSH_SDK_MODEL 环境变量 > 主模型模式。
+    云端模式但云端配置缺地址/模型时退回本地 Basalt，至少不会指向不存在的路由。
+    """
+    cloud = _cloud_cfg()
+    env_p = (os.environ.get("DFY_DSH_SDK_PROVIDER") or "").strip()
+    env_m = (os.environ.get("DFY_DSH_SDK_MODEL") or "").strip()
+    if env_p:
+        provider = env_p
+        model = env_m or (cloud["model"] if provider == "cloud" and cloud else MODEL)
+    elif cloud:
+        provider, model = "cloud", env_m or cloud["model"]
+    else:
+        provider, model = "basalt", env_m or MODEL
+    if provider == "cloud" and not cloud:
+        provider, model = "basalt", env_m or MODEL
+    return {"provider": provider, "model": model,
+            "cloud": cloud if provider == "cloud" else {}}
+
+
+def _sig_of(t: dict) -> tuple:
+    """内核换挡指纹：provider / model / 端点 / 密钥变了就得重建内核进程。"""
+    cl = t.get("cloud") or {}
+    return (t.get("provider"), t.get("model"), cl.get("base_url"),
+            len(str(cl.get("api_key") or "")), hash(str(cl.get("api_key") or "")))
+
+
+def _cloud_provider_yaml(cloud: dict) -> str:
+    """把云端主模型生成成 llm-pi-ai 的 providers.cloud 段（6 空格缩进）。"""
+    if not cloud or cloud.get("wire", "openai") != "openai":
+        return ""
+    base = str(cloud.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        return ""
+    models = [m for m in (cloud.get("models") or [])
+              if str(m.get("scope") or "").strip().lower() != "local"
+              and m.get("tools") is not False]
+    main_id = str(cloud.get("model") or "").strip()
+    if main_id and not any(str(m.get("id")) == main_id for m in models):
+        # 主模型不在清单里也补进去（比如手填了新模型名还没同步 models）
+        models.append({"id": main_id, "name": main_id, "context": 131072,
+                       "max_tokens": 8192})
+    if not models:
+        return ""
+    main_meta = next((m for m in models if str(m.get("id")) == main_id), {})
+    ctx = int(main_meta.get("context") or 131072)
+    maxout = int(main_meta.get("max_tokens") or 8192)
+    L = [
+        "      cloud:",
+        "        displayName: " + _yaml_str("云端主模型"),
+        "        apiKeyEnv: " + _CLOUD_ENV_KEY,
+        "        api: openai-completions",
+        "        baseURL: " + _yaml_str(base),
+        "        defaultContextWindow: %d" % ctx,
+        "        defaultMaxTokens: %d" % maxout,
+        "        models:",
+    ]
+    for m in models:
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        name = str(m.get("name") or mid)
+        mctx = int(m.get("context") or ctx)
+        mmax = int(m.get("max_tokens") or maxout)
+        L.append("          - id: " + _yaml_str(mid))
+        L.append("            name: " + _yaml_str(name))
+        L.append("            contextWindow: %d" % mctx)
+        L.append("            maxTokens: %d" % mmax)
+        if m.get("vision"):
+            L.append("            input: [text, image]")
+        else:
+            L.append("            input: [text]")
+    return "\n".join(L)
+
+
 def ensure_profile() -> dict:
     """把 dfysdk profile 建齐（幂等）。dshhome 在 .gitignore 里，重装/换机会丢。"""
     try:
@@ -326,8 +444,12 @@ def ensure_profile() -> dict:
         if not cy.exists():
             cy.write_text("[]\n", encoding="utf-8")
         pf = PROFILE_DIR / "cordis.patch.yml"
+        tgt = _target()
         want = (_PATCH.replace("__DFY_WORK_RULES__", _rules_yaml())
-                .replace("__BASALT_BASE__", BASALT_BASE))
+                .replace("__BASALT_BASE__", BASALT_BASE)
+                .replace("__CLOUD_PROVIDER__", _cloud_provider_yaml(tgt.get("cloud") or {}))
+                .replace("__DEFAULT_PROVIDER__", str(tgt.get("provider") or "basalt"))
+                .replace("__DEFAULT_MODEL__", _yaml_str(tgt.get("model") or "qwen4-quality")))
         if not pf.exists() or want != pf.read_text(encoding="utf-8"):
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
@@ -394,6 +516,8 @@ class _Rt:
         self.err = ""
         self.job: dict | None = None
         self.last = time.time()
+        self.target = _target()
+        self._sig = _sig_of(self.target)
 
     # ---------------------------------------------------------------- 进程
     def alive(self) -> bool:
@@ -402,8 +526,15 @@ class _Rt:
 
     def ensure(self) -> None:
         with self.lock:
+            t = _target()
+            sig = _sig_of(t)
             if self.alive():
-                return
+                if sig == self._sig:
+                    return
+                # 主模型模式/模型变了：旧内核还钉着旧 provider，重建换挡
+                self.close()
+            self.target = t
+            self._sig = sig
             self._spawn()
 
     def _spawn(self) -> None:
@@ -411,9 +542,46 @@ class _Rt:
         self.err = ""
         if not DSH_BIN.exists():
             raise RuntimeError("找不到 DSH 内核：%s" % DSH_BIN)
+        t = _target()
+        self.target = t
+        self._sig = _sig_of(t)
+        env = {**_base._env(), "DSH_PERMISSION_MODE": PERMISSION}
+        cloud = t.get("cloud") or {}
+        if cloud.get("api_key"):
+            env[_CLOUD_ENV_KEY] = cloud["api_key"]
+        else:
+            env.pop(_CLOUD_ENV_KEY, None)
+        if cloud:
+            # _base._env() 为海外免费车道预设了 7897 代理；云端主模型（DeepSeek 国内）
+            # 在主程序里是直连的。这里把云端厂商域名加进 NO_PROXY，避免 node fetch
+            # 被带去不一定在线的 7897（实测报 ECONNREFUSED 127.0.0.1:7897）。
+            px = str(cloud.get("proxy") or "").strip()
+            host = ""
+            try:
+                from urllib.parse import urlparse
+                host = urlparse(str(cloud.get("base_url") or "")).hostname or ""
+            except Exception:
+                host = ""
+            bypass = ["127.0.0.1", "localhost"]
+            if host and not px:
+                bypass.insert(0, host)
+            old = env.get("NO_PROXY") or env.get("no_proxy") or ""
+            parts = [p.strip() for p in old.split(",") if p.strip()]
+            for b in bypass:
+                if b not in parts:
+                    parts.append(b)
+            env["NO_PROXY"] = ",".join(parts)
+            env["no_proxy"] = env["NO_PROXY"]
+            if px:
+                env["HTTP_PROXY"] = env["HTTPS_PROXY"] = px
+                env["http_proxy"] = env["https_proxy"] = px
+            else:
+                for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                          "http_proxy", "https_proxy", "all_proxy"):
+                    env.pop(k, None)
         p = subprocess.Popen(
             [NODE, str(DSH_BIN), "--profile", PROFILE],
-            cwd=CWD, env={**_base._env(), "DSH_PERMISSION_MODE": PERMISSION},
+            cwd=CWD, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=_base._CREATE_NO_WINDOW,
@@ -423,7 +591,8 @@ class _Rt:
                          name="sdk-read-" + self.key).start()
         threading.Thread(target=self._drain, args=(p,), daemon=True).start()
         try:
-            self._call("initialize", {"cwd": CWD, "provider": PROVIDER, "model": MODEL},
+            self._call("initialize", {"cwd": CWD, "provider": t["provider"],
+                                      "model": t["model"]},
                        timeout=90, bypass=True)
             try:
                 self._call("session/resume", {"sessionId": self.sid}, timeout=30, bypass=True)
@@ -559,11 +728,30 @@ class _Rt:
             if txt:
                 j["answer"] = txt
         elif t == "turn/end":
-            kind = ((d.get("reason") or {}).get("kind") or "")
+            reason = d.get("reason") or {}
+            kind = reason.get("kind") or ""
             if j.get("stopped"):
                 j["error"] = j["error"] or "已停止"
             elif kind and kind != "completed":
-                j["error"] = j["error"] or ("回合结束：%s" % kind)
+                detail = ""
+                err = reason.get("error")
+                if isinstance(err, dict):
+                    msg = str(err.get("message") or "")
+                    code = str(err.get("code") or "")
+                    m = re.search(r"\b([45]\d\d)\b", msg)
+                    if m:
+                        detail = "HTTP " + m.group(1)
+                    elif msg.strip():
+                        detail = _short(msg.strip().splitlines()[0], 100)
+                    elif code:
+                        detail = _short(code, 40)
+                    # 502 那页 HTML 的 Message 行比首行更有用
+                    if "Bad Gateway" in msg or "Gateway" in msg:
+                        detail = (detail + " Bad Gateway").strip() if "Gateway" not in detail else detail
+                elif isinstance(err, str) and err.strip():
+                    detail = _short(err.strip().splitlines()[0], 100)
+                j["error"] = j["error"] or (
+                    "回合结束：%s" % kind + ("（%s）" % detail if detail else ""))
             self._settle(j)
 
     def _settle(self, j: dict) -> None:
@@ -581,7 +769,8 @@ class _Rt:
                     "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "task": j.get("task"), "answer": (j.get("answer") or "")[:4000],
                     "error": j.get("error"), "sid": self.sid,
-                    "ms": j.get("ms"), "profile": PROFILE, "model": MODEL,
+                    "ms": j.get("ms"), "profile": PROFILE,
+                    "model": (self.target or {}).get("model") or MODEL,
                 }, ensure_ascii=False) + "\n")
         except Exception:
             pass
@@ -750,7 +939,9 @@ def status() -> dict:
         rts = [{"key": k, "sid": v.sid, "alive": v.alive(),
                 "busy": bool(v.job and v.job.get("state") == "run"),
                 "idle": int(time.time() - v.last)} for k, v in _RTS.items()]
-    return {"ok": True, "profile": PROFILE, "provider": PROVIDER, "model": MODEL,
+    t = _target()
+    return {"ok": True, "profile": PROFILE,
+            "provider": t.get("provider"), "model": t.get("model"),
             "sessions": rts, "jobs": len(_JOBS)}
 
 
