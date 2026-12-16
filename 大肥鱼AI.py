@@ -243,6 +243,73 @@ def _install_net_guards():
     return True
 
 
+_MIC_PERM_KEEP = []
+
+
+def _install_mic_permission_hook():
+    """给内嵌 WebView2 放行麦克风权限（主界面「语音通话」浮层与「按住说话」都要用）。
+
+    pywebview 6.2.1 的 edgechromium 没有订阅 CoreWebView2.PermissionRequested，
+    默认 getUserMedia 可能被拒或弹窗。包装 EdgeChrome.on_webview_ready：WebView2
+    初始化完成（在 UI 线程）后立刻挂 PermissionRequested，只放行 Microphone。
+    必须在 webview.start() 前调用（此时还没有 EdgeChrome 实例）。"""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        from webview.platforms import edgechromium as _ec
+    except Exception as _e:
+        _net_log("[mic] 导入 edgechromium 失败: %r" % (_e,))
+        return False
+
+    def _attach(core):
+        try:
+            from Microsoft.Web.WebView2.Core import (
+                CoreWebView2PermissionState, CoreWebView2PermissionKind)
+            mic_kind = CoreWebView2PermissionKind.Microphone
+            allow = CoreWebView2PermissionState.Allow
+        except Exception:
+            mic_kind, allow = 1, 1  # 枚举兜底（WebView2 里 Microphone=1 / Allow=1）
+
+        def _on_perm(sender, args, _k=mic_kind, _a=allow):
+            try:
+                try:
+                    same = int(args.PermissionKind) == int(_k)
+                except Exception:
+                    same = args.PermissionKind == _k
+                if same:
+                    args.State = _a
+                    args.Handled = True
+                    _net_log("[mic] auto-allow microphone permission")
+            except Exception as _e:
+                _net_log("[mic] PermissionRequested 处理失败: %r" % (_e,))
+
+        _MIC_PERM_KEEP.append(_on_perm)
+        core.PermissionRequested += _on_perm
+        _net_log("[mic] PermissionRequested hook installed")
+
+    _orig_ready = _ec.EdgeChrome.on_webview_ready
+
+    def _ready(self, sender, args):
+        _orig_ready(self, sender, args)
+        try:
+            core = sender.CoreWebView2 if sender is not None else None
+        except Exception:
+            core = None
+        if core is None:
+            try:
+                core = self.webview.CoreWebView2
+            except Exception:
+                core = None
+        if core is not None:
+            try:
+                _attach(core)
+            except Exception as _e:
+                _net_log("[mic] hook 挂载失败: %r" % (_e,))
+
+    _ec.EdgeChrome.on_webview_ready = _ready
+    return True
+
+
 def _safe_api(fn):
     """给暴露给 JS 的接口加保护，同时保留原函数的参数签名。
     注意：pywebview 用 inspect.getfullargspec(func).args 生成 JS 端接口参数列表，
@@ -1639,13 +1706,11 @@ def voice_call_status():
     return {"ok": bool(h), "running": bool(h), "url": VOICE_CALL_URL, "health": h or {}}
 
 
-def voice_call_open():
-    """打开实时语音通话：19400 没起就先用启动脚本拉起来，再交给系统浏览器打开。
+def voice_call_ensure():
+    """确保实时语音服务（19400）在跑；只拉起服务，不打开浏览器。
 
-    为什么用浏览器而不是应用内嵌：语音通话要麦克风，独立页在 Chrome/Edge 里权限
-    与音频输出设备都调通了；应用内嵌 WebView 的麦克风授权没验过。"""
+    主界面内嵌语音通话浮层、以及「按住说话」都先调这个。"""
     try:
-        import webbrowser
         h = _voice_call_health()
         if not h:
             ps1 = os.path.join(os.path.dirname(DATA_DIR), "start-voice-call.ps1")
@@ -1665,12 +1730,24 @@ def voice_call_open():
                     break
         if not h:
             return {"ok": False, "error": "语音服务 45 秒内没起来，看 G:\\dafeiyu\\data\\voice_call\\server.log.err"}
+        return {"ok": True, "url": VOICE_CALL_URL, "ws": "ws://127.0.0.1:19400/ws",
+                "tts": h.get("tts"), "device": h.get("device"), "profile": h.get("profile")}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def voice_call_open():
+    """在系统浏览器打开实时语音通话（备用入口；应用内浮层走 voice_call_ensure）。"""
+    try:
+        import webbrowser
+        r = voice_call_ensure()
+        if not r.get("ok"):
+            return r
         try:
             webbrowser.open(VOICE_CALL_URL)
         except Exception:
             pass
-        return {"ok": True, "url": VOICE_CALL_URL, "tts": h.get("tts"),
-                "device": h.get("device"), "profile": h.get("profile")}
+        return r
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -3735,6 +3812,11 @@ except Exception:
 
 # 必须在 webview.start() 之前打补丁：它要改 BrowserForm 的 __init__ / on_close
 _install_net_guards()
+# 内嵌语音通话浮层 / 按住说话需要 WebView2 放行麦克风
+try:
+    _install_mic_permission_hook()
+except Exception:
+    pass
 
 def set_icon():
     time.sleep(2)
@@ -5521,7 +5603,7 @@ window.expose(*([_safe_api(_f) for _f in (
               dshwork_plugins, dshwork_install_folder, dshwork_install_file, dshwork_uninstall, dshwork_install_path,
               take_screenshot, read_clipboard, write_clipboard, extract_url, tts_speak, voice_status, voice_stop, voice_warm,
               voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
-              voice_call_open, voice_call_status,
+              voice_call_ensure, voice_call_open, voice_call_status,
               gen_title, open_folder, open_external_url,  save_avatar, save_setting, load_setting,
               path_exists,
               load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
