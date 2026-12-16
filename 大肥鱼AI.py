@@ -1585,10 +1585,21 @@ def tts_speak(text, persona=None):
     prof = _voice_profile(persona)
     engine = prof["engine"] if prof else _legacy_engine()
     edge_voice = prof["edge"]["voice"] if prof else "zh-CN-XiaoxiaoNeural"
+    # 语音情绪：按这句话的语气轻微调语速/音高（幅度很小，失败就按原样念）
+    emo = {"emotion": "calm", "label": ""}
+    try:
+        import dfy_emotion
+        emo = dfy_emotion.analyze(text)
+    except Exception:
+        dfy_emotion = None
     if engine == "sovits":
         try:
             import dfy_sovits
-            r = dfy_sovits.say(text, profile=prof)
+            over = {}
+            if dfy_emotion is not None:
+                base_sp = float((prof.get("sovits") or {}).get("speed_factor") or 1.0)
+                over["speed_factor"], emo = dfy_emotion.speed_for(text, base=base_sp)
+            r = dfy_sovits.say(text, profile=prof, **over)
             if r and not r.startswith("["):
                 return r
             _voice_log("sovits 失败，退回 edge：" + str(r))
@@ -1607,8 +1618,14 @@ def tts_speak(text, persona=None):
     try:
         import edge_tts
         out_path = os.path.join(cache_dir, "tts_" + str(int(time.time())) + ".mp3")
+        rate, pitch = "+0%", "+0Hz"
+        if dfy_emotion is not None:
+            try:
+                rate, pitch, emo = dfy_emotion.edge_params(text)
+            except Exception:
+                pass
         async def _gen():
-            communicate = edge_tts.Communicate(text, edge_voice)
+            communicate = edge_tts.Communicate(text, edge_voice, rate=rate, pitch=pitch)
             await communicate.save(out_path)
         import asyncio
         asyncio.run(_gen())
