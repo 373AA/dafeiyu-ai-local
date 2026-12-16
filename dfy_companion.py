@@ -51,6 +51,12 @@ MAX_CTX_CHARS = 1500   # 回信上下文总预算（避开 embedding 2048 / qual
 
 _LOCK = threading.RLock()
 
+# 与聊天窗「主动搭话」共享的冷却记录（两条线互不重复打扰）；模块不在就当作没有
+try:
+    import dfy_proactive_bus as _pbus
+except Exception:
+    _pbus = None
+
 DEFAULTS = {
     "enabled": True,
     # 信件式异步
@@ -64,9 +70,10 @@ DEFAULTS = {
     # 主动节奏
     "proactive": {
         "enabled": True,
-        "min_gap_min": 45,        # 主动台词最小间隔（分钟）
+        "min_gap_min": 60,        # 主动台词最小间隔（分钟）；也是与聊天窗共享的冷却
         "idle_min": 180,          # 久未交互阈值（分钟），到点判 miss_you
         "quiet": [23, 6],         # 深夜低活跃时段 [起, 止)，此区间不主动打扰
+        "chance": 0.35,           # 每个间隔窗掷一次机会骰，命中才开口（不再到点必说）
     },
     # 作息表（HH:MM，支持跨午夜）；state 见 current_schedule 注释
     "schedule": [
@@ -112,9 +119,10 @@ def _load_config():
     L.setdefault("memory_topk", 6)
     L.setdefault("reply_scene", "persona")
     P = cfg.setdefault("proactive", {})
-    P.setdefault("min_gap_min", 45)
+    P.setdefault("min_gap_min", 60)
     P.setdefault("idle_min", 180)
     P.setdefault("quiet", [23, 6])
+    P.setdefault("chance", 0.35)
     cfg.setdefault("schedule", DEFAULTS["schedule"])
     cfg.setdefault("persona", "")
     return cfg
@@ -140,6 +148,7 @@ def _load_state():
     st = {
         "last_interaction": 0,
         "last_proactive": 0,
+        "last_pet_try": 0,
         "current_state": "",
         "state_label": "",
         "last_state_change": 0,
@@ -464,8 +473,16 @@ def evaluate_proactive(now=None):
         return {"fired": False, "reason": "quiet-hours"}
 
     last = int(st.get("last_proactive") or 0)
-    if (now - last) / 60 < int(P.get("min_gap_min", 45)):
+    gap_min = int(P.get("min_gap_min", 60) or 60)
+    if (now - last) / 60 < gap_min:
         return {"fired": False, "reason": "cooldown"}
+    # 与聊天窗「主动搭话」共享冷却：那边刚开口过，这边就先不说
+    if _pbus is not None:
+        try:
+            if _pbus.cooldown_left(gap_min, now=now) > 0:
+                return {"fired": False, "reason": "shared-cooldown"}
+        except Exception:
+            pass
 
     win = current_schedule(datetime.fromtimestamp(now))
     state = win["state"]
@@ -476,6 +493,18 @@ def evaluate_proactive(now=None):
         # 练琴/专注中不打断；只有久未交互才一句
         return {"fired": False, "reason": "practice-focused"}
 
+    # 每个间隔窗只掷一次机会骰，命中才开口（以前是冷却一到就必说一句，太准时）
+    if (now - int(st.get("last_pet_try") or 0)) / 60 < gap_min:
+        return {"fired": False, "reason": "between-rolls"}
+    st["last_pet_try"] = now
+    _save_state(st)
+    try:
+        chance = float(P.get("chance", 0.35))
+    except Exception:
+        chance = 0.35
+    if chance <= 0 or random.random() >= chance:
+        return {"fired": False, "reason": "chance"}
+
     kind = "miss_you" if idle >= idle_min else "chatter"
     line = _compose_line(kind, win, cfg.get("persona", ""))
     if not line:
@@ -484,6 +513,11 @@ def evaluate_proactive(now=None):
     deliver(line, kind)
     st["last_proactive"] = now
     _save_state(st)
+    if _pbus is not None:
+        try:
+            _pbus.note("pet", now)
+        except Exception:
+            pass
     return {"fired": True, "kind": kind, "state": state, "line": line}
 
 
