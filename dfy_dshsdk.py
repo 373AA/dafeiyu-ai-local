@@ -158,6 +158,7 @@ __CLOUD_PROVIDER__
   disabled: true
 - id: command-goal
   disabled: true
+__WEB_PATCH__
 
 # 工作任务的行为规则（先规划/todo、产物落文件、工具偏好、删除走回收站）。
 # 正文在 dfy-work-rules.md，ensure_profile() 读入后内联到 personaSuffix。
@@ -345,6 +346,43 @@ def _cloud_cfg() -> dict:
         return {}
 
 
+def _deepseek_search_key() -> str:
+    """DeepSeek 官方 API key（和云端块同源），供 DSH 联网搜索/抓取插件用。
+
+    不看主模型模式：即使切回本地 Basalt 聊天，只要云端块里是 DeepSeek 官方 key，
+    工作内核的 web_search / web_fetch 仍然可用。其他厂商 key 不误当 DeepSeek 用。
+    """
+    try:
+        import api_base
+        blk = api_base.cloud_block(api_base.config())
+        key = str(blk.get("api_key") or "").strip()
+        base = str(blk.get("base_url") or "").strip().lower()
+        if key and "deepseek.com" in base:
+            return key
+    except Exception:
+        pass
+    return ""
+
+
+def _web_patch() -> str:
+    """工作内核联网搜索/抓取插件配置。
+
+    内置默认是 deepseek-official（Anthropic Messages 搜索，每搜一次要跑一轮
+    模型、慢且费 token，缺 DEEPSEEK_API_KEY 时直接报
+    WEB_PROVIDER_CREDENTIAL_MISSING）。这里改用 DeepSeek 新版 Search / Fetch API
+    （/v1/tools/search 与 /v1/tools/fetch，直连、不耗模型 token；Fetch 还能处理
+    跨域跳转/JS 站点）。没配 DeepSeek key 时不写这段，保持内置默认。
+    """
+    if not _deepseek_search_key():
+        return ""
+    return (
+        "- id: web\n"
+        "  config:\n"
+        "    searchProvider: deepseek-search-api\n"
+        "    fetchProvider: deepseek-fetch-api\n"
+    )
+
+
 def _target() -> dict:
     """这一轮工作该用的 provider / model。
 
@@ -370,8 +408,10 @@ def _target() -> dict:
 def _sig_of(t: dict) -> tuple:
     """内核换挡指纹：provider / model / 端点 / 密钥变了就得重建内核进程。"""
     cl = t.get("cloud") or {}
+    ds_key = _deepseek_search_key()
     return (t.get("provider"), t.get("model"), cl.get("base_url"),
-            len(str(cl.get("api_key") or "")), hash(str(cl.get("api_key") or "")))
+            len(str(cl.get("api_key") or "")), hash(str(cl.get("api_key") or "")),
+            hash(ds_key))
 
 
 def _cloud_provider_yaml(cloud: dict) -> str:
@@ -449,7 +489,8 @@ def ensure_profile() -> dict:
                 .replace("__BASALT_BASE__", BASALT_BASE)
                 .replace("__CLOUD_PROVIDER__", _cloud_provider_yaml(tgt.get("cloud") or {}))
                 .replace("__DEFAULT_PROVIDER__", str(tgt.get("provider") or "basalt"))
-                .replace("__DEFAULT_MODEL__", _yaml_str(tgt.get("model") or "qwen4-quality")))
+                .replace("__DEFAULT_MODEL__", _yaml_str(tgt.get("model") or "qwen4-quality"))
+                .replace("__WEB_PATCH__", _web_patch()))
         if not pf.exists() or want != pf.read_text(encoding="utf-8"):
             pf.write_text(want, encoding="utf-8")
         _sync_fork()
@@ -551,6 +592,11 @@ class _Rt:
             env[_CLOUD_ENV_KEY] = cloud["api_key"]
         else:
             env.pop(_CLOUD_ENV_KEY, None)
+        # DSH 的 web_search / web_fetch 插件按 DEEPSEEK_API_KEY 解析凭据；
+        # 直接从云端块同源注入当前 key，避免报 WEB_PROVIDER_CREDENTIAL_MISSING。
+        ds_key = _deepseek_search_key()
+        if ds_key:
+            env["DEEPSEEK_API_KEY"] = ds_key
         if cloud:
             # _base._env() 为海外免费车道预设了 7897 代理；云端主模型（DeepSeek 国内）
             # 在主程序里是直连的。这里把云端厂商域名加进 NO_PROXY，避免 node fetch
