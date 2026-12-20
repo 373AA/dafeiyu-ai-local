@@ -127,3 +127,51 @@ def keep_entities(rewritten, src):
         return out
     merged = out + " " + " ".join(dict.fromkeys(add))
     return merged[:120].strip()
+
+
+def _selftest():
+    """离线自检：标题规则 / 模型标题护栏 / 实体回补。不联网。"""
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    chk("_lcs longest common substring", _lcs("abc", "xabcx") == 3 and _lcs("", "a") == 0 and _lcs("ab", "ba") == 1)
+    chk("_fit keeps ascii word whole", _fit("abcdefghij klmnop", 13) == "abcdefghij", _fit("abcdefghij klmnop", 13))
+    chk("_fit short passthrough", _fit(" 短 ", 20) == "短")
+    chk("rule_title strips 寒暄/请问", rule_title("你好，请问广州今天天气怎么样？") == "广州今天天气怎么样",
+        rule_title("你好，请问广州今天天气怎么样？"))
+    chk("rule_title empty -> 新对话 & cap", rule_title("  ") == "新对话"
+        and len(rule_title("帮我整理一下会议纪要，重点记录结论。")) <= 20, rule_title("帮我整理一下会议纪要，重点记录结论。"))
+
+    t, why = check_title("科技发展", "？？")
+    chk("check_title rejects contentless src", t is None and "没有实际内容" in why, (t, why))
+    t, why = check_title("今天天气怎么样？", "今天天气怎么样")
+    chk("check_title rejects sentence-end punctuation", t is None and "句末标点" in why, (t, why))
+    chk("check_title rejects empty", check_title("", "广州天气")[0] is None and check_title("？？", "广州天气")[0] is None)
+    chk("check_title accepts grounded title", check_title("广州天气", "我想问问广州天气如何") == ("广州天气", ""))
+    chk("check_title accepts <=3-word english name", check_title("Black Myth: Wukong", "黑神话悟空的英文名")[0] == "Black Myth: Wukong")
+    t, why = check_title("完全编造八竿子打不着", "请帮我查一下广州明天的天气情况")
+    chk("check_title rejects fabricated", t is None and "编造" in why, (t, why))
+    got, _ = check_title("广州天气很好今天适合出门玩", "广州天气很好今天适合出门玩", cap=6)
+    chk("check_title trims to cap", got is not None and len(got) <= 6, got)
+    chk("title_ok matches check_title", title_ok("广州天气", "广州天气如何") and not title_ok("？？", "广州天气"))
+
+    chk("keep_entities restores flattened ascii model",
+        keep_entities("qwen3vl2b 模型", "qwen3-vl:2b 怎么用") == "qwen3vl2b 模型 qwen3-vl:2b",
+        keep_entities("qwen3vl2b 模型", "qwen3-vl:2b 怎么用"))
+    chk("keep_entities leaves unrelated words", keep_entities("广州天气", "查广州天气") == "广州天气"
+        and keep_entities("", "x") == "")
+
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_text_guard.py --selftest")

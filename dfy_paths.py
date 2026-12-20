@@ -234,5 +234,61 @@ def _main(argv):
     return 0
 
 
+def _selftest():
+    """离线自检：环境变量优先级 / 目录落点 / ensure / scan_hardcoded 过滤外部目录。不碰真实 data。"""
+    import shutil
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    keys = ("DFY_DATA_DIR", "DFY_CACHE_DIR", "DFY_MODELS_DIR")
+    saved = {k: os.environ.get(k) for k in keys}
+    tmp = tempfile.mkdtemp(prefix="dfy_paths_selftest_")
+    try:
+        d, c, m = (os.path.join(tmp, x) for x in ("data", "cache", "models"))
+        os.environ["DFY_DATA_DIR"], os.environ["DFY_CACHE_DIR"], os.environ["DFY_MODELS_DIR"] = d, c, m
+        chk("src_dir/app_dir = repo", src_dir() == BASE and app_dir() == BASE and not frozen())
+        chk("env overrides win & abs", data_dir() == os.path.abspath(d) and cache_dir() == os.path.abspath(c)
+            and models_dir() == os.path.abspath(m), (data_dir(), cache_dir(), models_dir()))
+        chk("ensure creates dir", ensure(d) == d and os.path.isdir(d))
+        chk("data files derive from data_dir",
+            chats_file() == os.path.join(os.path.abspath(d), "chats.json")
+            and memory_file() == os.path.join(os.path.abspath(d), "memory.json")
+            and mood_file() == os.path.join(os.path.abspath(d), "mood.json")
+            and kb_dir() == os.path.join(os.path.abspath(d), "library"))
+        chk("settings_file source mode under BASE",
+            settings_file() == os.path.join(BASE, "ds图片", "settings.json"), settings_file())
+        desc = describe()
+        chk("describe reports paths", desc.get("src") == BASE and desc.get("data") == os.path.abspath(d)
+            and desc.get("cache") == os.path.abspath(c), desc)
+
+        scan_root = os.path.join(tmp, "scan")
+        os.makedirs(scan_root)
+        with open(os.path.join(scan_root, "a.py"), "w", encoding="utf-8") as f:
+            f.write('P = "G:/foo/bar"\nQ = "not a path"\n')
+        with open(os.path.join(scan_root, "b.py"), "w", encoding="utf-8") as f:
+            f.write('P = r"D:\\nodejs\\app"\n')
+        hits = scan_hardcoded(scan_root)
+        chk("scan_hardcoded finds drive literal", "a.py" in hits and "G:/foo/bar" in hits["a.py"], hits)
+        chk("scan_hardcoded skips EXTERNAL_PREFIX", "b.py" not in hits, hits)
+        chk("STALE markers present", "本地部署大肥鱼环境" in STALE and "D:\\大肥鱼缓存" in STALE)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
     sys.exit(_main(sys.argv[1:]))

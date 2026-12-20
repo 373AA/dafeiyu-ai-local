@@ -91,3 +91,61 @@ def status():
         "last_any": last_any(d),
         "path": _path(),
     }
+
+
+def _selftest():
+    """离线自检：共享冷却记录读写 / last_any / cooldown_left / 损坏兜底。临时 DFY_DATA_DIR。"""
+    import shutil
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    old = os.environ.get("DFY_DATA_DIR")
+    tmp = tempfile.mkdtemp(prefix="dfy_bus_selftest_")
+    try:
+        os.environ["DFY_DATA_DIR"] = tmp
+        chk("empty dir -> load {} & path under tmp", load() == {} and _path() == os.path.join(os.path.abspath(tmp), "proactive_shared.json"), _path())
+        chk("no record -> last_any 0", last_any() == 0.0)
+        chk("no record -> cooldown_left counts from 0", cooldown_left(25, now=1000) == 500.0
+            and cooldown_left(25, now=2000) == 0.0, cooldown_left(25, now=1000))
+
+        d = note("chat", ts=1000)
+        chk("note chat persists", d.get("last_chat") == 1000 and os.path.exists(_path())
+            and load().get("last_chat") == 1000 and last_any() == 1000, d)
+        chk("cooldown inside window", cooldown_left(25, now=1100) == 1400.0, cooldown_left(25, now=1100))
+        chk("cooldown expired -> 0", cooldown_left(25, now=3000) == 0.0)
+        d = note("pet", ts=2000)
+        chk("note pet keeps both & max wins", load().get("last_chat") == 1000 and last_any() == 2000
+            and cooldown_left(1, now=2010) == 50.0, d)
+        chk("no leftover .tmp", not os.path.exists(_path() + ".tmp"))
+        st = status()
+        chk("status shape", st.get("ok") is True and st.get("last_chat") == 1000 and st.get("last_pet") == 2000
+            and st.get("last_any") == 2000 and st.get("path") == _path(), st)
+        chk("cooldown_left bad args safe", cooldown_left("bad", now="bad") == 0.0 and cooldown_left(None) == 0.0)
+
+        with open(_path(), "w", encoding="utf-8") as f:
+            f.write("{broken")
+        chk("corrupted json -> load {} & last_any 0", load() == {} and last_any() == 0.0)
+        with open(_path(), "w", encoding="utf-8") as f:
+            f.write("[1,2]")
+        chk("non-dict json -> {}", load() == {})
+    finally:
+        if old is None:
+            os.environ.pop("DFY_DATA_DIR", None)
+        else:
+            os.environ["DFY_DATA_DIR"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_proactive_bus.py --selftest")

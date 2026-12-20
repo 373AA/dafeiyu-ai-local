@@ -340,3 +340,113 @@ def start(runner):
     _started = True
     threading.Thread(target=_loop, daemon=True, name="dfy-cron").start()
     return {"ok": True, "started": True, "tick": TICK}
+
+
+def _selftest():
+    """离线自检：next_run 四种类型 / 增删改查 / 启停 / history / _exec 结算。全部临时文件，不起后台线程。"""
+    import contextlib
+    import io
+    import shutil
+    import tempfile
+    global _jobs, JOBS_FILE, RUNS_FILE, _runner, _running, _started, _stats
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    g = globals()
+    names = ("_jobs", "JOBS_FILE", "RUNS_FILE", "_runner", "_running", "_started", "_stats")
+    saved = {k: (set(g[k]) if k == "_running" else (dict(g[k]) if k == "_stats" else g[k])) for k in names}
+    tmp = tempfile.mkdtemp(prefix="dfy_cron_selftest_")
+    try:
+        JOBS_FILE = os.path.join(tmp, "cron_jobs.json")
+        RUNS_FILE = os.path.join(tmp, "cron_runs.jsonl")
+        _jobs = None
+        _running = set()
+        _runner = None
+        _started = False
+        _stats = {"ticks": 0, "runs": 0, "fails": 0, "last": ""}
+
+        now = datetime(2026, 12, 21, 8, 0)  # 周一
+        chk("next_run once", next_run({"kind": "once", "at": "2026-12-22 09:00"}, now) == datetime(2026, 12, 22, 9, 0))
+        chk("next_run once already run -> None", next_run({"kind": "once", "at": "2026-12-22 09:00", "lastRun": 1}, now) is None)
+        chk("next_run disabled -> None", next_run({"kind": "daily", "time": "09:00", "enabled": False}, now) is None)
+        chk("next_run daily future today", next_run({"kind": "daily", "time": "09:00"}, now) == datetime(2026, 12, 21, 9, 0))
+        chk("next_run daily rolled to tomorrow", next_run({"kind": "daily", "time": "09:00"}, datetime(2026, 12, 21, 10, 0))
+            == datetime(2026, 12, 22, 9, 0))
+        chk("next_run weekly", next_run({"kind": "weekly", "days": [0], "time": "09:00"}, now) == datetime(2026, 12, 21, 9, 0)
+            and next_run({"kind": "weekly", "days": [0], "time": "09:00"}, datetime(2026, 12, 21, 10, 0)) == datetime(2026, 12, 28, 9, 0))
+        base = datetime.fromtimestamp(1000000)
+        chk("next_run interval from fixed base", next_run({"kind": "interval", "every": 30, "created": 1000000}, now)
+            == base + timedelta(minutes=30))
+        chk("_parse_at/_parse_hm", _parse_at("2026-12-21 09:30") == datetime(2026, 12, 21, 9, 30)
+            and _parse_at("bad") is None and _parse_hm("bad") == (9, 0) and _parse_hm("25:99") == (23, 59))
+
+        chk("add_job rejects empty prompt / bad once time",
+            add_job({}).get("ok") is False
+            and add_job({"title": "x", "prompt": "p", "kind": "once", "at": "bad"}).get("ok") is False)
+        r1 = add_job({"prompt": "每日汇报", "kind": "daily", "time": "09:00"})
+        chk("add_job daily ok & file written", r1.get("ok") and os.path.exists(JOBS_FILE)
+            and r1["job"]["title"] == "每日汇报" and r1["job"]["nextRun"], r1)
+        jid = r1["job"]["id"]
+        r2 = add_job({"title": "间隔", "prompt": "p2", "kind": "interval", "every": 15})
+        chk("add_job interval ok", r2.get("ok") and r2["job"]["every"] == 15, r2)
+        jid2 = r2["job"]["id"]
+        lj = list_jobs()
+        chk("list_jobs returns both with nextIn/running", lj.get("ok") and len(lj.get("jobs", [])) == 2
+            and lj.get("file") == JOBS_FILE and all("nextIn" in j and "running" in j for j in lj["jobs"]), lj)
+        u = update_job(jid, {"time": "08:30"})
+        chk("update_job changes time", u.get("ok") and u["job"]["time"] == "08:30", u)
+        chk("update_job missing -> error", update_job("nope", {}) == {"ok": False, "error": "任务不存在"})
+        t = toggle_job(jid)
+        chk("toggle_job flips", t.get("ok") and t["job"]["enabled"] is False and t["job"]["nextRun"] == "", t)
+        chk("toggle_job explicit True", toggle_job(jid, True)["job"]["enabled"] is True)
+        chk("remove_job ok then missing", remove_job(jid2) == {"ok": True}
+            and remove_job(jid2).get("ok") is False and len(list_jobs()["jobs"]) == 1)
+
+        _append_run({"id": "x", "ok": True, "ts": 1})
+        _append_run({"id": "y", "ok": False, "ts": 2})
+        h = history(limit=1)
+        chk("history newest first & limit", h.get("ok") and len(h["runs"]) == 1 and h["runs"][0]["id"] == "y", h)
+
+        calls = []
+
+        def fake_runner(prompt, model, auto):
+            calls.append((prompt, model, auto))
+            return {"ok": True, "answer": "完成 42"}
+
+        _runner = fake_runner
+        _exec(jid, manual=True)
+        job = _load()[jid]
+        chk("_exec records answer/status/runs", calls == [("每日汇报", "", True)] and job.get("lastStatus") == "ok"
+            and job.get("lastAnswer") == "完成 42" and job.get("runs") == 1 and job.get("lastRun", 0) > 0, job)
+        ronce = add_job({"prompt": "一次失败", "kind": "once", "at": "2030-01-01 09:00"})
+        jid3 = ronce["job"]["id"]
+        _runner = lambda p, m, a: {"ok": False, "error": "boom"}
+        _exec(jid3, manual=False)
+        j3 = _load()[jid3]
+        chk("_exec failure disables once & keeps error", j3.get("lastStatus") == "fail" and j3.get("enabled") is False
+            and "boom" in (j3.get("lastAnswer") or "") and _stats["fails"] >= 1 and _stats["runs"] >= 1, j3)
+        _runner = None
+        chk("_exec without runner no-op", _exec(jid, False) is None)
+    finally:
+        for k, v in saved.items():
+            if k == "_running":
+                _running = set(v)
+            elif k == "_stats":
+                _stats = dict(v)
+            else:
+                g[k] = v  # 含 _jobs/_runner/_started/JOBS_FILE/RUNS_FILE（已在函数头声明 global）
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_cron.py --selftest")

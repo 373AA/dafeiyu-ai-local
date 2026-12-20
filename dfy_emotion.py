@@ -175,3 +175,53 @@ def edge_params(text: str, base_rate: str = "+0%", base_pitch: str = "+0Hz") -> 
         rate = ("+%d%%" % r) if r >= 0 else ("%d%%" % r)
         pitch = ("+%dHz" % p) if p >= 0 else ("%dHz" % p)
     return rate, pitch, e
+
+
+def _selftest():
+    """离线自检：情绪识别 / TTS 参数偏移 / 开关 / 边界钳制。不联网。"""
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    e = analyze("好开心呀～今天真棒！")
+    chk("happy sentence", e.get("emotion") == "happy" and e.get("label") == "开心"
+        and 0 < e.get("intensity", 0) <= 1 and abs(e.get("speed_factor", 0) - 1.049) < 0.02, e)
+    chk("angry sentence", analyze("气死我了，真讨厌！").get("emotion") == "angry")
+    chk("neutral sentence -> calm/0", analyze("今天天气不错。").get("emotion") == "calm"
+        and analyze("今天天气不错。").get("intensity") == 0.0 and analyze("今天天气不错。").get("speed_factor") == 1.0)
+    chk("empty/None -> calm", analyze("").get("emotion") == "calm" and analyze(None).get("emotion") == "calm")
+    sad = analyze("唉…算了，没关系的…")
+    chk("sad cues -> sad", sad.get("emotion") == "sad" and sad.get("speed_factor", 1) < 1.0, sad)
+
+    old = os.environ.get("DFY_EMOTION")
+    try:
+        os.environ["DFY_EMOTION"] = "0"
+        chk("DFY_EMOTION=0 disables", analyze("气死我了！").get("emotion") == "calm")
+    finally:
+        if old is None:
+            os.environ.pop("DFY_EMOTION", None)
+        else:
+            os.environ["DFY_EMOTION"] = old
+
+    sf, er = speed_for("好开心呀～今天真棒！", base=1.2)
+    chk("speed_for multiplies base within bounds", abs(sf - 1.2 * er["speed_factor"]) < 0.002 and 0.5 <= sf <= 2.0, (sf, er))
+    rate, pitch, e2 = edge_params("气死我了！", base_rate="+10%", base_pitch="+5Hz")
+    chk("edge_params offsets base", rate.startswith("+") and rate.endswith("%") and pitch.endswith("Hz")
+        and e2.get("emotion") == "angry", (rate, pitch, e2))
+    r = _result("not_exist", 9)
+    chk("_result clamps bad input", r["emotion"] == "calm" and r["speed_factor"] == 1.0
+        and _result("happy", 99)["intensity"] == 1.0 and _result("happy", -5)["intensity"] == 0.0, r)
+
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_emotion.py --selftest")

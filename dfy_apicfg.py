@@ -91,3 +91,63 @@ def masked():
     c["has_key"] = bool(k)
     c["path"] = path()
     return c
+
+
+def _selftest():
+    """离线自检：默认值补齐 / 保存原子写 / 空 key 不覆盖 / 未知键忽略 / masked 脱敏 / path_override。临时 DFY_DATA_DIR。"""
+    import shutil
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    old = os.environ.get("DFY_DATA_DIR")
+    tmp = tempfile.mkdtemp(prefix="dfy_apicfg_selftest_")
+    try:
+        os.environ["DFY_DATA_DIR"] = tmp
+        chk("path under tmp", path() == os.path.join(os.path.abspath(tmp), "api_config.json"), path())
+        g = get()
+        chk("defaults filled", g.get("provider") == "dashscope" and g.get("api_key") == ""
+            and g.get("text_model") == DEFAULTS["text_model"], g)
+        chk("empty defaults", key() == "" and base_url() == DEFAULTS["base_url"].rstrip("/") and masked()["has_key"] is False)
+
+        c = save({"api_key": "test-key-123456", "text_model": "m1", "bogus": 1, "provider": None})
+        chk("save persists known, ignores unknown/None", c.get("text_model") == "m1" and c.get("provider") == "dashscope"
+            and "bogus" not in c and os.path.exists(path()), c)
+        chk("get reads back & key/base_url", get().get("api_key") == "test-key-123456"
+            and key() == "test-key-123456" and get().get("text_model") == "m1")
+        c2 = save({"api_key": "   ", "text_model": "m2", "base_url": "https://x.example/v1/"})
+        chk("blank key does not erase stored key", c2.get("api_key") == "test-key-123456"
+            and c2.get("text_model") == "m2", c2)
+        chk("base_url strips trailing slash", base_url() == "https://x.example/v1", base_url())
+        mk = masked()
+        chk("masked hides raw key", mk["has_key"] is True and "test-key-123456" not in json.dumps(mk, ensure_ascii=False)
+            and "test-k…3456（15 位）" == mk["api_key"] and mk["path"] == path(), mk.get("api_key"))
+        chk("no leftover .tmp", not os.path.exists(path() + ".tmp"))
+
+        other = os.path.join(tmp, "other", "api_config.json")
+        save({"api_key": "other-key-999999"}, path_override=other)
+        chk("path_override writes elsewhere only", os.path.exists(other) and key() == "test-key-123456",
+            (os.path.exists(other), key()))
+        with open(path(), "w", encoding="utf-8") as f:
+            f.write("{broken")
+        chk("corrupted file falls back to defaults", key() == "" and get().get("provider") == "dashscope")
+    finally:
+        if old is None:
+            os.environ.pop("DFY_DATA_DIR", None)
+        else:
+            os.environ["DFY_DATA_DIR"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_apicfg.py --selftest")

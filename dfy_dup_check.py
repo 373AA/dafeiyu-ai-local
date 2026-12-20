@@ -95,5 +95,74 @@ def main(argv):
     return 0
 
 
+def _selftest():
+    """离线自检：临时目录里造同名函数/体量悬殊/新增重复，验证统计与 --check 基线。不扫真实仓库。"""
+    import contextlib
+    import io
+    import shutil
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    global ROOT, BASE
+    old_root, old_base = ROOT, BASE
+    tmp = tempfile.mkdtemp(prefix="dfy_dup_selftest_")
+    try:
+        def fsrc(fn, extra):
+            lines = ["def %s(a, b):" % fn, "    x = a + b", "    y = x * 2"]
+            lines += ["    y += %d" % i for i in range(4 + extra)]
+            lines += ["    return y", ""]
+            return "\n".join(lines)
+
+        with open(os.path.join(tmp, "a.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("dup_fn", 2))
+        with open(os.path.join(tmp, "b.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("dup_fn", 3))
+        with open(os.path.join(tmp, "c.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("unique_fn", 2))
+        with open(os.path.join(tmp, "d.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("far_fn", 2))
+        with open(os.path.join(tmp, "e.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("far_fn", 40))  # 体量差 >3 倍，不算重复
+        with open(os.path.join(tmp, "f.py"), "w", encoding="utf-8") as f:
+            f.write("def tiny():\n    return 1\n")  # <8 行忽略
+
+        ROOT = tmp
+        BASE = os.path.join(tmp, "docs", "dup_baseline.json")
+        dups = collect()
+        names = {os.path.basename(r[0]) for r in dups.get("dup_fn", [])}
+        chk("collect finds same-name similar-size pair", names == {"a.py", "b.py"}, dups.get("dup_fn"))
+        chk("collect ignores unique name & size-mismatch & tiny",
+            "unique_fn" not in dups and "far_fn" not in dups and "tiny" not in dups, list(dups))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_upd = main(["--update"])
+        chk("--update writes baseline", rc_upd == 0 and os.path.exists(BASE)
+            and json.load(io.open(BASE, encoding="utf-8")) == ["dup_fn"], rc_upd)
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc_ok = main(["--check"])
+        chk("--check passes on unchanged baseline", rc_ok == 0 and "通过" in buf.getvalue(), buf.getvalue())
+
+        with open(os.path.join(tmp, "g.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("newdup_fn", 2))
+        with open(os.path.join(tmp, "h.py"), "w", encoding="utf-8") as f:
+            f.write(fsrc("newdup_fn", 3))
+        with contextlib.redirect_stdout(io.StringIO()) as buf2:
+            rc_bad = main(["--check"])
+        chk("--check fails on new duplicate group", rc_bad == 1 and "newdup_fn" in buf2.getvalue(), buf2.getvalue())
+    finally:
+        ROOT, BASE = old_root, old_base
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
     sys.exit(main(sys.argv[1:]))

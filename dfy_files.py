@@ -37,9 +37,13 @@ _LOCK = threading.Lock()
 def _is_loopback_host(host):
     if not host:
         return False
-    h = host.split(":")[0].strip().lower()
-    # 去掉可能的方括号（IPv6）
-    h = h.strip("[]")
+    h = host.strip().lower()
+    if h.startswith("["):
+        # 方括号 IPv6，如 [::1]:19398；取括号内地址再比较
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        # host:port（IPv4 或域名）；裸 ::1 有两个冒号，不能按端口拆
+        h = h.split(":", 1)[0]
     return h in ("127.0.0.1", "localhost", "::1")
 
 
@@ -195,3 +199,80 @@ def bridge_js(base=None, token=None):
         body = ""
     cfg = json.dumps({"base": base, "token": token}, ensure_ascii=False)
     return "window.__DFY_FILE_CFG=%s;\n%s" % (cfg, body)
+
+
+def _selftest():
+    """离线自检：回环 Host 判定 / 扩展名白名单 / 随机端口只读媒体服务真实 HTTP 往返。"""
+    import http.client
+    import shutil
+    import tempfile
+    import urllib.parse
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    chk("_is_loopback_host", _is_loopback_host("127.0.0.1:19398") and _is_loopback_host("localhost:1")
+        and _is_loopback_host("[::1]:5") and _is_loopback_host("127.0.0.1")
+        and not _is_loopback_host("192.168.1.2:1") and not _is_loopback_host("") and not _is_loopback_host("evil.example"))
+    chk("MEDIA_EXT & _guess_type", ".png" in MEDIA_EXT and ".mp4" in MEDIA_EXT and ".exe" not in MEDIA_EXT
+        and _guess_type(".png") == "image/png" and _guess_type(".mp4") == "video/mp4"
+        and _guess_type(".exe") == "application/octet-stream")
+
+    tmp = tempfile.mkdtemp(prefix="dfy_files_selftest_")
+    try:
+        png = os.path.join(tmp, "a.png")
+        exe = os.path.join(tmp, "b.exe")
+        with open(png, "wb") as f:
+            f.write(b"PNGDATA")
+        with open(exe, "wb") as f:
+            f.write(b"MZ")
+        base, token = start_server(0)
+        port = _STATE["port"]
+        chk("start_server returns loopback base & token", base.startswith("http://127.0.0.1:") and base.endswith("/f")
+            and len(token) >= 16, (base, token))
+        chk("start_server idempotent", start_server(0) == (base, token))
+        js = bridge_js()
+        chk("bridge_js embeds config & token", js.startswith("window.__DFY_FILE_CFG=") and token in js
+            and base in js, js[:80])
+
+        def req(path, method="GET", headers=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                c.request(method, path, headers=headers or {})
+                r = c.getresponse()
+                return r.status, r.read()
+            finally:
+                c.close()
+
+        q = lambda p: urllib.parse.quote(p)
+        st, data = req("/f?token=%s&p=%s" % (token, q(png)))
+        chk("GET png 200 & bytes", st == 200 and data == b"PNGDATA", (st, data))
+        st, data = req("/f?token=%s&p=%s" % (token, q(png)), method="HEAD")
+        chk("HEAD png 200 & empty body", st == 200 and data == b"", (st, data))
+        chk("bad token -> 403", req("/f?token=bad&p=%s" % q(png))[0] == 403)
+        chk("non-media ext -> 403", req("/f?token=%s&p=%s" % (token, q(exe)))[0] == 403)
+        chk("missing media file -> 404", req("/f?token=%s&p=%s" % (token, q(os.path.join(tmp, "no.png"))))[0] == 404)
+        chk("missing p -> 400", req("/f?token=%s" % token)[0] == 400)
+        chk("non-loopback Host -> 403", req("/f?token=%s&p=%s" % (token, q(png)), headers={"Host": "evil.example"})[0] == 403)
+        chk("unknown path -> 404", req("/nope")[0] == 404)
+        chk("OPTIONS -> 204", req("/f", method="OPTIONS")[0] == 204)
+    finally:
+        h = _STATE.get("httpd")
+        if h is not None:
+            h.shutdown()
+            h.server_close()
+        _STATE.update(httpd=None, port=0, token="", base="")
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_files.py --selftest")
