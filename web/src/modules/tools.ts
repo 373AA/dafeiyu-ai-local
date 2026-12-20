@@ -401,7 +401,9 @@ export async function syncTools(api?: Any): Promise<{
     const localNames = TOOLS.map((t) => t.name);
     // 后端独有工具：由主程序直接实现（不经前端 run()），本来就不在前端 TOOLS 里，不算错位、不刷 ui-error 日志。
     //   pet_character / pet_speak → 主程序 _petdd_api（《桌面日常》桌宠 MCP 桥，见 dfy_petdd.py）
-    const BACKEND_ONLY = new Set(['pet_character', 'pet_speak']);
+    //   swarm_task / swarm_ctl → 主程序 _swarm_tool_task / _swarm_tool_ctl（蜂群编排，见 dfy_swarm.py；
+    //     主对话 agent_send 走 Python 侧 _agent_impls 执行，前端只有「🐝 蜂群监工」面板 swarm.ts）
+    const BACKEND_ONLY = new Set(['pet_character', 'pet_speak', 'swarm_task', 'swarm_ctl']);
     // 后端有、前端没有执行器 → 不能塞进 schemas（模型调了会空转），只报出来
     const missingLocal = [...meta.keys()].filter((n) => !localNames.includes(n) && !BACKEND_ONLY.has(n));
     // 前端有、后端没有 → 多半是两边改名了，这才是真正要防的错位

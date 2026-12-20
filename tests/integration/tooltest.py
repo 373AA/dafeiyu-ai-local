@@ -40,7 +40,7 @@ names = [x["function"]["name"] for x in sch]
 expect = ["read_file", "list_dir", "web_search", "run_python", "memory_search",
           "library_search", "library_read",
           "take_screenshot", "open_path", "dsh_task", "skill", "skill_run",
-          "pet_character", "pet_speak"]
+          "pet_character", "pet_speak", "swarm_task", "swarm_ctl"]
 ck("schema_count", len(sch) == len(T.TOOLS), len(sch))
 ck("schema_names", names == expect, names)
 ck("schema_shape", all(x["type"] == "function" and "parameters" in x["function"] for x in sch))
@@ -51,7 +51,22 @@ ck("levels", {x["name"]: x["level"] for x in lst} == {
     "library_search": "read", "library_read": "read",
     "open_path": "write", "dsh_task": "exec",
     "skill": "read", "skill_run": "exec",
-    "pet_character": "read", "pet_speak": "read"})
+    "pet_character": "read", "pet_speak": "read",
+    "swarm_task": "exec", "swarm_ctl": "read"})
+# 蜂群工具：参数形状 + 只读的 swarm_ctl 不弹窗、exec 的 swarm_task 在 ask 策略下要询问
+_st = T.by_name("swarm_task")
+_sc = T.by_name("swarm_ctl")
+ck("swarm_tools_schema",
+   _st and _st["params"]["required"] == ["task"] and "allow_write" in _st["params"]["properties"]
+   and _sc and _sc["params"]["required"] == ["action"]
+   and set(_sc["params"]["properties"]["action"]["enum"]) == {"status", "list", "pause", "resume", "cancel",
+                                                             "cancel_sub", "steer", "retry"},
+   (_st, _sc))
+ck("swarm_tools_levels",
+   T.needs_ask("swarm_ctl") is False and T.needs_ask("swarm_task") is True
+   and T.analyze("swarm_ctl", {"action": "status", "run_id": "r1"})["level"] == "read"
+   and T.analyze("swarm_task", {"task": "核对两份文档的差异"})["level"] == "exec",
+   (T.needs_ask("swarm_ctl"), T.needs_ask("swarm_task")))
 
 # ---------- 2. 策略读写 ----------
 d = T.load_policy()

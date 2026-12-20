@@ -232,6 +232,50 @@ TOOLS = [
             "required": ["script"],
         },
     },
+    {
+        "name": "swarm_task",
+        "label": "蜂群派活",
+        "desc": ("把一件大任务交给蜂群：规划器拆成 2~6 个子任务，多个子代理并行执行，监工逐个复核、"
+                 "只读审计抽查、最后汇总成四段式答复。适合需要多路调查/对比/核对，或用户明确要"
+                 "“多智能体/蜂群/并行查”的任务；一句话能答的问题不要用。默认子代理只读，allow_write=true "
+                 "才允许子代理跑代码。wait_s 是等多久拿结果（默认 75 秒）；超时会先回蜂群编号，之后用 "
+                 "swarm_ctl 查进度，或让用户去「🐝 蜂群监工」面板看。"),
+        "level": "exec",
+        "timeout": 300,
+        "params": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "交给蜂群的完整目标：要回答什么、范围、期望产出，一次说清楚"},
+                "allow_write": {"type": "boolean", "description": "是否允许子代理使用 run_python（默认 false，只读）"},
+                "wait_s": {"type": "number", "description": "最多等多少秒拿最终结果，默认 75；0 表示不等，立即返回蜂群编号"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "swarm_ctl",
+        "label": "蜂群监工",
+        "desc": ("查看和指挥正在跑的蜂群任务。action：status 看某个蜂群全部子任务进度与最终答复（run_id 必填）；"
+                 "list 列最近的蜂群；pause/resume 暂停或恢复整轮（run_id）；cancel 取消整轮（run_id）；"
+                 "cancel_sub 取消某个子任务（run_id+sid）；steer 给子任务追加指示（run_id+sid+text）；"
+                 "retry 重跑某个子任务，整轮已结束时自动重新汇总（run_id+sid，text 可选作为重做要求）。"),
+        "level": "read",
+        "timeout": 20,
+        "params": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "list", "pause", "resume", "cancel", "cancel_sub", "steer", "retry"],
+                    "description": "要做的动作",
+                },
+                "run_id": {"type": "string", "description": "蜂群任务编号（除 list 外都必填）"},
+                "sid": {"type": "string", "description": "子任务编号，如 t1（cancel_sub/steer/retry 必填）"},
+                "text": {"type": "string", "description": "steer 的追加指示；retry 时作为重做要求备注"},
+            },
+            "required": ["action"],
+        },
+    },
 ]
 
 # ---------------------------------------------------------------- 宿主插件工具（按需挂载）
@@ -430,13 +474,13 @@ _DSH_READ_TOOLS = {
     "browser_use_tabs", "browser_use_snapshot", "browser_use_state", "browser_use_read",
     "browser_use_screenshot", "browser_use_pdf", "browser_use_downloads", "browser_use_requests",
     # 派发子代理本身不改文件；子代理内部的写/执行工具仍逐个走授权判定。
-    "subagent",
+    "subagent", "swarm_ctl",
 }
 _DSH_EXEC_TOOLS = {
     "run_code", "run_python", "pwsh", "bash", "shell", "terminal", "dsh_task", "skill_run",
     "exec", "command", "job_run",
 }
-_TASK_LIKE_TOOLS = {"dsh_task", "skill_run"}
+_TASK_LIKE_TOOLS = {"dsh_task", "skill_run", "swarm_task"}
 
 # (key, label, regex, 是否高危)
 _RISK_RULES = [
