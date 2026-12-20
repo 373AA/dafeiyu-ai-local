@@ -1,0 +1,210 @@
+# -*- coding: utf-8 -*-
+"""阶段 2a 主程序瘦身自检：dfy_tool_impls 抽离后的名称/签名/行为与兼容导入。
+
+跑法： G:\\dafeiyu_v2\\venv\\Scripts\\python.exe tests\\integration\\split_selftest.py
+不启动主程序（主程序有单实例锁与 GUI），对 大肥鱼AI.py 只做 AST/文本检查。
+"""
+import ast
+import inspect
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SRC = os.environ.get("DFY_SRC") or REPO
+TMP = tempfile.mkdtemp(prefix="split_st_")
+os.environ["DFY_DATA_DIR"] = os.path.join(TMP, "data")
+os.environ["DFY_CACHE_DIR"] = os.path.join(TMP, "cache")
+os.makedirs(os.environ["DFY_CACHE_DIR"], exist_ok=True)
+sys.path.insert(0, SRC)
+
+checks = []
+
+
+def ck(name, cond, detail=None):
+    checks.append({"name": name, "ok": bool(cond)})
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else ("  << " + str(detail)[:320])))
+
+
+FUNCS = [
+    "_novel_note", "read_file", "read_image", "list_dir", "open_folder", "dshwork_open_file",
+    "run_python", "_engine_reachable", "_proxy_enabled", "_dfy_search_hits", "web_search",
+    "_purge_old_shots", "take_screenshot",
+    "screen_size", "mouse_click", "type_text", "press_key", "read_clipboard", "write_clipboard",
+]
+CONSTS = ["_DEL_PAT", "_ENGINE_TIMEOUT", "_ENGINE_DOWN", "_ENGINE_DOWN_SEC"]
+SIGS = {
+    "_novel_note": "(total: int, path: str) -> str",
+    "read_file": "(path)", "read_image": "(path)", "list_dir": "(path=None)",
+    "open_folder": "(path=None)", "dshwork_open_file": "(path)",
+    "run_python": "(code)", "web_search": "(query, engine='duckduckgo', _v2=True)",
+    "take_screenshot": "()", "screen_size": "()", "mouse_click": "(x, y, button='left')",
+    "type_text": "(text)", "press_key": "(keys)", "read_clipboard": "()",
+    "write_clipboard": "(text)", "_engine_reachable": "(host, port=443, timeout=3.0)",
+    "_proxy_enabled": "()", "_dfy_search_hits": "(query, n=6)",
+    "_purge_old_shots": "(max_age=86400)",
+}
+EXPOSED = ["web_search", "read_file", "read_image", "run_python", "dshwork_open_file",
+           "take_screenshot", "read_clipboard", "write_clipboard", "open_folder", "list_dir",
+           "screen_size", "mouse_click", "type_text", "press_key"]
+
+main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
+main_tree = ast.parse(main_src)
+main_defs = {n.name for n in main_tree.body if isinstance(n, ast.FunctionDef)}
+main_classes = {n.name for n in main_tree.body if isinstance(n, ast.ClassDef)}
+
+try:
+    import dfy_tool_impls as T
+
+    # ================= A. 模块与主程序兼容导入 =================
+    ck("A1 dfy_tool_impls imported", os.path.isfile(os.path.join(SRC, "dfy_tool_impls.py")) and hasattr(T, "read_file"))
+    ck("A2 all 19 funcs present in dfy_tool_impls",
+       all(callable(getattr(T, n, None)) for n in FUNCS), [n for n in FUNCS if not callable(getattr(T, n, None))])
+    ck("A3 all 4 consts present in dfy_tool_impls",
+       all(hasattr(T, n) for n in CONSTS), [n for n in CONSTS if not hasattr(T, n)])
+
+    imported = set()
+    for n in main_tree.body:
+        if isinstance(n, ast.ImportFrom) and n.module == "dfy_tool_impls":
+            imported.update(a.name for a in n.names)
+    ck("A4 main imports every moved symbol from dfy_tool_impls",
+       set(FUNCS + CONSTS) <= imported, sorted(set(FUNCS + CONSTS) - imported))
+
+    still = sorted((set(FUNCS + CONSTS) & main_defs) | (set(FUNCS + CONSTS) & main_classes))
+    ck("A5 moved functions/consts are no longer defined in 大肥鱼AI.py", not still, still)
+
+    # ================= B. 签名不变 =================
+    bad_sig = {}
+    for n, want in SIGS.items():
+        try:
+            got = str(inspect.signature(getattr(T, n)))
+        except Exception as e:
+            got = "<%s>" % e
+        if got != want:
+            bad_sig[n] = [got, want]
+    ck("B1 all 19 signatures unchanged", not bad_sig, bad_sig)
+
+    # ================= C. 主程序 expose / _agent_impls 引用不变 =================
+    expose_pos = main_src.find("window.expose(")
+    expose_chunk = main_src[expose_pos:expose_pos + 12000] if expose_pos >= 0 else ""
+    miss_expose = [n for n in EXPOSED if n not in expose_chunk]
+    ck("C1 moved exposed APIs still listed in window.expose", not miss_expose, miss_expose)
+
+    agent_impls_src = ""
+    for n in main_tree.body:
+        if isinstance(n, ast.FunctionDef) and n.name == "_agent_impls":
+            agent_impls_src = ast.get_source_segment(main_src, n) or ""
+    for token in ("read_file", "list_dir", "web_search", "run_python", "shot_for_model", "open_folder"):
+        ck("C2 _agent_impls still wires " + token, token in agent_impls_src)
+
+    for keep in ("shot_for_model", "_vl_describe", "model_caps", "load_setting", "attach_pick", "attach_probe", "attach_read"):
+        ck("C3 host-dependent helper stays in main: " + keep, keep in main_defs)
+
+    # ================= D. 行为回归（照原样） =================
+    ck("D1 cache_dir points to temp DFY_CACHE_DIR",
+       os.path.abspath(T.cache_dir) == os.path.abspath(os.environ["DFY_CACHE_DIR"]), T.cache_dir)
+
+    note0 = T._novel_note(8000, "a.txt")
+    note1 = T._novel_note(9001, "a.txt")
+    ck("D2 _novel_note threshold/content unchanged",
+       note0 == "" and "共 9001 字" in note1 and "a.txt" in note1 and "前 8000 字" in note1, (note0, note1))
+
+    txt = os.path.join(TMP, "a.txt")
+    open(txt, "w", encoding="utf-8").write("hello-大肥鱼")
+    r1 = T.read_file(txt)
+    long_txt = os.path.join(TMP, "long.txt")
+    open(long_txt, "w", encoding="utf-8").write("x" * 9000)
+    r2 = T.read_file(long_txt)
+    r3 = T.read_file(os.path.join(TMP, "x.bin"))
+    ck("D3 read_file txt/long/unsupported paths unchanged",
+       r1 == {"name": "a.txt", "text": "hello-大肥鱼"}
+       and "共 9000 字" in r2["text"] and r2["text"].endswith("x" * 8000)
+       and r3["text"] == "[不支持 .bin]", (r1, len(r2.get("text", "")), r3))
+
+    img_bad = T.read_image(os.path.join(TMP, "a.txt"))
+    ck("D4 read_image rejects non-image", img_bad.get("ok") is False and "不是图片" in img_bad.get("error", ""), img_bad)
+
+    sub = os.path.join(TMP, "dir1")
+    os.makedirs(sub, exist_ok=True)
+    open(os.path.join(sub, "f.txt"), "w", encoding="utf-8").write("1")
+    os.makedirs(os.path.join(sub, "sub2"), exist_ok=True)
+    ld = T.list_dir(sub)
+    ck("D5 list_dir lists folders & files", "共2项" in ld and "[文件夹] sub2" in ld and "f.txt (1B)" in ld, ld)
+
+    miss = T.dshwork_open_file(os.path.join(TMP, "nope.txt"))
+    ck("D6 dshwork_open_file missing file error unchanged",
+       miss.get("ok") is False and "文件不存在" in miss.get("error", ""), miss)
+    ck("D7 dshwork_open_file empty error unchanged", T.dshwork_open_file("") == {"ok": False, "error": "路径为空"})
+
+    ck("D8 run_python executes code", T.run_python("print(6*7)") == "42\n", T.run_python("print(6*7)"))
+    blocked = T.run_python("import os; os.remove('zzz')")
+    ck("D9 run_python delete guard unchanged", blocked.startswith("[已拦截]") and "回收站" in blocked, blocked)
+    ck("D10 _DEL_PAT matches delete patterns",
+       bool(T._DEL_PAT.search("os.remove('x')")) and bool(T._DEL_PAT.search("p.unlink()"))
+       and not T._DEL_PAT.search("print(1)"))
+
+    # 过旧截图清理（只在临时 cache 里操作）
+    oldp = os.path.join(T.cache_dir, "screenshot_old.png")
+    newp = os.path.join(T.cache_dir, "screenshot_new.png")
+    open(oldp, "wb").write(b"x")
+    open(newp, "wb").write(b"x")
+    old_ts = time.time() - 7200
+    os.utime(oldp, (old_ts, old_ts))
+    T._purge_old_shots(max_age=3600)
+    ck("D11 _purge_old_shots deletes old cache screenshot but keeps fresh",
+       (not os.path.exists(oldp)) and os.path.exists(newp))
+
+    # web_search v2 开关：注入假命中，验证 wiring 不联网
+    saved_hits = T._dfy_search_hits
+    saved_env = os.environ.get("DFY_SEARCH_V2")
+    try:
+        T._dfy_search_hits = lambda q, n=6: [{"title": "T", "body": "B", "url": "u", "score": 1}]
+        os.environ["DFY_SEARCH_V2"] = "1"
+        ws1 = T.web_search("q")
+        os.environ["DFY_SEARCH_V2"] = "0"
+        T._dfy_search_hits = lambda q, n=6: (_ for _ in ()).throw(AssertionError("must not call v2 when off"))
+        # 关闭 v2 后走老链路；这里不联网，仅确认会进 parse_engine 并安全返回（monkeypatch _fetch 不可达）
+        # 为避免网络，用 engine='none' + _ENGINE_DOWN 冷却所有引擎
+        saved_down = dict(T._ENGINE_DOWN)
+        try:
+            now = time.time()
+            for eng in ("so360", "none", "bingrss", "duckduckgo", "bing", "baidu"):
+                T._ENGINE_DOWN[eng] = now + 999
+            ws2 = T.web_search("q", engine="none")
+        finally:
+            T._ENGINE_DOWN.clear(); T._ENGINE_DOWN.update(saved_down)
+        ck("D12 web_search v2 switch & injected hits unchanged",
+           ws1 == [{"title": "T", "body": "B", "url": "u", "score": 1}] and ws2 == [], (ws1, ws2))
+    finally:
+        T._dfy_search_hits = saved_hits
+        if saved_env is None:
+            os.environ.pop("DFY_SEARCH_V2", None)
+        else:
+            os.environ["DFY_SEARCH_V2"] = saved_env
+
+    ss = T.screen_size()
+    ck("D13 screen_size returns w/h dict", isinstance(ss, dict) and set(ss) == {"w", "h"}, ss)
+
+    # ================= E. 主程序没有残留未定义引用（仅检查关键全局） =================
+    for token in ("cache_dir = _paths.ensure(_paths.cache_dir())", "base = os.path.dirname(os.path.abspath(__file__))"):
+        ck("E1 dfy_tool_impls defines " + token.split(" =")[0], token in open(os.path.join(SRC, "dfy_tool_impls.py"), encoding="utf-8").read())
+
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    ck("FATAL selftest crashed", False, "%s: %s" % (type(e).__name__, e))
+finally:
+    try:
+        shutil.rmtree(TMP, ignore_errors=True)
+    except Exception:
+        pass
+
+total = len(checks)
+passed = sum(1 for c in checks if c["ok"])
+failed = [c["name"] for c in checks if not c["ok"]]
+print("TOTAL %d PASS %d FAIL %d" % (total, passed, total - passed))
+print("JSON " + json.dumps({"total": total, "pass": passed, "fail": failed}, ensure_ascii=False))
+sys.exit(0 if not failed else 1)
