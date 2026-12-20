@@ -24,6 +24,8 @@ import re
 import threading
 import time
 
+import dfy_guard as _GUARD
+
 # ---------------------------------------------------------------- 工具清单
 
 TOOLS = [
@@ -467,149 +469,27 @@ def public_list():
 _DATA = {"policy": "ask", "trusted": [], "danger_always": True}
 _SESSION_TRUSTED = set()
 
-_DSH_READ_TOOLS = {
-    "read", "read_file", "ls", "list_dir", "glob", "grep", "web_search", "web_fetch",
-    "memory_search", "library_search", "library_read", "job_output", "job_list", "job_status", "pet_character", "pet_speak",
-    "skill", "load_workspace_dependencies", "screenshot", "take_screenshot",
-    "browser_use_tabs", "browser_use_snapshot", "browser_use_state", "browser_use_read",
-    "browser_use_screenshot", "browser_use_pdf", "browser_use_downloads", "browser_use_requests",
-    # 派发子代理本身不改文件；子代理内部的写/执行工具仍逐个走授权判定。
-    "subagent", "swarm_ctl",
-}
-_DSH_EXEC_TOOLS = {
-    "run_code", "run_python", "pwsh", "bash", "shell", "terminal", "dsh_task", "skill_run",
-    "exec", "command", "job_run",
-}
-_TASK_LIKE_TOOLS = {"dsh_task", "skill_run", "swarm_task"}
-
-# (key, label, regex, 是否高危)
-_RISK_RULES = [
-    ("delete", "删除文件/目录",
-     r"(?i)(?:^|[\s;|&(){}\[\]`\"'])(?:rm|rmdir|del|erase|remove-item|remove-itemproperty|unlink|rmtree|remove_dir|shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|fs\.rmSync|fs\.unlinkSync|fs\.rmdirSync|rd\s+/s)(?=[\s\"'$`;|&()\[\]{}]|$)", True),
-    ("format", "格式化/清空磁盘",
-     r"(?i)\b(?:format-volume|format\s+[a-z]:|diskpart|clear-disk|initialize-disk|wipefs|mkfs)\b", True),
-    ("system", "关机/重启/修改启动项",
-     r"(?i)\b(?:shutdown|restart-computer|stop-computer|reboot|poweroff|halt|bcdedit)\b", True),
-    ("registry", "修改注册表/系统策略",
-     r"(?i)\b(?:reg\s+(?:add|delete|import)|regedit|set-itemproperty|new-itemproperty|remove-itemproperty|set-executionpolicy|takeown|icacls|schtasks|sc\s+(?:delete|create|stop|config)|netsh)\b", True),
-    ("uninstall", "安装/卸载程序或停止进程",
-     r"(?i)\b(?:pip\s+uninstall|winget\s+uninstall|choco\s+uninstall|npm\s+uninstall\s+-g|npm\s+rm\s+-g|msiexec\s+/x|uninstall-package|remove-appxpackage|stop-process|taskkill|kill\s+-9|stop-service|set-service)\b", True),
-    ("execute", "下载并执行脚本/命令",
-     r"(?i)(?:invoke-expression|\|\s*iex\b|\|\s*(?:sh|bash|powershell|pwsh)\b|(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)|msiexec\s+/i)", True),
-    ("payment", "支付/转账/下单",
-     r"(?i)(?:支付|付款|转账|汇款|提现|充值|购买|下单|paypal|alipay|wechat\s*pay|stripe|checkout|place\s*order|purchase|send\s*money|transfer\s+money)", True),
-    ("credential", "凭据/账户修改",
-     r"(?i)(?:\bnet\s+user\b|\bnet\s+localgroup\b|密码|password\s*=|api[_-]?key|secret|cookie|login\s+data|\\sam\b)", True),
-    ("overwrite", "写入/覆盖或移动文件",
-     r"(?i)(?:shutil\.(?:move|copy|copy2|copyfile)|os\.(?:rename|replace)|fs\.(?:renameSync|moveSync|copyFileSync)|(?<![A-Za-z])(?:move-item|rename-item|copy-item|set-content|add-content|out-file)(?![A-Za-z])|write_text|write_bytes|open\([^)]*['\"][wax][b+]?['\"])", False),
-    ("network", "向外部发送/上传数据",
-     r"(?i)(?:requests\.post|urllib\.request|http\.client|invoke-webrequest|invoke-restmethod|curl\s+[^\n]*-[dF]|wget\s+[^\n]*--post|send-mailmessage|smtp)", False),
-    ("run_file", "运行本地脚本/安装包",
-     r"(?i)(?:start-process|\.(?:msi|reg|bat|cmd|ps1)\b)", False),
-]
-_TASK_WORD_RE = re.compile(
-    r"(?i)(删除|清空|格式化|卸载|关机|重启|覆盖|批量替换|支付|付款|转账|汇款|提现|充值|下单|购买|确认支付|"
-    r"delete|remove|uninstall|format|shutdown|reboot|payment|purchase|transfer)")
-_HIGH_KEYS = {"delete", "format", "system", "registry", "uninstall", "execute", "payment", "credential", "danger_word"}
-
-
-def _args_text(args):
-    if args is None:
-        return ""
-    if isinstance(args, str):
-        return args
-    try:
-        return json.dumps(args, ensure_ascii=False, default=str)
-    except Exception:
-        return str(args)
-
-
-def _scan_text(args):
-    """给危险规则扫描用的纯文本：取原始字符串再拼，避免 JSON 把换行转成 \\n 后
-    让 os.remove / rm 这样的行首命令失去前面的空白边界。"""
-    if args is None:
-        return ""
-    if isinstance(args, str):
-        return args
-    if isinstance(args, dict):
-        return "\n".join(_scan_text(v) for v in args.values())
-    if isinstance(args, (list, tuple)):
-        return "\n".join(_scan_text(v) for v in args)
-    return str(args)
-
-
-def _guess_level(name, t=None):
-    if t and t.get("level"):
-        return str(t["level"])
-    n = str(name or "")
-    if n in _DSH_READ_TOOLS:
-        return "read"
-    if n in _DSH_EXEC_TOOLS:
-        return "exec"
-    if n.startswith("browser_use_") or n in (
-            "write", "write_file", "edit", "edit_file", "multi_edit", "str_replace_editor",
-            "apply_patch", "open_path", "ppt_create", "docx_format", "generate_image",
-            "create_file", "delete_file", "move_file"):
-        return "write"
-    return "write"
+# 阶段 1 起规则表/分级集合/文本提取统一收在 dfy_guard.py，这里只做兼容别名。
+_DSH_READ_TOOLS = _GUARD.DSH_READ_TOOLS
+_DSH_EXEC_TOOLS = _GUARD.DSH_EXEC_TOOLS
+_TASK_LIKE_TOOLS = _GUARD.TASK_LIKE_TOOLS
+_RISK_RULES = _GUARD.RISK_RULES
+_TASK_WORD_RE = _GUARD.TASK_WORD_RE
+_HIGH_KEYS = _GUARD.HIGH_KEYS
+_args_text = _GUARD.args_text
+_scan_text = _GUARD.scan_text
+_guess_level = _GUARD.guess_level
 
 
 def analyze(name, args=None):
     """识别一次工具调用是不是危险操作。纯函数，前端只读结果，不改任何状态。
 
-    返回 {"level","dangerous","tags","labels","reasons","summary"}：
+    阶段 1 起统一转调 dfy_guard.classify_tool（单一真相源），返回字段与判定口径不变：
+      {"level","dangerous","tags","labels","reasons","summary","label"}
       level      read / write / exec（未知工具按 write 从严）
       dangerous  是否命中高危规则（auto 策略下也要弹授权）
     """
-    t = by_name(name)
-    level = _guess_level(name, t)
-    n = str(name or "")
-    txt = _args_text(args)
-    scan = _scan_text(args)
-    tags, labels, reasons = [], [], []
-    if level != "read" or n in _TASK_LIKE_TOOLS or n.startswith("browser_use_"):
-        for key, label, pat, high in _RISK_RULES:
-            try:
-                if re.search(pat, scan):
-                    tags.append(key)
-                    labels.append(label)
-                    if high:
-                        reasons.append("命中高危规则：" + label)
-            except Exception:
-                continue
-        # 交给工作区/技能的自然语言任务，以及浏览器点击输入，中文里的危险词也要拦
-        if n in _TASK_LIKE_TOOLS or (n.startswith("browser_use_") and level != "read"):
-            if _TASK_WORD_RE.search(scan):
-                tags.append("danger_word")
-                labels.append("任务描述包含危险动作")
-                reasons.append("命中高危规则：任务描述包含危险动作")
-        # open_path 打开可执行文件按高危处理
-        if n == "open_path" and re.search(r"(?i)\.(?:exe|msi|bat|cmd|ps1|reg)\b", scan):
-            tags.append("execute")
-            labels.append("打开可执行文件/脚本")
-            reasons.append("命中高危规则：打开可执行文件/脚本")
-    # 去重保序
-    tags2, labels2 = [], []
-    for k, l in zip(tags, labels):
-        if k not in tags2:
-            tags2.append(k)
-            labels2.append(l)
-    dangerous = any(k in _HIGH_KEYS for k in tags2)
-    if n == "open_path" and "execute" in tags2:
-        dangerous = True
-    summary = ""
-    if isinstance(args, dict):
-        for k in ("command", "code", "script", "task", "path", "url", "query", "text"):
-            v = args.get(k)
-            if isinstance(v, str) and v.strip():
-                summary = v.strip().replace("\r", " ").replace("\n", " ")[:160]
-                break
-    if not summary:
-        summary = txt.replace("\r", " ").replace("\n", " ")[:160]
-    return {
-        "level": level, "dangerous": dangerous, "tags": tags2, "labels": labels2,
-        "reasons": reasons, "summary": summary, "label": (t or {}).get("label") or n,
-    }
+    return _GUARD.classify_tool(name, args, by_name(name))
 
 
 # ---------------------------------------------------------------- 审批策略

@@ -34,6 +34,23 @@ try:
 except Exception:          # 上下文治理（校验/老化/产物库）是旁路：没装或坏了都照旧跑
     _CTX = None
 
+try:
+    import dfy_loopguard as _LG
+except Exception:          # 循环守卫是旁路：没装或坏了都照旧跑（seen 去重仍在）
+    _LG = None
+
+_LOOP_STOP_ANSWER = "（检测到工具调用重复陷入循环，已自动停止这一轮。可以换个说法或缩小范围再试。）"
+
+
+def _loop_answer(msgs):
+    """循环熔断后的收尾正文：优先沿用已有 assistant 文本，否则给一句兜底说明。"""
+    for m in reversed(msgs or []):
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            t = str(m.get("content") or "").strip()
+            if t:
+                return t
+    return _LOOP_STOP_ANSWER
+
 
 def _prep(msgs):
     """发给模型前的一份老化副本：最近 N 条工具结果原文保留，更早的超长结果头尾压缩。
@@ -212,8 +229,12 @@ def _settle_one(it, r, msgs, steps, emit, result_cap):
 
 
 def _run_call_batch(calls, *, msgs, steps, emit, ask, cancel, impls, seen,
-                    budget=0.0, t0=None, st=None, result_cap=2000):
-    """处理一次 assistant 回复里的全部 tool_calls。返回 "" 或 "cancelled"。
+                    budget=0.0, t0=None, st=None, result_cap=2000, guard=None):
+    """处理一次 assistant 回复里的全部 tool_calls。返回 "" / "cancelled" / "loop_stop"。
+
+    循环守卫（dfy_loopguard，可选）：在 seen 去重之前按 (name, args) 指纹计数；
+    窗口内第 3 次 emit("loop_warn") 并继续原有流程，第 5 次追加说明、
+    emit("loop_stop") 并返回 "loop_stop" 熔断本轮。
 
     先把每个调用过一遍确定性前置检查（去重 / 参数校验 / 审批），产生 entries（保持调用顺序，
     跳过的项把自己的 tool 消息与 step 一起先存着）；再按顺序落账：
@@ -232,6 +253,33 @@ def _run_call_batch(calls, *, msgs, steps, emit, ask, cancel, impls, seen,
     for c in calls:
         if cancel.is_set():
             return "cancelled"
+        # 循环守卫：在 seen 之前计数，否则重复调用被 seen 跳过后守卫永远看不到
+        if guard is not None:
+            try:
+                _lg = guard.check(c["name"], c["args"])
+            except Exception:
+                _lg = None
+            _act = str((_lg or {}).get("action") or "allow")
+            if _act == "warn":
+                _lc = int(_lg.get("count") or 0)
+                T.record_event(c["name"], c["args"], False, "agent", "loop_warn",
+                               extra={"count": _lc, "warn_after": _lg.get("warn_after")})
+                emit("loop_warn", name=c["name"], args=c["args"], count=_lc,
+                     threshold=_lg.get("warn_after"))
+            elif _act == "stop":
+                _lc = int(_lg.get("count") or 0)
+                T.record_event(c["name"], c["args"], False, "agent", "loop_stop",
+                               extra={"count": _lc, "stop_after": _lg.get("stop_after")})
+                msgs.append(_tool_msg(c["name"],
+                                      "（同一调用已重复 %d 次，判定为循环，已停止这一轮工具调用。"
+                                      "请换个思路，或直接回答用户。）" % _lc,
+                                      c["id"], args=c["args"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "循环守卫熔断：同一调用重复 %d 次" % _lc,
+                              "ms": 0, "ask": "loop_stop", "rule": "loopguard"})
+                emit("loop_stop", name=c["name"], args=c["args"], count=_lc,
+                     threshold=_lg.get("stop_after"))
+                return "loop_stop"
         key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
         if key in seen:
             # 跳过也要落审计：日志里只有跑成的那些，看起来才像模型从没试过危险动作
@@ -398,6 +446,12 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     cancel = cancel or threading.Event()
     steps = []
     seen = set()
+    guard = None
+    if _LG is not None:
+        try:
+            guard = _LG.new_guard()
+        except Exception:
+            guard = None
     stopped = ""
     budget = float(budget or 0)
     t0 = time.monotonic()
@@ -492,8 +546,11 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         _st = {"budget_hit": budget_hit}
         _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
                                 impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
-                                result_cap=2000)
+                                result_cap=2000, guard=guard)
         budget_hit = _st["budget_hit"]
+        if _canc == "loop_stop":
+            stopped = "loop_stop"
+            break
         if _canc == "cancelled":
             stopped = "cancelled"
         if stopped == "cancelled":
@@ -505,6 +562,8 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         answer = carried_text.strip() or "".join(acc).strip()
     elif stopped == "repeat_stop":
         answer = carried_text.strip()
+    elif stopped == "loop_stop":
+        answer = _loop_answer(msgs)
     elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
@@ -527,6 +586,12 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
     cancel = cancel or threading.Event()
     steps = []
     seen = set()
+    guard = None
+    if _LG is not None:
+        try:
+            guard = _LG.new_guard()
+        except Exception:
+            guard = None
     stopped = ""
     llm_error = ""
     budget = float(budget or 0)
@@ -604,15 +669,20 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         _st = {"budget_hit": budget_hit}
         _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
                                 impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
-                                result_cap=400)
+                                result_cap=400, guard=guard)
         budget_hit = _st["budget_hit"]
+        if _canc == "loop_stop":
+            stopped = "loop_stop"
+            break
         if _canc == "cancelled":
             stopped = "cancelled"
         if stopped == "cancelled":
             break
 
     answer = ""
-    if msgs and msgs[-1].get("role") == "assistant":
+    if stopped == "loop_stop":
+        answer = _loop_answer(msgs)
+    elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
             "stopped": stopped or "unknown", "error": llm_error,
