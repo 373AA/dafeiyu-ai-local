@@ -16,8 +16,9 @@ sys.path.insert(0, SRC)
 
 TMP = os.path.join(tempfile.gettempdir(), "dfy_tooltest_data")
 os.environ["DFY_DATA_DIR"] = TMP
+os.environ["DFY_SEARCH_CACHE"] = "0"      # 探针幂等：不读写语义缓存，免得上次运行留下的缓存污染本次断言
 os.makedirs(TMP, exist_ok=True)
-for n in ("tools_policy.json",):
+for n in ("tools_policy.json", "semcache.json"):
     p = os.path.join(TMP, n)
     if os.path.exists(p):
         os.remove(p)

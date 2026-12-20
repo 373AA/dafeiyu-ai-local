@@ -309,6 +309,22 @@ def embed(texts, timeout=None):
     if not base:
         return []
     try:
+        # 本机回环实例（8082 向量等）：端口没在听就直接返回 []，别把请求交给 11435 代理再等超时。
+        # 实测 8082 挂掉时 memory_search 会被拖到 ~2.1s（代理转发失败耗时），快失败后只剩毫秒级。
+        try:
+            import socket as _socket
+            import urllib.parse as _up
+            _u = _up.urlparse(base)
+            if _u.hostname in ("127.0.0.1", "localhost", "::1"):
+                _sk = _socket.socket()
+                _sk.settimeout(0.15)
+                try:
+                    if _sk.connect_ex((_u.hostname, int(_u.port or 80))) != 0:
+                        return []
+                finally:
+                    _sk.close()
+        except Exception:
+            pass
         out, batch = [], 10          # dashscope 单批上限 10，本地接口也吃得下
         tf = timeout or r.get("timeout") or 30
         headers = {"Content-Type": "application/json"}

@@ -771,12 +771,15 @@ def search(query, n=DEFAULT_N, engines=None, timeout=9, want_debug=False):
 
     # 类脑四期 P1：语义缓存（相似问法直接复用结果）——时效类只缓 15 分钟，其余 6 小时；
     # search_config.json 写 {"semcache": false} 或环境变量 DFY_SEARCH_CACHE=0 可关。
+    # want_debug=True 的探针调用（tooltest 等）不读也不写语义缓存：
+    # 缓存里只有命中的结果列表，没有 raw/uniq/rewrite 这些现场计数，命中后返回的 debug 字典缺字段。
     try:
         _sc_cfg = _cfg() or {}
         _sc_on = (_sc_cfg.get("semcache", True) and os.environ.get("DFY_SEARCH_CACHE", "1") != "0"
+                  and not want_debug
                   and "site:" not in query.lower())   # site: 精确检索不走语义缓存（要求域名精确，也不该被相似问法复用）
     except Exception:
-        _sc_on = True
+        _sc_on = not want_debug
     if _sc_on:
         try:
             import dfy_semcache as _sc

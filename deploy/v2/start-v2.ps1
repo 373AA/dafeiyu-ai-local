@@ -51,7 +51,8 @@ Remove-Item Env:DSH_HOME -ErrorAction SilentlyContinue
 # 3) 模型服务（v1）：只报告，不启停
 foreach ($mp in @(@(8090,'Basalt 主模型'), @(8081,'小车 轻量'), @(8082,'小车 向量'), @(8083,'小车 改写'))) {
   $ok = Test-Port $mp[0]
-  Write-Host ("[v2] 模型 {0} ({1}): {2}" -f $mp[0], $mp[1], $(if ($ok) { '在线' } else { '未监听（v2 聊天走云端不受影响；OV 记忆的向量/视觉可能用到，需要时起 v1 启动器）' }))
+  $hint = if ($mp[0] -eq 8090) { '未监听（仅本地档需要，云端模式不用起）' } else { '未监听（主程序启动后会自动拉起）' }
+  Write-Host ("[v2] 模型 {0} ({1}): {2}" -f $mp[0], $mp[1], $(if ($ok) { '在线' } else { $hint }))
 }
 
 # 4) OV 记忆服务（v2 副本，1933）
