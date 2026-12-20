@@ -18,13 +18,45 @@ import time
 
 import dfy_paths as _paths
 
-# DeepBuddy 是外部程序，位置由用户决定，环境变量可覆盖
-BUDDY_DIR = os.environ.get("DFY_BUDDY_DIR") or r"D:\DeepBuddy"
+# DeepBuddy 是外部程序。默认装在「大肥鱼 v2 根目录\DeepBuddy」（git 克隆自 Gitee
+# liu-xingyuec/deepbuddy，自带 .venv，git pull 即可更新）；旧位置 D:\DeepBuddy 作为回退；
+# 环境变量 DFY_BUDDY_DIR / DFY_BUDDY_PY 可覆盖。
+def _v2_root():
+    """v2 根目录：源码运行 <v2>\\src\\dafeiyu-ai-local\\dfy_buddy.py → 上两级。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(os.path.dirname(here))
+
+
+def _find_buddy_dir():
+    env = os.environ.get("DFY_BUDDY_DIR")
+    if env:
+        return os.path.abspath(env)
+    cands = [os.path.join(_v2_root(), "DeepBuddy"), r"D:\DeepBuddy"]
+    for d in cands:
+        if os.path.isfile(os.path.join(d, "deepbuddy.py")):
+            return d
+    return cands[0]
+
+
+def _find_buddy_pythonw(buddy_dir):
+    """DeepBuddy 自己的解释器：优先安装目录里的 .venv（依赖齐全），其次旧 venv312，最后退回本进程解释器。"""
+    env = os.environ.get("DFY_BUDDY_PY")
+    if env:
+        return env
+    cands = [
+        os.path.join(buddy_dir, ".venv", "Scripts", "pythonw.exe"),
+        os.path.join(os.path.dirname(buddy_dir), "本地部署大肥鱼环境", "venv312", "Scripts", "pythonw.exe"),
+        os.path.join(os.path.dirname(os.path.dirname(buddy_dir)), "本地部署大肥鱼环境", "venv312", "Scripts", "pythonw.exe"),
+    ]
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    return sys.executable or "pythonw"
+
+
+BUDDY_DIR = _find_buddy_dir()
 BUDDY_PY = os.path.join(BUDDY_DIR, "deepbuddy.py")
-# DeepBuddy 跑在 venv312（pywebview 装在那儿）：优先环境变量，其次找安装目录旁的 venv312
-BUDDY_PYTHONW = (os.environ.get("DFY_BUDDY_PY")
-                 or os.path.join(os.path.dirname(BUDDY_DIR), "本地部署大肥鱼环境",
-                                 "venv312", "Scripts", "pythonw.exe"))
+BUDDY_PYTHONW = _find_buddy_pythonw(BUDDY_DIR)
 _CACHE_DIR = _paths.cache_dir()
 
 _MOD = {"m": None, "err": ""}
@@ -75,7 +107,15 @@ def launch(wait=0):
     try:
         # 用 pythonw 起，不带控制台；cwd 设成它自己目录（它按相对路径读 ui.html）
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-        subprocess.Popen([py, BUDDY_PY], cwd=BUDDY_DIR, close_fds=True, creationflags=flags)
+        # DeepBuddy 的云端模型走大肥鱼 11435 代理，并读大肥鱼 data\cloud_config.json（DFY_DIR 指定）；
+        # 从 v2 拉起时把 DFY_DIR 指到 v2 的 data 目录，两边共用同一份云端配置。
+        env = dict(os.environ)
+        if not env.get("DFY_DIR"):
+            try:
+                env["DFY_DIR"] = _paths.data_dir()
+            except Exception:
+                pass
+        subprocess.Popen([py, BUDDY_PY], cwd=BUDDY_DIR, env=env, close_fds=True, creationflags=flags)
         log("已拉起 DeepBuddy")
         if wait:
             t0 = time.time()
@@ -100,7 +140,14 @@ def module():
         try:
             if BUDDY_DIR not in sys.path:
                 sys.path.insert(0, BUDDY_DIR)
-            import deepbuddy as db  # noqa: E402
+            # 新版 DeepBuddy（1.5.x）导入时会把 sys.stdout/sys.stderr 重定向到它自己的 _run.log
+            # （deepbuddy.py 顶部 open(_run.log) 后 sys.stdout = _LOG）。这里是借模块能力，
+            # 不能让它把大肥鱼主进程的 stdout/stderr 顶掉：导入期间先接管，结束立刻还原。
+            _out, _err = sys.stdout, sys.stderr
+            try:
+                import deepbuddy as db  # noqa: E402
+            finally:
+                sys.stdout, sys.stderr = _out, _err
             # QQ 里没有界面可以点「允许执行」——危险命令一律拒绝，这是安全默认
             db._ask_confirm = lambda *a, **k: False
             _MOD["m"] = db
@@ -212,3 +259,70 @@ def status():
         "tools": len(tools()),
         "error": _MOD["err"],
     }
+
+
+# ---------------------------------------------------------------- 自检
+def _selftest():
+    import shutil
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    try:
+        # 1) 位置解析：默认装在大肥鱼 v2 根目录的 DeepBuddy\，旧位置 D:\DeepBuddy 只做回退
+        root = _v2_root()
+        chk("v2 root resolved", os.path.isdir(os.path.join(root, "src")) and os.path.isdir(os.path.join(root, "data")), root)
+        chk("default candidate is <v2>\\DeepBuddy", _find_buddy_dir().lower() == os.path.join(root, "DeepBuddy").lower()
+            or _find_buddy_dir().lower() == r"d:\deepbuddy", _find_buddy_dir())
+        chk("BUDDY_PY joins dir", BUDDY_PY == os.path.join(BUDDY_DIR, "deepbuddy.py"), BUDDY_PY)
+
+        # 2) 环境变量覆盖
+        tmp = tempfile.mkdtemp(prefix="dfy_buddy_selftest_")
+        try:
+            open(os.path.join(tmp, "deepbuddy.py"), "w").close()
+            old_dir, old_py = os.environ.get("DFY_BUDDY_DIR"), os.environ.get("DFY_BUDDY_PY")
+            os.environ["DFY_BUDDY_DIR"] = tmp
+            os.environ["DFY_BUDDY_PY"] = os.path.join(tmp, "custom_pythonw.exe")
+            try:
+                chk("DFY_BUDDY_DIR overrides", _find_buddy_dir() == os.path.abspath(tmp), _find_buddy_dir())
+                chk("DFY_BUDDY_PY overrides", _find_buddy_pythonw(tmp) == os.path.join(tmp, "custom_pythonw.exe"))
+            finally:
+                if old_dir is None: os.environ.pop("DFY_BUDDY_DIR", None)
+                else: os.environ["DFY_BUDDY_DIR"] = old_dir
+                if old_py is None: os.environ.pop("DFY_BUDDY_PY", None)
+                else: os.environ["DFY_BUDDY_PY"] = old_py
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # 3) 本机若已装：解释器来自 .venv、模块可借、工具可用、不顶掉主进程 stdout/stderr
+        if os.path.isfile(BUDDY_PY):
+            chk("installed under v2 root", BUDDY_DIR.lower().startswith(root.lower()), BUDDY_DIR)
+            chk("venv pythonw used", os.path.isfile(BUDDY_PYTHONW) and os.sep + ".venv" + os.sep in BUDDY_PYTHONW, BUDDY_PYTHONW)
+            so_before, se_before = sys.stdout, sys.stderr
+            db = module()
+            chk("module loads", db is not None, _MOD["err"])
+            chk("stdout/stderr preserved after import", sys.stdout is so_before and sys.stderr is se_before)
+            if db is not None:
+                chk("tools >= 10", len(getattr(db, "TOOLS", {}) or {}) >= 10, len(getattr(db, "TOOLS", {}) or {}))
+                chk("QQ 危险命令默认拒绝", getattr(db, "_ask_confirm", None) is not None and db._ask_confirm("t", "rm -rf /") is False)
+                chk("run_task api present", callable(getattr(db, "run_task", None)) and callable(getattr(db, "_new_task", None)))
+                chk("version string", bool(str(getattr(db, "APP_VERSION", "")).strip()), getattr(db, "APP_VERSION", ""))
+            chk("status ok", status().get("ok") is True and status().get("loaded") is True, status())
+        else:
+            print("SKIP 本机未装 DeepBuddy（%s 不存在）" % BUDDY_PY)
+    except Exception as e:
+        ok = False
+        print("FAIL selftest exception: %r" % (e,))
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_buddy.py --selftest")

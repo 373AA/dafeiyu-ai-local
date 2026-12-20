@@ -53,6 +53,7 @@ def pairs(v2, repo=REPO):
     p.append(("cloud_proxy.py", os.path.join(repo, "cloud_proxy.py"),
               os.path.join(v2, "proxy", "cloud_proxy.py")))
     for rel in ("proxy/start-proxy.ps1", "start-v2.ps1", "stop-v2.ps1", "check-v2.ps1",
+                "update-deepbuddy.ps1",
                 "ov-server/run_server.py", "ov-server/start-ov-server.ps1"):
         p.append((rel, os.path.join(repo, "deploy", "v2", *rel.split("/")), os.path.join(v2, *rel.split("/"))))
     p.append(("LauncherV2.cs", os.path.join(repo, "deploy", "v2", "LauncherV2.cs"),
@@ -118,7 +119,8 @@ def _selftest():
         v2 = os.path.join(tmp, "v2")
         # 铺一份最小仓库与部署副本
         files = ["cloud_proxy.py", "deploy/v2/proxy/start-proxy.ps1", "deploy/v2/start-v2.ps1",
-                 "deploy/v2/stop-v2.ps1", "deploy/v2/check-v2.ps1", "deploy/v2/ov-server/run_server.py",
+                 "deploy/v2/stop-v2.ps1", "deploy/v2/check-v2.ps1", "deploy/v2/update-deepbuddy.ps1",
+                 "deploy/v2/ov-server/run_server.py",
                  "deploy/v2/ov-server/start-ov-server.ps1", "deploy/v2/LauncherV2.cs",
                  "deploy/v2/AudioDefault.cs", "deploy/v2/novalcard/index.html",
                  "deploy/v2/tools/demo_tool.ps1", "deploy/v2/tools/demo_embed.py",
@@ -136,6 +138,7 @@ def _selftest():
             "deploy/v2/proxy/start-proxy.ps1": "proxy/start-proxy.ps1",
             "deploy/v2/start-v2.ps1": "start-v2.ps1", "deploy/v2/stop-v2.ps1": "stop-v2.ps1",
             "deploy/v2/check-v2.ps1": "check-v2.ps1",
+            "deploy/v2/update-deepbuddy.ps1": "update-deepbuddy.ps1",
             "deploy/v2/ov-server/run_server.py": "ov-server/run_server.py",
             "deploy/v2/ov-server/start-ov-server.ps1": "ov-server/start-ov-server.ps1",
             "deploy/v2/LauncherV2.cs": "tools/LauncherV2.cs",
