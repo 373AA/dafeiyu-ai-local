@@ -4,7 +4,7 @@
 
 为什么需要它
 ------------
-`$DSH_HOME\\skills` 是指向 `G:\\dafeiyu\\skills` 的目录联接（dfy_dshsdk._link_shared_skills 建）。
+`$DSH_HOME\\skills` 是指向 `G:\\dafeiyu_v2\\skills` 的目录联接（dfy_dshsdk._link_shared_skills 建）。
 内核技能根的 rank 是 user(400) < bundled(600)，所以共用目录里的副本会**遮蔽**包自带的版本。
 好处是主对话与工作任务读同一份文件；代价是升级 `@deepseek-ai/dsh-skill-office` 后，
 内核仍读旧副本 —— 除非有人把包内 assets 重新同步过来。本脚本就是那道护栏。
@@ -34,7 +34,7 @@ import sys
 DEFAULT_SOURCE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "dsh_web", "node_modules", "@deepseek-ai", "dsh-skill-office", "assets")
-DEFAULT_TARGET = os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu\skills"
+DEFAULT_TARGET = os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu_v2\skills"
 
 # 中文"什么时候该用"的唯一定义处。包内的 SKILL.md 没有这个字段，主对话网关的目录卡
 # （plugins\skill_gateway.py 的 `- id：when` 那几行）读的就是它，所以既不能丢也不能各写一份。

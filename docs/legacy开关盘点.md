@@ -104,7 +104,7 @@
 ## 六、怎么复跑
 
 ```powershell
-$py = 'G:\dafeiyu\venv\Scripts\python.exe'
+$py = 'G:\dafeiyu_v2\venv\Scripts\python.exe'
 & $py dfy_legacy_audit.py            # 重新生成 json + 打印表格
 & $py dfy_legacy_audit.py --check    # 开关数量比基线多就报错（防止悄悄加开关）
 ```

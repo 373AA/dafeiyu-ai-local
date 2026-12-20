@@ -44,7 +44,7 @@ DEPENDS = []
 ISOLATION = "thread"
 
 CONFIG_SCHEMA = {
-    "roots": {"type": "list", "default": [r"G:\dafeiyu\skills"], "desc": "技能根目录"},
+    "roots": {"type": "list", "default": [r"G:\dafeiyu_v2\skills"], "desc": "技能根目录"},
     # 800 是拿实测换来的：技能正文多在 500~750 token，2000 的门槛等于"全文进主对话"。
     "max_open_tokens": {"type": "int", "default": 800, "desc": "单次读取上限（超了落盘只回头部）"},
     # 25 太紧：中文一句"什么时候用"就要 25~40 字，最后一条会被省略号切掉（实测 office-xlsx）。
@@ -53,12 +53,12 @@ CONFIG_SCHEMA = {
     # 关着是有意的——没有调用数据就切预算，会把低频但关键的技能裁成看不懂的半句。
     "card_low_budget": {"type": "int", "default": 0, "desc": "低频技能的卡片预算（0=不分层）"},
     "card_hot": {"type": "list", "default": [], "desc": "高频技能 id（分层时保留全预算）"},
-    "stats_path": {"type": "str", "default": r"G:\dafeiyu\data\skill_stats.jsonl",
+    "stats_path": {"type": "str", "default": r"G:\dafeiyu_v2\data\skill_stats.jsonl",
                    "desc": "调用计数（给验收探针读）"},
     # 目录卡形态：full=15 条全列（256 token，模型自己判断用哪个）；
     # brief=一行总述（约 65 token），具体靠 skill(list) 自助查。触发靠 trigger_* 规则。
     "cards_mode": {"type": "str", "default": "brief", "desc": "full / brief"},
-    "triggers_path": {"type": "str", "default": r"G:\dafeiyu\data\skill_triggers.json",
+    "triggers_path": {"type": "str", "default": r"G:\dafeiyu_v2\data\skill_triggers.json",
                       "desc": "触发规则覆盖表（插件自带的 SKILL.md 会被同步覆盖，规则放这更稳）"},
 }
 
@@ -78,6 +78,7 @@ _state = {
     "triggers": {},       # id -> {ext:[], re:[], prio:int}，只存内存，不进 prompt
     "catalog": {},        # id -> meta
     "runner": None,
+    "handlers": {},       # sid -> fn(task)->str：确定性代码实现的技能（不经 LLM 子代理）
     "spill_dir": None,
     "calls": 0,
     "opens": 0,
@@ -368,7 +369,7 @@ def cards_text():
         return ("【技能】现有 %d 个技能（office 文档 / 记忆 / 插件市场 等）。"
                 "查目录用 skill(list)，取说明书 skill(open)，动手用 skill_run。" % len(_state["catalog"]))
     lines = ["【可用技能目录｜要按固定流程干某类活时：先 skill(open) 取说明书，要落地执行就 skill_run；"
-             "临时产物统一写到 G:\\dafeiyu\\data\\.dfy-tmp】"]
+             "临时产物统一写到 G:\\dafeiyu_v2\\data\\.dfy-tmp】"]
     for c in cards():
         lines.append("- %s：%s" % (c["id"], c["when"]))
     return "\n".join(lines)
@@ -433,13 +434,58 @@ def set_runner(fn):
     return True
 
 
+def set_handler(sid, fn):
+    """给某个技能挂确定性执行体 fn(task)->str；skill_run 优先走它（不经 LLM 子代理）。
+
+    适用于流程固定、需要多次模型调用/严格预算控制的技能（如 novel-rolecard 小说转角色卡）。
+    """
+    if not sid or not callable(fn):
+        return False
+    _state.setdefault("handlers", {})[str(sid)] = fn
+    return True
+
+
+def clear_handler(sid):
+    try:
+        (_state.get("handlers") or {}).pop(str(sid), None)
+        return True
+    except Exception:
+        return False
+
+
+def _run_result(sid, text, ok=True):
+    lines = [ln for ln in text.splitlines() if ln.strip()][:5]
+    summary = "\n".join(lines)[:800]
+    _log("run", sid, bool(ok))
+    out = {"ok": bool(ok), "id": sid, "summary": summary or "跑完了但没有产出",
+           "tok": _est_tokens(summary), "truncated": len(text) > 800}
+    if not ok:
+        out["error"] = summary[:300]
+    return out
+
+
 def skill_run(sid, task):
-    """在隔离子代理里执行；只回摘要，不回中间步骤。"""
+    """在隔离执行体里跑；只回摘要，不回中间步骤。"""
     _state["runs"] += 1
     if sid not in _state["catalog"]:
         _state["errors"] += 1
         _log("run", sid, False)
         return {"ok": False, "error": "没有这个技能：%s" % sid}
+    h = (_state.get("handlers") or {}).get(sid)
+    if h is not None:
+        try:
+            result = h(task)
+        except Exception as e:
+            _state["errors"] += 1
+            _log("run", sid, False)
+            return {"ok": False, "id": sid, "error": "执行失败：%r" % e}
+        text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        ok = not text.startswith(("角色卡生成失败", "没在任务里找到"))
+        if not ok:
+            _state["errors"] += 1
+        r = _run_result(sid, text, ok)
+        r["handler"] = True
+        return r
     if not _state["runner"]:
         _state["errors"] += 1
         _log("run", sid, False)
@@ -452,11 +498,7 @@ def skill_run(sid, task):
         _log("run", sid, False)
         return {"ok": False, "error": "执行失败：%r" % e}
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-    lines = [ln for ln in text.splitlines() if ln.strip()][:5]
-    summary = "\n".join(lines)[:800]
-    _log("run", sid, True)
-    return {"ok": True, "id": sid, "summary": summary,
-            "tok": _est_tokens(summary), "truncated": len(text) > 800}
+    return _run_result(sid, text, True)
 
 
 # ----------------------------------------------------------------- 插件契约
@@ -488,6 +530,7 @@ def apis():
 
 def shutdown():
     _state["runner"] = None
+    _state["handlers"] = {}
     _state["catalog"] = {}
 
 
@@ -496,7 +539,8 @@ def status():
             "skills": len(_state["catalog"]),
             "opens": _state["opens"], "runs": _state["runs"],
             "errors": _state["errors"],
-            "runner": bool(_state["runner"])}
+            "runner": bool(_state["runner"]),
+            "handlers": sorted((_state.get("handlers") or {}).keys())}
 
 
 # ----------------------------------------------------------------- 自检

@@ -14,11 +14,11 @@ sys.path.insert(0, str(HERE))
 
 import dfy_dshsdk as sdk  # noqa: E402
 
-OUT = Path(r"G:\dafeiyu\cache\probe-f35")
+OUT = Path(r"G:\dafeiyu_v2\cache\probe-f35")
 
 TASKS = {
     # 故意给一个不存在的 PDF：工具会在 python 侧抛错，看模型能不能拿到可读原因
-    "err": "调用 pdf_form_fields 读 G:\\dafeiyu\\cache\\probe-f35\\不存在.pdf，"
+    "err": "调用 pdf_form_fields 读 G:\\dafeiyu_v2\\cache\\probe-f35\\不存在.pdf，"
            "把工具返回的原始报错原文贴给我，不要自己编。",
 
     # 单次 run_code 默认 120s 超时：睡 130s 必然撞上，看它报什么、模型怎么收尾
@@ -27,8 +27,8 @@ TASKS = {
 
     # 两个互不依赖的子任务：本机 Basalt max-running=1，预期实际排队
     "sub": "拆成两个互不依赖的子任务并行跑，各自写一个文件："
-           "A 在 G:\\dafeiyu\\cache\\probe-f35\\a.txt 里写 1 到 2000 的和；"
-           "B 在 G:\\dafeiyu\\cache\\probe-f35\\b.txt 里写 2001 到 4000 的和。"
+           "A 在 G:\\dafeiyu_v2\\cache\\probe-f35\\a.txt 里写 1 到 2000 的和；"
+           "B 在 G:\\dafeiyu_v2\\cache\\probe-f35\\b.txt 里写 2001 到 4000 的和。"
            "两个都完成后把两个数加起来告诉我。",
 }
 

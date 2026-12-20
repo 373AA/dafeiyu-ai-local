@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE))
 
 import dfy_dshsdk as sdk  # noqa: E402
 
-OUT = Path(r"G:\dafeiyu\cache\probe-f31")
+OUT = Path(r"G:\dafeiyu_v2\cache\probe-f31")
 
 TASKS = {
     "ppt": (

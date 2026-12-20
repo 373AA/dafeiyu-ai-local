@@ -3,17 +3,17 @@
 
     python probes\\probe_f34_pdf_form.py
 
-用到 reportlab（只造测试件）+ pypdf（被测工具），两者都在 G:\\dafeiyu\\data\\pdf-kit。
+用到 reportlab（只造测试件）+ pypdf（被测工具），两者都在 G:\\dafeiyu_v2\\data\\pdf-kit。
 """
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-KIT = Path(r"G:\dafeiyu\data\pdf-kit")
-PY = Path(r"G:\dafeiyu\data\engine\resources\runtime\primary-runtime\dependencies\python\python.exe")
+KIT = Path(r"G:\dafeiyu_v2\data\pdf-kit")
+PY = Path(r"G:\dafeiyu_v2\data\engine\resources\runtime\primary-runtime\dependencies\python\python.exe")
 TOOL = Path(__file__).resolve().parent.parent / "tools" / "dfy_pdf_form.py"
-OUT = Path(r"G:\dafeiyu\cache\probe-f34")
+OUT = Path(r"G:\dafeiyu_v2\cache\probe-f34")
 
 sys.path.insert(0, str(KIT))
 

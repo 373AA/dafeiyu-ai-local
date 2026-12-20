@@ -219,8 +219,8 @@ def scan_skills(repo):
     roots = [
         (os.path.join(repo, "dsh_web", "node_modules", "@deepseek-ai"), {}),
         (os.path.join(repo, "cache", "plugin-stage2", "node_modules"), {}),
-        (r"G:\dafeiyu\cache\plugin-stage2\node_modules", {}),   # 运行目录里的 dsh-ppt 等
-        (r"G:\dafeiyu\skills", {}),                             # 自建技能目录（主对话网关读这里）
+        (r"G:\dafeiyu_v2\cache\plugin-stage2\node_modules", {}),   # 运行目录里的 dsh-ppt 等
+        (r"G:\dafeiyu_v2\skills", {}),                             # 自建技能目录（主对话网关读这里）
         (os.path.join(repo, "dsh_web", "dshhome", "profiles", "dfyheadless"),
          {"followlinks": True, "max_depth": 9}),                # 工作任务·一次性内核
         (os.path.join(repo, "dsh_web", "dshhome", "profiles", "dfysdk"),

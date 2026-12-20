@@ -57,21 +57,21 @@
 
 | 目录名 | 来自包 | 行数 | 全文约 token | 描述 | 路径 |
 |---|---|---|---|---|---|
-| `archify` | - | 161 | 6388 | Create validated architecture, workflow, sequence, data-flow | `G:\dafeiyu\skills\archify\SKILL.md` |
-| `dsh-market` | - | 62 | 1108 | 大肥鱼插件市场（dfy_market）：搜插件、装插件、启用/停用、卸载、把 DSH 页面装的插件同步回工作任务内核。 | `G:\dafeiyu\skills\dsh-market\SKILL.md` |
-| `install-dsh-image-gen` | - | 23 | 475 | Install, configure, verify, or remove the dsh-image-gen Bund | `G:\dafeiyu\skills\install-dsh-image-gen\SKILL.md` |
-| `office` | - | 17 | 254 | Create, edit, inspect, or convert Office documents, spreadsh | `G:\dafeiyu\skills\office\SKILL.md` |
-| `office-docx` | - | 42 | 952 | Create, read, edit, and validate Word documents (.docx). | `G:\dafeiyu\skills\office-docx\SKILL.md` |
-| `office-export-pdf` | - | 20 | 453 | Convert an Office document to a requested PDF with LibreOffi | `G:\dafeiyu\skills\office-export-pdf\SKILL.md` |
-| `office-pptx` | - | 66 | 1123 | Create, read, edit, and validate PowerPoint presentations (. | `G:\dafeiyu\skills\office-pptx\SKILL.md` |
-| `office-recalculate` | - | 20 | 451 | Refresh spreadsheet formula caches and verify calculated val | `G:\dafeiyu\skills\office-recalculate\SKILL.md` |
-| `office-render` | - | 33 | 1234 | Render requested document images or inspect visual layout wi | `G:\dafeiyu\skills\office-render\SKILL.md` |
-| `office-xlsx` | - | 54 | 1165 | Read, create, edit, and validate Excel workbooks, data, and  | `G:\dafeiyu\skills\office-xlsx\SKILL.md` |
-| `openviking-memory` | - | 160 | 2162 | > | `G:\dafeiyu\skills\openviking-memory\SKILL.md` |
-| `openviking-rule-search` | - | 40 | 515 | Retrieve applicable OpenViking Rules and check compliance. U | `G:\dafeiyu\skills\openviking-rule-search\SKILL.md` |
-| `openviking-skills` | - | 201 | 2582 | > | `G:\dafeiyu\skills\openviking-skills\SKILL.md` |
-| `ov-experience-memory` | - | 138 | 1743 | Retrieve and apply OpenViking Experience memories through th | `G:\dafeiyu\skills\ov-experience-memory\SKILL.md` |
-| `ov-memory-doctor` | - | 143 | 4746 | > | `G:\dafeiyu\skills\ov-memory-doctor\SKILL.md` |
+| `archify` | - | 161 | 6388 | Create validated architecture, workflow, sequence, data-flow | `G:\dafeiyu_v2\skills\archify\SKILL.md` |
+| `dsh-market` | - | 62 | 1108 | 大肥鱼插件市场（dfy_market）：搜插件、装插件、启用/停用、卸载、把 DSH 页面装的插件同步回工作任务内核。 | `G:\dafeiyu_v2\skills\dsh-market\SKILL.md` |
+| `install-dsh-image-gen` | - | 23 | 475 | Install, configure, verify, or remove the dsh-image-gen Bund | `G:\dafeiyu_v2\skills\install-dsh-image-gen\SKILL.md` |
+| `office` | - | 17 | 254 | Create, edit, inspect, or convert Office documents, spreadsh | `G:\dafeiyu_v2\skills\office\SKILL.md` |
+| `office-docx` | - | 42 | 952 | Create, read, edit, and validate Word documents (.docx). | `G:\dafeiyu_v2\skills\office-docx\SKILL.md` |
+| `office-export-pdf` | - | 20 | 453 | Convert an Office document to a requested PDF with LibreOffi | `G:\dafeiyu_v2\skills\office-export-pdf\SKILL.md` |
+| `office-pptx` | - | 66 | 1123 | Create, read, edit, and validate PowerPoint presentations (. | `G:\dafeiyu_v2\skills\office-pptx\SKILL.md` |
+| `office-recalculate` | - | 20 | 451 | Refresh spreadsheet formula caches and verify calculated val | `G:\dafeiyu_v2\skills\office-recalculate\SKILL.md` |
+| `office-render` | - | 33 | 1234 | Render requested document images or inspect visual layout wi | `G:\dafeiyu_v2\skills\office-render\SKILL.md` |
+| `office-xlsx` | - | 54 | 1165 | Read, create, edit, and validate Excel workbooks, data, and  | `G:\dafeiyu_v2\skills\office-xlsx\SKILL.md` |
+| `openviking-memory` | - | 160 | 2162 | > | `G:\dafeiyu_v2\skills\openviking-memory\SKILL.md` |
+| `openviking-rule-search` | - | 40 | 515 | Retrieve applicable OpenViking Rules and check compliance. U | `G:\dafeiyu_v2\skills\openviking-rule-search\SKILL.md` |
+| `openviking-skills` | - | 201 | 2582 | > | `G:\dafeiyu_v2\skills\openviking-skills\SKILL.md` |
+| `ov-experience-memory` | - | 138 | 1743 | Retrieve and apply OpenViking Experience memories through th | `G:\dafeiyu_v2\skills\ov-experience-memory\SKILL.md` |
+| `ov-memory-doctor` | - | 143 | 4746 | > | `G:\dafeiyu_v2\skills\ov-memory-doctor\SKILL.md` |
 
 ### 3.2 工作任务内核能看见的（profile 内）：22 个
 
@@ -120,7 +120,7 @@
 | `cordis-composition-reference` | @deepseek-ai/dsh-agent-preset | 30 | 702 | Use when writing or reading a Cordis bundle patch or agent p | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\cordis-composition-reference\SKILL.md` |
 | `cordis-plugin-development` | @deepseek-ai/dsh-agent-preset | 51 | 2037 | Use when designing, reviewing, adding, enabling, disabling,  | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\cordis-plugin-development\SKILL.md` |
 | `diagnose-windows-sandbox-acl` | @deepseek-ai/dsh-sandbox-windows-acl | 64 | 1779 | Use on Windows for unexpected DSH sandbox access denials: wo | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\assets\diagnose-windows-sandbox-acl\SKILL.md` |
-| `dsh-ppt` | dsh-ppt | 82 | 2352 | Turn one sentence or a Markdown document into a complete, pr | `G:\dafeiyu\cache\plugin-stage2\node_modules\dsh-ppt\skills\dsh-ppt\SKILL.md` |
+| `dsh-ppt` | dsh-ppt | 82 | 2352 | Turn one sentence or a Markdown document into a complete, pr | `G:\dafeiyu_v2\cache\plugin-stage2\node_modules\dsh-ppt\skills\dsh-ppt\SKILL.md` |
 | `editing-cordis-compositions` | @deepseek-ai/dsh-agent-preset | 85 | 1435 | Use when creating, changing, or validating an agent preset o | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\editing-cordis-compositions\SKILL.md` |
 
 ### 3.5 第三方样例（不纳入清单）：0 个

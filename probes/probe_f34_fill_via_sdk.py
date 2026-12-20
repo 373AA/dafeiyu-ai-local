@@ -3,7 +3,7 @@
 
     python probes\\probe_f34_fill_via_sdk.py
 
-前置：模板由 probe_f34_pdf_form.py 生成，G:\\dafeiyu\\cache\\probe-f34\\巡检登记表.pdf。
+前置：模板由 probe_f34_pdf_form.py 生成，G:\\dafeiyu_v2\\cache\\probe-f34\\巡检登记表.pdf。
 """
 import sys
 import time
@@ -11,11 +11,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, r"G:\dafeiyu\data\pdf-kit")
+sys.path.insert(0, r"G:\dafeiyu_v2\data\pdf-kit")
 
 import dfy_dshsdk as sdk  # noqa: E402
 
-OUT = Path(r"G:\dafeiyu\cache\probe-f34")
+OUT = Path(r"G:\dafeiyu_v2\cache\probe-f34")
 SRC = OUT / "巡检登记表.pdf"
 DST = OUT / "巡检登记表_模型输出.pdf"
 

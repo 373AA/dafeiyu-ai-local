@@ -152,7 +152,7 @@ _UISENDTEST_JS = r"""
       // 题目要挑「不调工具就答不出来」的：
       // 不能用"列一下某目录"——send() 里有个目录预扫描，会把清单直接塞进系统提示，
       // 模型看到就照抄答案、根本不调工具（第一次跑就踩了这个，工具行是空的）。
-      inp.value = '读一下 G:\\dafeiyu\\data\\tools_policy.json，里面 policy 设的是哪个';
+      inp.value = '读一下 G:\\dafeiyu_v2\\data\\tools_policy.json，里面 policy 设的是哪个';
       st.stage = 'sending';
       await d.send();
       st.stage = 'collect';
@@ -663,7 +663,7 @@ def _run_sendmock():
 
 # ===== 聚合回归（DFY_VERIFY=1）：同步 19 项 + 异步 7 项 =====
 # cache/_verify.js（同步包）与 cache/_verify_async.json（异步清单，含 kick JS 与结果变量名）
-# 由 G:\dafeiyu\cache\build_verify.py 从本文件的各探针变量现场拼出；
+# 由 G:\dafeiyu_v2\cache\build_verify.py 从本文件的各探针变量现场拼出；
 # 单项抛错不影响其它项；结果落 _verify.json，判定用同一个 py 的 --judge。
 def _run_verifyjs():
     import traceback as _tb62
@@ -907,7 +907,7 @@ _CARDLIVE_KICK_JS = r"""
   };
   var inp=document.getElementById('input');
   if(!inp) return 'no-input';
-  inp.value='用 read_file 工具读一下 G:\\dafeiyu\\cache\\_cardlive_target.txt，然后只告诉我前三行是什么。别用别的工具。';
+  inp.value='用 read_file 工具读一下 G:\\dafeiyu_v2\\cache\\_cardlive_target.txt，然后只告诉我前三行是什么。别用别的工具。';
   send();
   return 'kicked';
 })()

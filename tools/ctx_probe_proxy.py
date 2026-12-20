@@ -6,7 +6,7 @@
 
     python tools/ctx_probe_proxy.py            # 起在 11438
     # 把 dfy_dshsdk 的 baseURL 临时指到 11438，跑一次任务
-    # 看 G:\\dafeiyu\\cache\\ctx-probe.log
+    # 看 G:\\dafeiyu_v2\\cache\\ctx-probe.log
 """
 import json
 import os
@@ -15,7 +15,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UP = "http://127.0.0.1:11437"
-LOG = os.path.join(os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache", "ctx-probe.log")
+LOG = os.path.join(os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu_v2\cache", "ctx-probe.log")
 
 
 def note(rec: dict) -> None:

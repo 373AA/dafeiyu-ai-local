@@ -70,20 +70,20 @@
 | `cordis-composition-reference` | 30 | 702 | Use when writing or reading a Cordis bundle patch or agent preset for  | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\cordis-composition-reference\SKILL.md` |
 | `cordis-plugin-development` | 51 | 2037 | Use when designing, reviewing, adding, enabling, disabling, installing | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\cordis-plugin-development\SKILL.md` |
 | `diagnose-windows-sandbox-acl` | 64 | 1779 | Use on Windows for unexpected DSH sandbox access denials: workspace wr | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-sandbox-windows-acl\assets\diagnose-windows-sandbox-acl\SKILL.md` |
-| `dsh-ppt` | 82 | 2352 | Turn one sentence or a Markdown document into a complete, presentation | `G:\dafeiyu\cache\plugin-stage2\node_modules\dsh-ppt\skills\dsh-ppt\SKILL.md` |
+| `dsh-ppt` | 82 | 2352 | Turn one sentence or a Markdown document into a complete, presentation | `G:\dafeiyu_v2\cache\plugin-stage2\node_modules\dsh-ppt\skills\dsh-ppt\SKILL.md` |
 | `editing-cordis-compositions` | 85 | 1435 | Use when creating, changing, or validating an agent preset or other Co | `E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local\dsh_web\node_modules\@deepseek-ai\dsh-agent-preset\skills\editing-cordis-compositions\SKILL.md` |
 
 ### 3.3 自建技能目录：7 个
 
 | 目录名 | 行数 | 全文约 token | 描述 | 路径 |
 |---|---|---|---|---|
-| `office` | 17 | 254 | Create, edit, inspect, or convert Office documents, spreadsheets, pres | `G:\dafeiyu\skills\office\SKILL.md` |
-| `office-docx` | 42 | 952 | Create, read, edit, and validate Word documents (.docx). | `G:\dafeiyu\skills\office-docx\SKILL.md` |
-| `office-export-pdf` | 20 | 453 | Convert an Office document to a requested PDF with LibreOffice Kit. | `G:\dafeiyu\skills\office-export-pdf\SKILL.md` |
-| `office-pptx` | 66 | 1123 | Create, read, edit, and validate PowerPoint presentations (.pptx). | `G:\dafeiyu\skills\office-pptx\SKILL.md` |
-| `office-recalculate` | 20 | 451 | Refresh spreadsheet formula caches and verify calculated values with L | `G:\dafeiyu\skills\office-recalculate\SKILL.md` |
-| `office-render` | 33 | 1234 | Render requested document images or inspect visual layout with LibreOf | `G:\dafeiyu\skills\office-render\SKILL.md` |
-| `office-xlsx` | 54 | 1165 | Read, create, edit, and validate Excel workbooks, data, and formulas ( | `G:\dafeiyu\skills\office-xlsx\SKILL.md` |
+| `office` | 17 | 254 | Create, edit, inspect, or convert Office documents, spreadsheets, pres | `G:\dafeiyu_v2\skills\office\SKILL.md` |
+| `office-docx` | 42 | 952 | Create, read, edit, and validate Word documents (.docx). | `G:\dafeiyu_v2\skills\office-docx\SKILL.md` |
+| `office-export-pdf` | 20 | 453 | Convert an Office document to a requested PDF with LibreOffice Kit. | `G:\dafeiyu_v2\skills\office-export-pdf\SKILL.md` |
+| `office-pptx` | 66 | 1123 | Create, read, edit, and validate PowerPoint presentations (.pptx). | `G:\dafeiyu_v2\skills\office-pptx\SKILL.md` |
+| `office-recalculate` | 20 | 451 | Refresh spreadsheet formula caches and verify calculated values with L | `G:\dafeiyu_v2\skills\office-recalculate\SKILL.md` |
+| `office-render` | 33 | 1234 | Render requested document images or inspect visual layout with LibreOf | `G:\dafeiyu_v2\skills\office-render\SKILL.md` |
+| `office-xlsx` | 54 | 1165 | Read, create, edit, and validate Excel workbooks, data, and formulas ( | `G:\dafeiyu_v2\skills\office-xlsx\SKILL.md` |
 
 ### 3.4 第三方样例（不纳入清单）：0 个
 

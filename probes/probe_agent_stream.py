@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """流式版后端 agent 循环探针：验证 run_stream 能边打字边跑工具。
 
-    G:\\dafeiyu\\venv\\Scripts\\python.exe probes\\probe_agent_stream.py "列一下 G:\\doubaoG\\models 里有什么"
+    G:\\dafeiyu_v2\\venv\\Scripts\\python.exe probes\\probe_agent_stream.py "列一下 G:\\doubaoG\\models 里有什么"
 """
 import json
 import os

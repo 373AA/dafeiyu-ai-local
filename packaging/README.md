@@ -33,7 +33,7 @@
 #    确认 E:\dfy_build\app\dfy_paths.py 存在（根模块，随源码一起来）
 
 # 2) 先编译检查，再打包
-G:\dafeiyu\venv\Scripts\python.exe -m PyInstaller --noconfirm 大肥鱼AI_install.spec
+G:\dafeiyu_v2\venv\Scripts\python.exe -m PyInstaller --noconfirm 大肥鱼AI_install.spec
 
 # 3) 打安装程序（ISCC 在 Inno Setup 6 目录下）
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" 大肥鱼AI安装包.iss

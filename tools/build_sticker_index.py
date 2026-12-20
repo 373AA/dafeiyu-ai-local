@@ -12,7 +12,7 @@
 
 用法：
   python tools/build_sticker_index.py
-  python tools/build_sticker_index.py --out G:\\dafeiyu\\data\\plugins\\nekowhale_stickers\\index.json
+  python tools/build_sticker_index.py --out G:\\dafeiyu_v2\\data\\plugins\\nekowhale_stickers\\index.json
   python tools/build_sticker_index.py --proxy http://127.0.0.1:7897
 
 代理也可走环境变量 HTTPS_PROXY / HTTP_PROXY；kiriyuki.com 通常可直连，
@@ -120,7 +120,7 @@ def build(meta, kit):
 def default_out():
     data = os.environ.get("DFY_DATA_DIR")
     if not data:
-        data = r"G:\dafeiyu\data" if os.path.isdir(r"G:\dafeiyu\data") else os.path.join(
+        data = r"G:\dafeiyu_v2\data" if os.path.isdir(r"G:\dafeiyu_v2\data") else os.path.join(
             os.path.expanduser("~"), "AppData", "Roaming", "大肥鱼AI", "data")
     return os.path.join(data, "plugins", "nekowhale_stickers", "index.json")
 

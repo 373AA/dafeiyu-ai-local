@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """PDF 表单：枚举字段 / 填值（大肥鱼工作模式用，随 dfy-pdf-form 插件调用）。
 
-依赖 pypdf（装在 G:\\dafeiyu\\data\\pdf-kit，插件侧用 PYTHONPATH 指过去，
+依赖 pypdf（装在 G:\\dafeiyu_v2\\data\\pdf-kit，插件侧用 PYTHONPATH 指过去，
 不动随包 Python 的 site-packages）。
 
 用法：

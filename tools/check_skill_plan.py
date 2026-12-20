@@ -1,7 +1,7 @@
 """技能融合方案 v2 自检脚本（只读）。
 
 用途：把 docs\技能融合方案-v2-落地对照.md 里写下的每个数字，回到真实代码/配置/文件里复核一遍。
-运行：G:\dafeiyu\venv\Scripts\python.exe E:\...\src\dafeiyu-ai-local\tools\check_skill_plan.py
+运行：G:\dafeiyu_v2\venv\Scripts\python.exe E:\...\src\dafeiyu-ai-local\tools\check_skill_plan.py
 退出码 0 = 全部断言成立；1 = 有 MISMATCH（会逐条打印实测值与文档值）。
 不改任何文件，不启动任何进程。
 """
@@ -9,7 +9,7 @@ import json, os, re, sys, importlib.util
 
 SRC = r"E:\doubaozhuangyong\dafeiyu\src\dafeiyu-ai-local"
 WEB = r"E:\doubaozhuangyong\dafeiyu\web"
-SKILLS_ROOT = r"G:\dafeiyu\skills"
+SKILLS_ROOT = r"G:\dafeiyu_v2\skills"
 DOC = os.path.join(SRC, "docs", "技能融合方案-v2-落地对照.md")
 sys.path.insert(0, SRC)
 
@@ -107,7 +107,7 @@ chk("L0 不抢闲聊", sg.autoroute("聊聊今天"), None)
 _ai = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
 chk("宿主已接 L0 闸门", _ai.count("_skill_autoroute") >= 3, True)
 # office 技能运行环境（LibreOffice Kit sidecar + venv 依赖）
-_cli = r"G:\dafeiyu\dsh_web_nm\node_modules\@deepseek-ai\libreoffice-kit\lib\cli.js"
+_cli = r"G:\dafeiyu_v2\dsh_web_nm\node_modules\@deepseek-ai\libreoffice-kit\lib\cli.js"
 chk("LibreOffice Kit CLI 在盘", os.path.exists(_cli), True)
 chk("sidecar.md 已写", os.path.exists(os.path.join(SKILLS_ROOT, "office", "references", "sidecar.md")), True)
 _env_skills = ["office-xlsx", "office-docx", "office-pptx", "office-render", "office-export-pdf", "office-recalculate"]
@@ -123,9 +123,9 @@ ts = open(os.path.join(WEB, "src", "modules", "tools.ts"), encoding="utf-8").rea
 chk("tools.ts skill 行", next(i + 1 for i, l in enumerate(ts) if "name: 'skill'," in l), 230)
 chk("tools.ts skill_run 行", next(i + 1 for i, l in enumerate(ts) if "name: 'skill_run'," in l), 261)
 
-v = open(r"G:\dafeiyu\cache\verify.ps1", encoding="utf-8", errors="replace").read()
+v = open(r"G:\dafeiyu_v2\cache\verify.ps1", encoding="utf-8", errors="replace").read()
 chk("verify.ps1 有 skillgw 步骤", len(re.findall(r"skillgw", v)) >= 3, True)
-chk("skillprobe.py 存在", os.path.isfile(r"G:\dafeiyu\cache\skillprobe.py"), True)
+chk("skillprobe.py 存在", os.path.isfile(r"G:\dafeiyu_v2\cache\skillprobe.py"), True)
 chk("stats 字段消费者(_log)", "_log(\"open\"" in open(os.path.join(SRC, "plugins", "skill_gateway.py"), encoding="utf-8").read(), True)
 
 inv = json.load(open(os.path.join(SRC, "docs", "技能梳理-现状", "skill-inventory.json"), encoding="utf-8"))

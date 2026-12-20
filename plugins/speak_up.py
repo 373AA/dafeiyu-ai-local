@@ -283,7 +283,7 @@ def _gap_text(minutes):
 
 def _mood_label():
     try:
-        dd = getattr(_ctx, "data_dir", None) or os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu\data"
+        dd = getattr(_ctx, "data_dir", None) or os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu_v2\data"
         with open(os.path.join(dd, "mood.json"), "r", encoding="utf-8-sig") as f:
             d = json.load(f)
         return str(d.get("label") or "").strip()
@@ -425,6 +425,25 @@ def _roll_once(reason="auto"):
             rec["note"] = "掷中了（试运行：只记账不真发）"
         else:
             kind = "miss_you" if gap_chat >= float(_cfg.get("远阈值分钟", 360) or 360) else "chatter"
+            # 类脑：统一显著性总线竞争。掷中只是「有开口冲动」，还要在全局工作空间里赢过
+            # 并发的其它提案（桌宠/联想/碎碎念/情绪事件）并过统一冷却才算真开口；
+            # 总线关着或模块缺失 → 原路径。
+            try:
+                import dfy_salience as _sal
+                if _sal.is_enabled():
+                    _pp = _sal.propose("chat_speak", urgency=(0.70 if kind == "miss_you" else 0.50),
+                                       kind=kind, channel="chat", now=now)
+                    if _pp.get("id"):
+                        _cc = _sal.claim(_pp["id"])
+                        if not _cc.get("accepted"):
+                            rec["fired"] = False
+                            rec["note"] = "掷中了，但显著性总线未通过（%s）" % (_cc.get("reason") or "lost")
+                            s["连没中"] = 0
+                            _push_rec(s, rec)
+                            _save()
+                            return rec
+            except Exception:
+                pass
             text = _compose_line(kind, now)
             src = "model"
             if not text:

@@ -2,7 +2,7 @@
 """后端 agent 循环探针：不经过界面，直接验证 dfy_agent + dfy_tools。
 
 跑法（在 src/dafeiyu-ai-local 下）：
-    G:\\dafeiyu\\venv\\Scripts\\python.exe probes\\probe_agent.py "列一下 G:\\doubaoG\\models 里有什么"
+    G:\\dafeiyu_v2\\venv\\Scripts\\python.exe probes\\probe_agent.py "列一下 G:\\doubaoG\\models 里有什么"
     ... probe_agent.py "读一下 <某个文件> 说什么" --url http://127.0.0.1:11435/api/chat --model qwen4-quality
 """
 import json

@@ -9,7 +9,7 @@
 | 内置工具（主对话，每轮随请求发） | 10 | 1,132 |
 | Python 插件 / 对外 api | 11 / 77 | 不进 prompt |
 | SKILL.md 全盘（含重复） | 42 | — |
-| ├ 自建技能（`G:\dafeiyu\skills`，主对话读） | 7 | 5,632 全文 · 目录卡约 122 |
+| ├ 自建技能（`G:\dafeiyu_v2\skills`，主对话读） | 7 | 5,632 全文 · 目录卡约 122 |
 | ├ 工作任务内核（两个 profile 各 11，去重 11） | 22 条 / 11 个 | 57,424（去重 28,712）· 目录卡 1,015 |
 | ├ office 原始副本（内核包内） | 7 | 5,505 |
 | └ DSH 框架自带（cordis 开发诊断用） | 6 | 8,829 |
@@ -36,7 +36,7 @@
 
 ## 三、office 的两份副本：现在一致，机制上会漂
 
-同一个包 `@deepseek-ai/dsh-skill-office` 的 7 个技能，在 `G:\dafeiyu\skills` 有一份复制。逐条对比：
+同一个包 `@deepseek-ai/dsh-skill-office` 的 7 个技能，在 `G:\dafeiyu_v2\skills` 有一份复制。逐条对比：
 
 | 技能 | 内核包 head / full | 自建副本 head / full | 差异 |
 |---|---|---|---|
@@ -48,7 +48,7 @@
 | `office-export-pdf` | 37 / 440 | 37 / 453 | +13 |
 | `office-recalculate` | 41 / 431 | 41 / 451 | +20 |
 
-**结论**：id 与描述完全同源，差异只是我加的那行 `when_to_use`。也就是说两份内容今天还一致，但没有任何机制保证明天一致 —— 内核包升级一次，`G:\dafeiyu\skills` 就落后一版，而且没人会发现。
+**结论**：id 与描述完全同源，差异只是我加的那行 `when_to_use`。也就是说两份内容今天还一致，但没有任何机制保证明天一致 —— 内核包升级一次，`G:\dafeiyu_v2\skills` 就落后一版，而且没人会发现。
 
 ## 四、四个待确认点
 
@@ -61,16 +61,16 @@
 
 - 四条链路的能力来源已全部落到磁盘路径，可以按 id 逐条对齐，没有"看不见的第五处"。
 - 真正的成本大头不是工具 schema（主对话 1,132 tok），而是 **内核侧的技能全文**（去重 28,712 tok）。但内核是渐进加载，实际常驻只有 1,015 tok 目录卡，所以现状并不危险 —— 危险的是 **没有单一真源**。
-- 因此 T2（把内核的 `customSkillDirs` 指向 `G:\dafeiyu\skills`）是收益最高、改动最小的一步：一处修改，换来两边同一份技能、改完即生效、且不用再手工同步副本。
+- 因此 T2（把内核的 `customSkillDirs` 指向 `G:\dafeiyu_v2\skills`）是收益最高、改动最小的一步：一处修改，换来两边同一份技能、改完即生效、且不用再手工同步副本。
 
 原始明细：`skill-inventory.md`（人读）/ `skill-inventory.json`（机读），同目录。
 
 ## 六、T2 执行后的变化（2026-12-14 23:5x）
 
-- `$DSH_HOME\skills`（`dshhome\skills`）建成指向 `G:\dafeiyu\skills` 的目录联接，由 `dfy_dshsdk.ensure_profile()` 里的 `_link_shared_skills()` 幂等创建。
+- `$DSH_HOME\skills`（`dshhome\skills`）建成指向 `G:\dafeiyu_v2\skills` 的目录联接，由 `dfy_dshsdk.ensure_profile()` 里的 `_link_shared_skills()` 幂等创建。
 - 内核实跑的技能目录（10 个）：`archify`、`diagnose-windows-sandbox-acl`、`dsh-ppt`、`office`、`office-docx`、`office-pptx`、`office-xlsx`、`office-render`、`office-recalculate`、`office-export-pdf`。
 - 内核读 office 技能时解析到 `…\dshhome\skills\office-docx\SKILL.md`，即联接路径 —— 与主对话网关读的是同一份文件。
 - playwright 三条、`install-dsh-image-gen`、openviking 五条都 **不在** 内核技能目录里：前两条只是磁盘上的包，未注册成技能。
 - 顺带确认：`dfysdk\node_modules` 本身是指向 `dfyheadless\node_modules` 的目录联接，所以"两个 profile 各 11 个"物理上只有一份。
 
-代价：user 根优先级（400）高于包自带（600），共用目录里的 office 副本现在遮蔽了 `@deepseek-ai/dsh-skill-office` 自带的版本。升级那个包以后，内核仍读旧副本，除非有人把包内 `assets\*\SKILL.md` 同步回 `G:\dafeiyu\skills`。这条目前没有护栏。
+代价：user 根优先级（400）高于包自带（600），共用目录里的 office 副本现在遮蔽了 `@deepseek-ai/dsh-skill-office` 自带的版本。升级那个包以后，内核仍读旧副本，除非有人把包内 `assets\*\SKILL.md` 同步回 `G:\dafeiyu_v2\skills`。这条目前没有护栏。

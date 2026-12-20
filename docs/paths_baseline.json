@@ -1,58 +1,58 @@
 {
  "files": {
   "dfy_apicfg.py": [
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\data"
   ],
   "dfy_companion.py": [
-   "G:\\dafeiyu\\cache",
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\cache",
+   "G:\\dafeiyu_v2\\data"
   ],
   "dfy_dshsdk.py": [
-   "G:/dafeiyu/data/engine/resources/runtime/primary-runtime",
-   "G:\\dafeiyu\\bin",
-   "G:\\dafeiyu\\skills"
+   "G:/dafeiyu_v2/data/engine/resources/runtime/primary-runtime",
+   "G:\\dafeiyu_v2\\bin",
+   "G:\\dafeiyu_v2\\skills"
   ],
   "dfy_dshui.py": [
    "C:\\Program Files\\nodejs\\node.exe",
-   "G:\\dafeiyu\\node\\node.exe"
+   "G:\\dafeiyu_v2\\node\\node.exe"
   ],
   "dfy_dshwork.py": [
    "C:\\Program Files\\nodejs\\node.exe",
-   "G:\\dafeiyu\\bin",
-   "G:\\dafeiyu\\bun\\bun-windows-x64\\bun.exe",
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\bin",
+   "G:\\dafeiyu_v2\\bun\\bun-windows-x64\\bun.exe",
+   "G:\\dafeiyu_v2\\data"
   ],
   "dfy_dsh_doctor.py": [
    "C:\\Program Files\\Clash Verge\\clash-verge.exe",
    "D:\\dfy-rt",
-   "G:\\dafeiyu\\pnpm-store"
+   "G:\\dafeiyu_v2\\pnpm-store"
   ],
   "dfy_models.py": [
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\data"
   ],
   "dfy_rvc_worker.py": [
    "D:\\\\…wav"
   ],
   "dfy_sampling_proxy.py": [
-   "G:\\dafeiyu\\cache",
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\cache",
+   "G:\\dafeiyu_v2\\data"
   ],
   "dfy_search.py": [
    "E:\\doubaozhuangyong\\tools\\dev-sites\\sites.json"
   ],
   "dfy_smallsvc.py": [
    "D:\\002\\llama.cpp-cuda12.4",
-   "G:\\dafeiyu\\cache"
+   "G:\\dafeiyu_v2\\cache"
   ],
   "dfy_sovits.py": [
    "G:\\GPT-SoVITS-v2pro-20250604-nvidia50",
    "G:\\dafeiyu\\models\\gptsovits\\olivia"
   ],
   "dfy_tools.py": [
-   "G:\\dafeiyu\\cache"
+   "G:\\dafeiyu_v2\\cache"
   ],
   "dfy_voice_profiles.py": [
-   "G:\\dafeiyu\\data",
+   "G:\\dafeiyu_v2\\data",
    "G:\\dafeiyu\\models\\gptsovits\\olivia"
   ],
   "qq_autoboot.py": [
@@ -61,8 +61,8 @@
    "D:/大肥鱼缓存/_auto_qq.log"
   ],
   "大肥鱼AI.py": [
-   "G:\\dafeiyu\\cache",
-   "G:\\dafeiyu\\proxy\\cloud_proxy.py"
+   "G:\\dafeiyu_v2\\cache",
+   "G:\\dafeiyu_v2\\proxy\\cloud_proxy.py"
   ],
   "pet_repo\\dsh-pet-indesktop-main\\pet\\autostart.py": [
    "C:\\\\path\\\\to\\\\app.exe",
@@ -78,37 +78,37 @@
    "C:/Users/%s/AppData/Roaming"
   ],
   "plugins\\skill_gateway.py": [
-   "G:\\dafeiyu\\data\\skill_stats.jsonl",
-   "G:\\dafeiyu\\data\\skill_triggers.json",
-   "G:\\dafeiyu\\skills"
+   "G:\\dafeiyu_v2\\data\\skill_stats.jsonl",
+   "G:\\dafeiyu_v2\\data\\skill_triggers.json",
+   "G:\\dafeiyu_v2\\skills"
   ],
   "plugins\\_qq_zone_napcat.py": [
    "D:/xx.gif"
   ],
   "probes\\probe_f31_ppt_docx.py": [
-   "G:\\dafeiyu\\cache\\probe-f31"
+   "G:\\dafeiyu_v2\\cache\\probe-f31"
   ],
   "probes\\probe_f34_fill_via_sdk.py": [
-   "G:\\dafeiyu\\cache\\probe-f34",
-   "G:\\dafeiyu\\data\\pdf-kit"
+   "G:\\dafeiyu_v2\\cache\\probe-f34",
+   "G:\\dafeiyu_v2\\data\\pdf-kit"
   ],
   "probes\\probe_f34_pdf_form.py": [
-   "G:\\dafeiyu\\cache\\probe-f34",
-   "G:\\dafeiyu\\data\\pdf-kit"
+   "G:\\dafeiyu_v2\\cache\\probe-f34",
+   "G:\\dafeiyu_v2\\data\\pdf-kit"
   ],
   "probes\\probe_f35_robust.py": [
-   "G:\\dafeiyu\\cache\\probe-f35"
+   "G:\\dafeiyu_v2\\cache\\probe-f35"
   ],
   "tools\\bind_dfyweb_to_desktop.py": [
    "D:\\大肥鱼AI\\dsh_web\\node_modules",
    "D:\\本地部署大肥鱼环境\\dsh"
   ],
   "tools\\build_skill_inventory.py": [
-   "G:\\dafeiyu\\cache\\plugin-stage2\\node_modules",
-   "G:\\dafeiyu\\skills"
+   "G:\\dafeiyu_v2\\cache\\plugin-stage2\\node_modules",
+   "G:\\dafeiyu_v2\\skills"
   ],
   "tools\\build_sticker_index.py": [
-   "G:\\dafeiyu\\data"
+   "G:\\dafeiyu_v2\\data"
   ],
   "tools\\check_html_js.py": [
    "D:\\大肥鱼AI\\大肥鱼AI.html"
@@ -116,16 +116,16 @@
   "tools\\check_skill_plan.py": [
    "E:\\doubaozhuangyong\\dafeiyu\\src\\dafeiyu-ai-local",
    "E:\\doubaozhuangyong\\dafeiyu\\web",
-   "G:\\dafeiyu\\cache\\skillprobe.py",
-   "G:\\dafeiyu\\cache\\verify.ps1",
-   "G:\\dafeiyu\\dsh_web_nm\\node_modules\\@deepseek-ai\\libreoffice-kit\\lib\\cli.js",
-   "G:\\dafeiyu\\skills"
+   "G:\\dafeiyu_v2\\cache\\skillprobe.py",
+   "G:\\dafeiyu_v2\\cache\\verify.ps1",
+   "G:\\dafeiyu_v2\\dsh_web_nm\\node_modules\\@deepseek-ai\\libreoffice-kit\\lib\\cli.js",
+   "G:\\dafeiyu_v2\\skills"
   ],
   "tools\\click_dropdown.py": [
    "D:\\大肥鱼AI\\design-source\\verify\\deepbuddy_dropdown.png"
   ],
   "tools\\ctx_probe_proxy.py": [
-   "G:\\dafeiyu\\cache"
+   "G:\\dafeiyu_v2\\cache"
   ],
   "tools\\diag_hub.py": [
    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -176,7 +176,7 @@
    "D:\\本地部署大肥鱼环境\\dsh"
   ],
   "tools\\sync_skills.py": [
-   "G:\\dafeiyu\\skills"
+   "G:\\dafeiyu_v2\\skills"
   ],
   "tools\\test_api_wiring.py": [
    "D:\\大肥鱼AI\\plugins",
