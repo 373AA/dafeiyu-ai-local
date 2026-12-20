@@ -29,6 +29,32 @@ import time
 
 import dfy_tools as T
 
+try:
+    import dfy_context as _CTX
+except Exception:          # 上下文治理（校验/老化/产物库）是旁路：没装或坏了都照旧跑
+    _CTX = None
+
+
+def _prep(msgs):
+    """发给模型前的一份老化副本：最近 N 条工具结果原文保留，更早的超长结果头尾压缩。
+    原 msgs（回传界面要用的完整历史）不动。"""
+    if _CTX is None:
+        return msgs
+    try:
+        return _CTX.prepare_messages(msgs)
+    except Exception:
+        return msgs
+
+
+def _check_args(name, args):
+    """对照工具参数定义校验一次调用。返回 (ok, 规整后的 args, [错误说明])。"""
+    if _CTX is None:
+        return True, args, []
+    try:
+        return _CTX.validate_args(name, args)
+    except Exception:
+        return True, args, []
+
 
 class RepeatStop(Exception):
     """类脑四期 P0：流式回调里检测到连续复读（同一段 ×3）时抛出，携带截断后的已产出文本。"""
@@ -191,7 +217,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
         acc.clear()
         try:
-            raw = chat_stream(msgs, tool_schemas, push_delta)
+            raw = chat_stream(_prep(msgs), tool_schemas, push_delta)
         except RepeatStop as e:                 # 类脑四期 P0：复读早停，保留截断后的半句
             carried_text = e.partial or "".join(acc)
             repeat_trimmed = True
@@ -268,6 +294,22 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                 emit("skip", name=c["name"], args=c["args"])
                 continue
             seen.add(key)
+
+            # 参数校验（dfy_context.validate_args）：缺必填 / 类型不对 / 枚举不合法就不执行，
+            # 把可读的错误回填给模型让它改，而不是把错参数塞进工具实现里炸一条看不懂的异常。
+            _ok_a, _clean_a, _err_a = _check_args(c["name"], c["args"])
+            if not _ok_a:
+                _why_a = "；".join(str(x) for x in _err_a) or "参数不符合工具定义"
+                T.record_event(c["name"], c["args"], False, "agent", "invalid_args")
+                msgs.append(_tool_msg(c["name"],
+                                      "（参数校验没通过，这一步没有执行：%s。请对照该工具的参数定义改好后再调一次。）" % _why_a,
+                                      c["id"], args=c["args"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "参数校验失败：" + _why_a, "ms": 0, "ask": "invalid"})
+                emit("invalid", name=c["name"], args=c["args"], errors=list(_err_a))
+                continue
+            if _clean_a != c["args"]:
+                c["args"] = _clean_a
 
             allowed = True
             rule = ""
@@ -374,7 +416,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
         emit("request", step=i, messages=len(msgs))
         try:
-            raw = chat(msgs, tool_schemas)
+            raw = chat(_prep(msgs), tool_schemas)
         except Exception as e:
             # 非流式没有 partial，但调用方给的 chat 也可能抛 StreamBroken——
             # 同样按「错误名 + 原文」拼，别把类名换掉。
@@ -454,6 +496,22 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                 emit("skip", name=c["name"], args=c["args"])
                 continue
             seen.add(key)
+
+            # 参数校验（dfy_context.validate_args）：缺必填 / 类型不对 / 枚举不合法就不执行，
+            # 把可读的错误回填给模型让它改，而不是把错参数塞进工具实现里炸一条看不懂的异常。
+            _ok_a, _clean_a, _err_a = _check_args(c["name"], c["args"])
+            if not _ok_a:
+                _why_a = "；".join(str(x) for x in _err_a) or "参数不符合工具定义"
+                T.record_event(c["name"], c["args"], False, "agent", "invalid_args")
+                msgs.append(_tool_msg(c["name"],
+                                      "（参数校验没通过，这一步没有执行：%s。请对照该工具的参数定义改好后再调一次。）" % _why_a,
+                                      c["id"], args=c["args"]))
+                steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                              "content": "参数校验失败：" + _why_a, "ms": 0, "ask": "invalid"})
+                emit("invalid", name=c["name"], args=c["args"], errors=list(_err_a))
+                continue
+            if _clean_a != c["args"]:
+                c["args"] = _clean_a
 
             allowed = True
             rule = ""

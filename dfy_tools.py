@@ -784,8 +784,13 @@ def _call_host_tool(name, args):
     return "宿主报错：%s" % (r.get("error") or "未知错误")
 
 
-def _as_text(v):
-    """把各种返回值压成给模型看的字符串，并截断。"""
+def _as_text(v, name=""):
+    """把各种返回值压成给模型看的字符串，并截断。
+
+    超长结果不再白丢：全文走 dfy_context.save_artifact 落盘 data/artifacts/，
+    截断说明里带上路径，模型想看后续内容可以自己 read_file 去读。
+    （产物库关闭/异常时行为与旧版完全一致。）
+    """
     if v is None:
         return ""
     if isinstance(v, str):
@@ -805,7 +810,16 @@ def _as_text(v):
             s = str(v)
     s = s.strip()
     if len(s) > MAX_RESULT_CHARS:
-        s = s[:MAX_RESULT_CHARS] + "\n…（已截断，共 %d 字）" % len(s)
+        _total = len(s)
+        _note = ""
+        try:
+            import dfy_context as _CTX
+            _a = _CTX.save_artifact(name or "tool", s)
+            if _a.get("path"):
+                _note = "；全文已存 %s ，可用 read_file 读取" % _a["path"]
+        except Exception:
+            _note = ""
+        s = s[:MAX_RESULT_CHARS] + "\n…（已截断，共 %d 字%s）" % (_total, _note)
     return s
 
 
@@ -907,7 +921,7 @@ def execute(name, args, impls=None, cancel=None, source="agent", timeout=None):
                         "content": "（%s 超过 %s 秒没返回，已放弃等待）" % (t["label"], tmo)}
         else:
             raw = fn(args)
-        out = _as_text(raw)
+        out = _as_text(raw, name=name)
         if pol_hints and out:
             out = "\n".join(pol_hints) + "\n" + out
         ms = int((time.time() - t0) * 1000)
