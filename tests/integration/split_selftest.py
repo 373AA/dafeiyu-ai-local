@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""阶段 2a 主程序瘦身自检：dfy_tool_impls 抽离后的名称/签名/行为与兼容导入。
+"""阶段 2a/2b 主程序瘦身自检：dfy_tool_impls 与非执行 API 五模块抽离后的名称/签名/行为与兼容导入。
 
 跑法： G:\\dafeiyu_v2\\venv\\Scripts\\python.exe tests\\integration\\split_selftest.py
 不启动主程序（主程序有单实例锁与 GUI），对 大肥鱼AI.py 只做 AST/文本检查。
@@ -51,6 +51,42 @@ EXPOSED = ["web_search", "read_file", "read_image", "run_python", "dshwork_open_
            "take_screenshot", "read_clipboard", "write_clipboard", "open_folder", "list_dir",
            "screen_size", "mouse_click", "type_text", "press_key"]
 
+STAGE2B_GROUPS = {
+    "dfy_settings_api": [
+        "_MODEL_CAPS", "_proxy_alive", "_settings_file", "_avatar_file",
+        "save_avatar", "save_setting", "load_setting",
+        "sampling_get", "sampling_save", "set_ctx_size", "get_ctx_size",
+        "cloud_config_get", "cloud_fetch_models", "cloud_probe_model", "cloud_config_save",
+        "api_cfg_get", "api_cfg_save", "api_cfg_test", "cloud_test", "model_caps",
+    ],
+    "dfy_voice_api": [
+        "VOICE_CALL_URL", "_voice_profile", "_legacy_engine", "tts_speak", "_voice_log",
+        "voice_status", "voice_stop", "voice_warm",
+        "voice_profile_list", "voice_profile_save", "voice_profile_delete", "voice_profile_activate",
+        "_voice_call_health", "voice_call_status", "voice_call_ensure", "voice_call_open",
+        "_tavern_voice_profile", "_tavern_tts",
+    ],
+    "dfy_update_api": [
+        "_git", "_repo_dir", "_UPDATE_STATE", "_UPDATE_LOCK", "_UPDATE_TTL", "_AUTO_INTERVAL",
+        "_update_source", "_ensure_update_remote", "_git_dirty_count", "_update_snapshot",
+        "check_update", "update_status", "do_update", "auto_update_loop",
+    ],
+    "dfy_create_api": [
+        "_create_guard", "create_info", "create_t2i", "create_list",
+        "create_image", "create_thumbs", "create_open",
+    ],
+    "dfy_market_api": [
+        "_MARKET_PRIMED", "_market_mod", "market_status", "market_categories",
+        "market_search", "market_install",
+        "_ENGINE_BOOT", "_engine_boot_mod", "engine_status", "engine_install",
+        "_push_engine_event", "_auto_engine_bootstrap",
+        "plugin_list", "plugin_set_enabled",
+        "_PLUGIN_DIR", "_PLUGIN_ID_RE", "_PLUGIN_CONTRACT", "_plugin_dir",
+        "_strip_code_fence", "plugin_forge_prompt", "plugin_forge_generate",
+        "_forge_check", "plugin_forge_save",
+    ],
+}
+
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
 main_tree = ast.parse(main_src)
 main_defs = {n.name for n in main_tree.body if isinstance(n, ast.FunctionDef)}
@@ -100,8 +136,43 @@ try:
     for token in ("read_file", "list_dir", "web_search", "run_python", "shot_for_model", "open_folder"):
         ck("C2 _agent_impls still wires " + token, token in agent_impls_src)
 
-    for keep in ("shot_for_model", "_vl_describe", "model_caps", "load_setting", "attach_pick", "attach_probe", "attach_read"):
+    for keep in ("shot_for_model", "_vl_describe", "attach_pick", "attach_probe", "attach_read"):
         ck("C3 host-dependent helper stays in main: " + keep, keep in main_defs)
+
+    # ================= C4. 阶段 2b 非执行 API 五模块 =================
+    stage2b_mods = {}
+    for modname, names in STAGE2B_GROUPS.items():
+        try:
+            m = __import__(modname)
+            stage2b_mods[modname] = m
+            miss = [n for n in names if not hasattr(m, n)]
+            ck("C4 %s exports all moved symbols" % modname, not miss, miss)
+        except Exception as e:
+            ck("C4 %s imports" % modname, False, repr(e))
+    main_imported_2b = set()
+    main_top_names = set()
+    for n in main_tree.body:
+        if isinstance(n, ast.ImportFrom) and n.module in STAGE2B_GROUPS:
+            main_imported_2b.update(a.name for a in n.names)
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+            main_top_names.add(n.name)
+        elif isinstance(n, ast.Assign):
+            for tg in n.targets:
+                if isinstance(tg, ast.Name):
+                    main_top_names.add(tg.id)
+    all_2b = {nm for names in STAGE2B_GROUPS.values() for nm in names}
+    miss_imp = sorted(all_2b - main_imported_2b)
+    ck("C4 main compat-imports every stage2b symbol", not miss_imp, miss_imp)
+    still_2b = sorted(all_2b & main_top_names)
+    ck("C4 moved stage2b symbols no longer defined in 大肥鱼AI.py", not still_2b, still_2b)
+    for token in ("_market_api._ui_push = _ui_push",
+                  "_market_api._ollama_chat_once = _ollama_chat_once",
+                  "_market_api.PLUGIN_MANIFEST = PLUGIN_MANIFEST"):
+        ck("C4 market runtime hook present: " + token, token in main_src)
+    miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
+                                  "check_update", "market_install", "plugin_forge_generate")
+                      if n not in expose_chunk]
+    ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
     # ================= D. 行为回归（照原样） =================
     ck("D1 cache_dir points to temp DFY_CACHE_DIR",

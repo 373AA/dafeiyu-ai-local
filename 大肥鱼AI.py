@@ -101,6 +101,52 @@ from dfy_tool_impls import (
     screen_size, mouse_click, type_text, press_key, read_clipboard, write_clipboard,
 )
 
+# ===== 阶段 2b：非执行 API 按域拆分（兼容导入，原命名空间保持不变）=====
+from dfy_settings_api import (
+    _MODEL_CAPS, _proxy_alive, _settings_file, _avatar_file,
+    save_avatar, save_setting, load_setting,
+    sampling_get, sampling_save, set_ctx_size, get_ctx_size,
+    cloud_config_get, cloud_fetch_models, cloud_probe_model, cloud_config_save,
+    api_cfg_get, api_cfg_save, api_cfg_test, cloud_test, model_caps,
+)
+from dfy_voice_api import (
+    VOICE_CALL_URL, _voice_profile, _legacy_engine, tts_speak, _voice_log,
+    voice_status, voice_stop, voice_warm,
+    voice_profile_list, voice_profile_save, voice_profile_delete, voice_profile_activate,
+    _voice_call_health, voice_call_status, voice_call_ensure, voice_call_open,
+    _tavern_voice_profile, _tavern_tts,
+)
+from dfy_update_api import (
+    _git, _repo_dir, _UPDATE_STATE, _UPDATE_LOCK, _UPDATE_TTL, _AUTO_INTERVAL,
+    _update_source, _ensure_update_remote, _git_dirty_count, _update_snapshot,
+    check_update, update_status, do_update, auto_update_loop,
+)
+from dfy_create_api import (
+    _create, _create_guard, create_info, create_t2i, create_list,
+    create_image, create_thumbs, create_open,
+)
+import dfy_market_api as _market_api
+import dfy_settings_api as _settings_api
+import dfy_update_api as _update_api
+from dfy_market_api import (
+    _MARKET_PRIMED, _market_mod, market_status, market_categories,
+    market_search, market_install,
+    _ENGINE_BOOT, _engine_boot_mod, engine_status, engine_install,
+    _push_engine_event, _auto_engine_bootstrap,
+    plugin_list, plugin_set_enabled,
+    _PLUGIN_DIR, _PLUGIN_ID_RE, _PLUGIN_CONTRACT, _plugin_dir,
+    _strip_code_fence, plugin_forge_prompt, plugin_forge_generate,
+    _forge_check, plugin_forge_save,
+)
+# 保持搬迁前的基准目录口径：新模块与主程序同目录时等价，打包 exe 时也以主程序 base 为准
+try:
+    _settings_api.base = base
+    _update_api.base = base
+    _PLUGIN_DIR = os.path.join(base, "plugins")
+    _market_api._PLUGIN_DIR = _PLUGIN_DIR
+except Exception:
+    pass
+
 # ===== 打包 exe 模式：ds图片 是临时解压目录（退出即删），可写文件全部改放 data 目录 =====
 FROZEN = getattr(sys, "frozen", False)
 DATA_DIR = _paths.ensure(_paths.data_dir())
@@ -117,14 +163,7 @@ if FROZEN:
     except Exception:
         pass
 
-def _settings_file():
-    # exe 模式写 data\settings.json（与 Qt 版共用）；源码模式维持原路径
-    return (os.path.join(DATA_DIR, "settings.json") if FROZEN
-            else os.path.join(base, "ds图片", "settings.json"))
 
-def _avatar_file():
-    return (os.path.join(DATA_DIR, "user_avatar.jpg") if FROZEN
-            else os.path.join(base, "ds图片", "user_avatar.jpg"))
 
 # ===== 崩溃日志：pythonw 没有控制台，把 traceback 落盘，方便排查闪退 =====
 try:
@@ -1380,286 +1419,38 @@ def extract_url(url):
     except Exception as e:
         return {"title": "抓取失败", "text": str(e)}
 
-def _voice_profile(persona=None):
-    """解析当前该用的音色档案；档案模块异常或无档案时返回 None（退回旧 voice_engine）。
-    林离的合成设备读设置 voice_sovits_device（cuda/cpu），支持设置页实时切换。"""
-    try:
-        import dfy_voice_profiles as vp
-        # 设置页「朗读音色」下拉手动选了内置音色（晓伊/Kurena）：优先于档案，不改写任何档案
-        try:
-            builtin = (load_setting("voice_builtin_pick") or "").strip().lower()
-        except Exception:
-            builtin = ""
-        if builtin in ("edge", "kurena"):
-            p = vp.normalize({
-                "id": "",
-                "name": "晓伊（在线）" if builtin == "edge" else "Kurena（自训 RVC）",
-                "persona": "none",
-                "engine": builtin,
-                "note": "设置页手动选择",
-            })
-            try:  # 沿用当前档案里存的 edge / kurena 细项（音色名、音高、索引率等）
-                base = vp.resolve(None)
-                if base:
-                    p["edge"] = dict(base.get("edge") or p["edge"])
-                    p["kurena"] = dict(base.get("kurena") or p["kurena"])
-            except Exception:
-                pass
-            return p
-        prof = vp.resolve(persona)
-        if prof and str(prof.get("engine") or "").lower() == "sovits":
-            try:
-                dev = (load_setting("voice_sovits_device") or "cuda").strip().lower()
-            except Exception:
-                dev = "cuda"
-            if dev not in ("cuda", "cpu"):
-                dev = "cuda"
-            prof.setdefault("sovits", {})["device"] = dev
-        return prof
-    except Exception:
-        return None
 
 
-def _legacy_engine():
-    try:
-        return (load_setting("voice_engine") or "edge").strip().lower()
-    except Exception:
-        return "edge"
 
 
-def tts_speak(text, persona=None, profile=None):
-    """朗读一句话。音色优先按「当前/人设绑定档案」，没有再退回旧 voice_engine：
-    - sovits：GPT-SoVITS 原声（本机 api 进程，首句约 20 秒、之后 2~3 秒）
-    - kurena：自训 Kiriziki Kurena 2.0（RVC 变声，常驻进程，首句约 20 秒、之后 2~3 秒）
-    - edge  ：微软在线音色（免费、不用显卡）
-    本地引擎出任何问题都自动退回 edge —— 念不出来比念得不像更难受。
-    profile：调用方直接指定的档案 dict（酒馆能力网关按扩展选的音色传入），优先于 persona。"""
-    prof = profile if profile else _voice_profile(persona)
-    engine = prof["engine"] if prof else _legacy_engine()
-    edge_voice = prof["edge"]["voice"] if prof else "zh-CN-XiaoxiaoNeural"
-    # 语音情绪：按这句话的语气轻微调语速/音高（幅度很小，失败就按原样念）
-    emo = {"emotion": "calm", "label": ""}
-    try:
-        import dfy_emotion
-        emo = dfy_emotion.analyze(text)
-    except Exception:
-        dfy_emotion = None
-    if engine == "sovits":
-        try:
-            import dfy_sovits
-            over = {}
-            if dfy_emotion is not None:
-                base_sp = float((prof.get("sovits") or {}).get("speed_factor") or 1.0)
-                over["speed_factor"], emo = dfy_emotion.speed_for(text, base=base_sp)
-            r = dfy_sovits.say(text, profile=prof, **over)
-            if r and not r.startswith("["):
-                return r
-            _voice_log("sovits 失败，退回 edge：" + str(r))
-        except Exception as e:
-            _voice_log("sovits 异常，退回 edge：" + str(e))
-    elif engine == "kurena":
-        try:
-            import dfy_voice
-            params = dict(prof["kurena"]) if prof else {}
-            r = dfy_voice.say(text, **params)
-            if r and not r.startswith("["):
-                return r
-            _voice_log("kurena 失败，退回 edge：" + str(r))
-        except Exception as e:
-            _voice_log("kurena 异常，退回 edge：" + str(e))
-    try:
-        import edge_tts
-        out_path = os.path.join(cache_dir, "tts_" + str(int(time.time())) + ".mp3")
-        rate, pitch = "+0%", "+0Hz"
-        if dfy_emotion is not None:
-            try:
-                rate, pitch, emo = dfy_emotion.edge_params(text)
-            except Exception:
-                pass
-        async def _gen():
-            communicate = edge_tts.Communicate(text, edge_voice, rate=rate, pitch=pitch)
-            await communicate.save(out_path)
-        import asyncio
-        asyncio.run(_gen())
-        return out_path
-    except ImportError:
-        return "[需要安装edge-tts: pip install edge-tts]"
-    except Exception as e:
-        try:
-            import traceback as _tb
-            _voice_log("edge 异常：\n" + _tb.format_exc())
-        except Exception:
-            pass
-        return "[语音失败: " + str(e) + "]"
 
 
-def _voice_log(msg):
-    try:
-        with open(os.path.join(cache_dir, "_voice.log"), "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
-    except Exception:
-        pass
 
 
-def voice_status(persona=None):
-    """给设置面板看的：档案/引擎能不能用、现在在不在显存里。"""
-    try:
-        prof = _voice_profile(persona)
-        engine = prof["engine"] if prof else _legacy_engine()
-        if engine == "sovits":
-            import dfy_sovits
-            st = dfy_sovits.status(profile=prof)
-            st["available"] = dfy_sovits.available(profile=prof)
-            st["engine"] = engine
-            st["profile"] = (prof or {}).get("name", "")
-            return st
-        if engine == "kurena":
-            import dfy_voice
-            st = dfy_voice.status()
-            st["available"] = dfy_voice.available()
-            st["engine"] = engine
-            st["profile"] = (prof or {}).get("name", "")
-            return st
-        return {"engine": "edge", "available": True, "ready": True,
-                "voice": (prof["edge"]["voice"] if prof and prof.get("edge") else "zh-CN-XiaoxiaoNeural"),
-                "profile": (prof or {}).get("name", "")}
-    except Exception as e:
-        return {"available": False, "ready": False, "error": str(e), "engine": "edge"}
 
 
-def voice_stop():
-    """立刻把本地引擎从显存里请出去（打游戏前想腾显卡就点这个）。两档本地引擎都清掉。"""
-    s1 = s2 = {"ok": False, "stopped": False}
-    try:
-        import dfy_sovits
-        s1 = dfy_sovits.stop()
-    except Exception:
-        pass
-    try:
-        import dfy_voice
-        s2 = dfy_voice.stop()
-    except Exception:
-        pass
-    return {"ok": bool(s1.get("ok") or s2.get("ok")),
-            "stopped": bool(s1.get("stopped") or s2.get("stopped"))}
 
 
-def voice_warm(persona=None):
-    """预热：把模型先载进显存，之后第一句就是 2~3 秒（约 20 秒一次）。"""
-    try:
-        prof = _voice_profile(persona)
-        engine = prof["engine"] if prof else _legacy_engine()
-        if engine == "sovits":
-            import dfy_sovits
-            return {"ok": bool(dfy_sovits.warm(profile=prof))}
-        if engine == "edge":
-            return {"ok": True}
-        import dfy_voice
-        return {"ok": bool(dfy_voice.warm())}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
 # ---------------------------------------------------------------- 音色档案 CRUD
-def voice_profile_list():
-    import dfy_voice_profiles as vp
-    profs = vp.list_profiles()
-    try:
-        builtin = (load_setting("voice_builtin_pick") or "").strip().lower()
-    except Exception:
-        builtin = ""
-    if builtin not in ("edge", "kurena"):
-        builtin = ""
-    return {"active": vp.active_id(), "builtin": builtin,
-            "personas": vp.PERSONAS,
-            "engines": vp.ENGINES,
-            "profiles": [dict(p, summary=vp.summary(p)) for p in profs]}
 
 
-def voice_profile_save(profile):
-    import dfy_voice_profiles as vp
-    return vp.save(profile or {})
 
 
-def voice_profile_delete(pid):
-    import dfy_voice_profiles as vp
-    return vp.delete(pid)
 
 
-def voice_profile_activate(pid):
-    import dfy_voice_profiles as vp
-    r = vp.activate(pid)
-    if r.get("ok"):
-        try:  # 选了具体档案就取消内置音色覆盖
-            save_setting("voice_builtin_pick", "")
-        except Exception:
-            pass
-    return r
 
 
 # ---------------------------------------------------------------- 实时语音通话（voice_call 独立服务，19400）
-VOICE_CALL_URL = "http://127.0.0.1:19400/"
 
 
-def _voice_call_health(timeout=1.5):
-    """探 19400/health；必须绕开系统代理（127.0.0.1 走代理会误判没起）。"""
-    try:
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with op.open("http://127.0.0.1:19400/health", timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8", "ignore"))
-    except Exception:
-        return None
 
 
-def voice_call_status():
-    h = _voice_call_health()
-    return {"ok": bool(h), "running": bool(h), "url": VOICE_CALL_URL, "health": h or {}}
 
 
-def voice_call_ensure():
-    """确保实时语音服务（19400）在跑；只拉起服务，不打开浏览器。
-
-    主界面内嵌语音通话浮层、以及「按住说话」都先调这个。"""
-    try:
-        h = _voice_call_health()
-        if not h:
-            ps1 = os.path.join(os.path.dirname(DATA_DIR), "start-voice-call.ps1")
-            if not os.path.isfile(ps1):
-                return {"ok": False, "error": "找不到启动脚本：" + ps1}
-            flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-            subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden",
-                 "-ExecutionPolicy", "Bypass", "-File", ps1],
-                creationflags=flags, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            t0 = time.time()
-            while time.time() - t0 < 45:
-                time.sleep(0.5)
-                h = _voice_call_health()
-                if h:
-                    break
-        if not h:
-            return {"ok": False, "error": "语音服务 45 秒内没起来，看 G:\\dafeiyu_v2\\data\\voice_call\\server.log.err"}
-        return {"ok": True, "url": VOICE_CALL_URL, "ws": "ws://127.0.0.1:19400/ws",
-                "tts": h.get("tts"), "device": h.get("device"), "profile": h.get("profile")}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
-def voice_call_open():
-    """在系统浏览器打开实时语音通话（备用入口；应用内浮层走 voice_call_ensure）。"""
-    try:
-        import webbrowser
-        r = voice_call_ensure()
-        if not r.get("ok"):
-            return r
-        try:
-            webbrowser.open(VOICE_CALL_URL)
-        except Exception:
-            pass
-        return r
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
 def gen_title(first_msg, model=None):
@@ -1735,109 +1526,16 @@ def open_external_url(url):
     except Exception as e:
         return str(e)
 
-def save_avatar(b64, filename):
-    """Save base64 image to user_avatar.jpg"""
-    try:
-        import base64
-        data = base64.b64decode(b64)
-        if len(data) > 5*1024*1024:
-            return "[error: file too large]"
-        dest = _avatar_file()
-        with open(dest, "wb") as f:
-            f.write(data)
-        if FROZEN:
-            # exe 模式：同步写一份到解压目录，让网页端预览立即生效
-            try:
-                with open(os.path.join(base, "ds图片", "user_avatar.jpg"), "wb") as f2:
-                    f2.write(data)
-            except Exception:
-                pass
-        return dest
-    except Exception as e:
-        return "[error: " + str(e) + "]"
 
 
-def save_setting(key, value):
-    try:
-        import json
-        sp = _settings_file()
-        data = {}
-        if os.path.exists(sp):
-            # utf-8-sig：文件被记事本/PowerShell 写过就可能带 BOM，用 utf-8 读会直接抛错
-            try:
-                raw = open(sp, encoding='utf-8-sig').read()
-                data = json.JSONDecoder().raw_decode(raw.lstrip())[0]
-            except Exception:
-                data = {}      # 文件已经坏了就别在坏数据上继续写，整份重建
-        data[key] = value
-        # 先写同目录临时文件再 os.replace：主程序/网页端/桌宠/QQ 桥接是四个独立进程，
-        # 直接往原文件 dump 会被并发写撕成"半截尾部重复"的坏 JSON（已经真实踩到过一次，
-        # 结果模型悄悄退回默认、语音开关读成空值显示"语音关"）。
-        tmp = sp + ".tmp"
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(tmp, sp)
-        return "ok"
-    except Exception as e:
-        return str(e)
-
-def load_setting(key):
-    try:
-        sp = _settings_file()
-        if os.path.exists(sp):
-            import json
-            # 兼容带 BOM 的文件，否则 json 解析会失败、所有设置读出来都是空
-            try:
-                data = json.load(open(sp, encoding='utf-8-sig'))
-            except Exception:
-                # 文件被写坏（并发写撕出重复尾巴）时，取最前面那段完整 JSON，别让所有设置一起变空
-                raw = open(sp, encoding='utf-8-sig').read()
-                data = json.JSONDecoder().raw_decode(raw.lstrip())[0]
-            return data.get(key, "")
-        return ""
-    except:
-        return ""
-
-def sampling_get():
-    """四档采样温度（设置页读）。work 给 11437 中转用，其余三个给前端提示词模块用。"""
-    try:
-        import dfy_sampling_proxy as _sp
-        return {"ok": True, "cfg": _sp.load_all(), "path": _sp._cfg_path()}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
-def sampling_save(cfg):
-    """写 sampling.json。改完即时对下一次请求生效（中转每次现读）。"""
-    try:
-        import dfy_sampling_proxy as _sp
-        d = cfg if isinstance(cfg, dict) else {}
-        return _sp.save_all(d)
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
-def set_ctx_size(n):
-    """前端"上下文用量"面板的拨杆：设置上下文窗口大小。
-
-    同时做两件事：
-      1. 写 settings.json（ctx_size）——重启后仍然保留；
-      2. 运行时 apply_ctx() 改 llm_params.NUM_CTX——主对话和所有插件立刻统一生效，
-         不用重启，也不会因为主对话/插件 num_ctx 不一致让 Ollama 反复重载模型。
-    """
-    import llm_params as _lp
-    val = _lp.apply_ctx(n)
-    try:
-        save_setting("ctx_size", val)
-    except Exception:
-        pass
-    return {"ok": True, "ctx": val}
 
 
-def get_ctx_size():
-    """读当前生效的上下文窗口大小。"""
-    import llm_params as _lp
-    return {"ok": True, "ctx": _lp.current_ctx()}
+
+
 
 
 # ============ QQ 桥接（实现已搬到 dfy_qq_usecases.py）============
@@ -1875,157 +1573,27 @@ _qq_mod.bind(load_setting=load_setting, save_setting=save_setting,
 # ---------------- DSH 插件市场（独立弹窗） ----------------
 
 # ---------------- 插件中心内嵌市场（同一份 DSH 官方目录） ----------------
-_MARKET_PRIMED = {"done": False}
 
 
-def _market_mod():
-    import dfy_market
-    if not _MARKET_PRIMED["done"]:
-        # 首次进来先在后台把目录拉一遍，界面立刻有东西看
-        _MARKET_PRIMED["done"] = True
-        try:
-            dfy_market.prime_async()
-        except Exception:
-            pass
-    return dfy_market
 
 
-def market_status():
-    try:
-        m = _market_mod()
-        out = m.status()
-        try:
-            out["installed"] = list(m.installed().values())
-        except Exception:
-            out["installed"] = []
-        return out
-    except Exception as e:
-        return {"ok": False, "total": 0, "error": str(e)}
 
 
-def market_categories():
-    try:
-        return _market_mod().categories()
-    except Exception:
-        return []
 
 
-def market_search(q="", category="all", page=0, size=40, sort="stars"):
-    """在官方目录里本地过滤（毫秒级），不打网络。"""
-    try:
-        def _i(v, d):
-            try:
-                return int(float(str(v)))
-            except Exception:
-                return d
-        cat = "" if str(category) in ("", "all", "None") else str(category)
-        return _market_mod().search(str(q or ""), cat, _i(page, 0),
-                                    min(200, max(1, _i(size, 40))), str(sort or "stars"))
-    except Exception as e:
-        return {"ok": False, "total": 0, "rows": [], "error": str(e)}
 
 
-def market_install(spec=""):
-    """装进 DSH 的 profile，装完两边都算已安装。"""
-    try:
-        if not str(spec).strip():
-            return {"ok": False, "error": "没给包名"}
-        return _market_mod().install(str(spec).strip())
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
 
 
 # ---------------- 内置引擎：首次启动下载 ----------------
 # 引擎不跟安装包一起走（381.7 MB / 1076.8 MB 解压后），第一次用时才下。
 # 状态放进程级字典，前端轮询 engine_status() 拿进度，不阻塞主线程。
-_ENGINE_BOOT = {
-    "state": "idle",        # idle / running / done / error
-    "phase": "",
-    "percent": 0.0,
-    "bytes_done": 0,
-    "bytes_total": 0,
-    "error": "",
-    "version": "",
-}
 
 
-def _engine_boot_mod():
-    import dfy_engine_bootstrap as eb
-    return eb
 
 
-def engine_status():
-    """引擎是否就绪 + 下载进度。前端每 1–2 秒轮询一次即可。"""
-    try:
-        eb = _engine_boot_mod()
-        installed = eb.is_engine_installed()
-        out = {"ok": True, "installed": installed}
-        out.update({k: _ENGINE_BOOT.get(k) for k in
-                    ("state", "phase", "percent", "bytes_done", "bytes_total", "error")})
-        if installed:
-            try:
-                out["version"] = eb.EngineBootstrap(eb.default_data_root()).installed_version()
-            except Exception:
-                out["version"] = ""
-        else:
-            try:
-                out["manifest_url"] = (eb.EngineBootstrap(
-                    eb.default_data_root()).manifest_url or "")[:300]
-            except Exception:
-                out["manifest_url"] = ""
-        return out
-    except Exception as e:
-        return {"ok": False, "error": str(e), "installed": False}
 
 
-def engine_install():
-    """手动/自动触发下载。重复调用是安全的，已经在跑就直接返回。"""
-    try:
-        eb = _engine_boot_mod()
-        if eb.is_engine_installed():
-            return {"ok": True, "already": True}
-        if _ENGINE_BOOT.get("state") == "running":
-            return {"ok": True, "running": True}
-
-        def _prog(phase, **kw):
-            _ENGINE_BOOT["phase"] = phase
-            if kw.get("percent") is not None:
-                _ENGINE_BOOT["percent"] = round(float(kw["percent"]), 1)
-            if kw.get("bytes_done"):
-                _ENGINE_BOOT["bytes_done"] = int(kw["bytes_done"])
-            if kw.get("bytes_total"):
-                _ENGINE_BOOT["bytes_total"] = int(kw["bytes_total"])
-            if phase == "error":
-                _ENGINE_BOOT["error"] = str(kw.get("error") or "")
-                _ENGINE_BOOT["state"] = "error"
-            elif phase == "done":
-                _ENGINE_BOOT["state"] = "done"
-                _ENGINE_BOOT["percent"] = 100.0
-
-        def _done(ok, r):
-            r = r or {}
-            if ok:
-                _ENGINE_BOOT["state"] = "done"
-                _ENGINE_BOOT["percent"] = 100.0
-                _ENGINE_BOOT["version"] = str(r.get("version") or "")
-                _push_engine_event("done", _ENGINE_BOOT["version"])
-            else:
-                _ENGINE_BOOT["state"] = "error"
-                _ENGINE_BOOT["error"] = str(r.get("error") or "未知错误")
-                _push_engine_event("error", _ENGINE_BOOT["error"])
-
-        _ENGINE_BOOT["state"] = "running"
-        _ENGINE_BOOT["phase"] = "checking"
-        _ENGINE_BOOT["percent"] = 0.0
-        _ENGINE_BOOT["error"] = ""
-        bp = eb.EngineBootstrap(eb.default_data_root(), progress=_prog)
-        bp.ensure_async(on_done=_done)
-        _push_engine_event("start", "")
-        return {"ok": True, "started": True}
-    except Exception as e:
-        _ENGINE_BOOT["state"] = "error"
-        _ENGINE_BOOT["error"] = str(e)
-        return {"ok": False, "error": str(e)}
 
 
 # ===== 界面事件推送出口（2026-12-13）=====
@@ -2067,38 +1635,19 @@ def _ui_push(channel, js):
     return ex(js)
 
 
-def _push_engine_event(kind, detail=""):
-    """把引擎状态变化推给前端；前端没挂回调也不影响。"""
-    payload = json.dumps({"kind": kind, "detail": str(detail)[:200]},
-                         ensure_ascii=False)
-    _ui_push("engine",
-             "(function(p){try{if(window.__dfyEngineEvent)window.__dfyEngineEvent(p);}catch(e){}})(%s)"
-             % payload)
+# 阶段 2b：dfy_market_api 的市场/引擎/插件函数运行期需要主程序的推送与日志函数；
+# 函数体保持搬运原样，只在全局注入同名引用（调用发生时均已定义）。
+try:
+    _market_api._ui_push = _ui_push
+    _market_api._ollama_chat_once = _ollama_chat_once
+    _market_api._net_log = _net_log
+    _market_api._log_api_err = _log_api_err
+except Exception:
+    pass
 
 
-def _auto_engine_bootstrap():
-    """启动后自动补引擎。
 
-    只在「没装 + 配了下载源」时自动跑，避免没配源时每台机器都弹错误。
-    延迟 3 秒，让主界面先起来。
-    """
-    def worker():
-        time.sleep(3)
-        try:
-            eb = _engine_boot_mod()
-            if eb.is_engine_installed():
-                return
-            bp = eb.EngineBootstrap(eb.default_data_root())
-            if not bp.manifest_url:
-                _push_engine_event("no_source", "")
-                return
-            engine_install()
-        except Exception as e:
-            _push_engine_event("error", str(e))
 
-    t = threading.Thread(target=worker, name="dfy-engine-auto", daemon=True)
-    t.start()
-    return t
 
 
 # 空间配置键：后端正本是 dfy_qzone.CFG_KEYS，这里只放兜底副本。
@@ -3009,178 +2558,31 @@ def get_time_brief():
     except Exception:
         return ""
 
-_MODEL_CAPS = {}
-
-def _git(*args, timeout=40):
-    """跑一条 git 命令（不弹黑窗）。返回 (返回码, 输出)。"""
-    try:
-        flags = 0
-        if os.name == "nt":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        p = subprocess.run(["git", "-C", _repo_dir()] + list(args),
-                           capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace", creationflags=flags)
-        return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
-    except Exception as e:
-        return -1, str(e)
 
 
-def _repo_dir():
-    """仓库目录。优先用模块级 base（应用里一定有），兜底再算 __file__。"""
-    try:
-        return base
-    except NameError:
-        return os.path.dirname(os.path.abspath(__file__))
+
 
 
 # ---------------------------------------------------------------- Git 自动更新
-_UPDATE_STATE = {"checked": 0, "behind": 0, "log": "", "error": "",
-                 "local": "", "remote": "", "busy": False}
-_UPDATE_LOCK = threading.Lock()
-_UPDATE_TTL = 300          # 5 分钟内复用上次结果，避免频繁 fetch
-_AUTO_INTERVAL = 1800      # 后台每 30 分钟复查一次
 
 
-def _update_source():
-    """更新源仓库。读 <数据目录>/update_source.json，不写死在代码里：
-        {"repo": "https://github.com/你/仓库.git", "branch": "master"}
-    repo 留空就沿用 git 里现有的 origin。"""
-    p = os.path.join(DATA_DIR, "update_source.json")
-    cfg = {"repo": "", "branch": "master"}
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            d = json.load(f) or {}
-        for k in ("repo", "branch"):
-            if isinstance(d.get(k), str):
-                cfg[k] = d[k].strip()
-    except Exception:
-        pass
-    return cfg
 
 
-def _ensure_update_remote():
-    """把 origin 对齐到配置里的仓库，再说 fetch / 比较。"""
-    repo = (_update_source().get("repo") or "").strip()
-    if not repo:
-        return
-    rc, cur = _git("remote", "get-url", "origin", timeout=15)
-    if rc != 0:
-        _git("remote", "add", "origin", repo, timeout=15)
-    elif repo not in (cur or ""):
-        _git("remote", "set-url", "origin", repo, timeout=15)
 
 
-def _git_dirty_count():
-    """已跟踪文件的改动数；未跟踪文件（聊天记录/workspace）不算，免得天天假报警。"""
-    rc, out = _git("status", "--porcelain", "--untracked-files=no", timeout=20)
-    if rc != 0:
-        return -1
-    return len([ln for ln in out.splitlines() if ln.strip()])
 
 
-def _update_snapshot(cached=False):
-    with _UPDATE_LOCK:
-        s = dict(_UPDATE_STATE)
-    s.pop("busy", None)
-    s["ok"] = not bool(s.get("error"))
-    s["cached"] = bool(cached)
-    s["dirty"] = _git_dirty_count()
-    s["auto"] = (str(load_setting("autoUpdate") or "") == "1")
-    return s
 
 
-def check_update(force=False):
-    """检查 Git 有无新提交：只 fetch，不改工作区。后台与手动按钮共用。"""
-    import time as _t
-    now = _t.time()
-    with _UPDATE_LOCK:
-        if _UPDATE_STATE["busy"]:
-            return _update_snapshot(cached=True)
-        if (not force and _UPDATE_STATE["checked"]
-                and now - _UPDATE_STATE["checked"] < _UPDATE_TTL):
-            return _update_snapshot(cached=True)
-        _UPDATE_STATE["busy"] = True
-    try:
-        _ensure_update_remote()
-        _br = (_update_source().get("branch") or "master").strip() or "master"
-        rc, out = _git("fetch", "--quiet", "origin", timeout=45)
-        if rc != 0:
-            with _UPDATE_LOCK:
-                _UPDATE_STATE.update({"checked": now,
-                                      "error": "拉取失败（网络？）: " + out[-180:]})
-            return _update_snapshot()
-        rc2, cnt = _git("rev-list", "--count", "HEAD..origin/" + _br)
-        if rc2 != 0:
-            with _UPDATE_LOCK:
-                _UPDATE_STATE.update({"checked": now,
-                                      "error": "读不到远端分支: " + (cnt or "")[-180:]})
-            return _update_snapshot()
-        try:
-            n = int((cnt or "0").split()[0])
-        except Exception:
-            n = 0
-        log = _git("log", "--oneline", "HEAD..origin/" + _br, "-8")[1] if n else ""
-        local = _git("rev-parse", "--short", "HEAD")[1].strip()
-        remote = _git("rev-parse", "--short", "origin/" + _br)[1].strip()
-        with _UPDATE_LOCK:
-            _UPDATE_STATE.update({"checked": now, "behind": n, "log": log,
-                                  "error": "", "local": local, "remote": remote})
-        return _update_snapshot()
-    finally:
-        with _UPDATE_LOCK:
-            _UPDATE_STATE["busy"] = False
 
 
-def update_status():
-    """前端启动时读缓存状态，不触发网络请求。"""
-    return _update_snapshot(cached=True)
 
 
-def do_update():
-    """快进到 Git 最新。工作区有未提交改动时拒绝，绝不覆盖本地代码。"""
-    dirty = _git_dirty_count()
-    if dirty != 0:
-        tip = ("本地有 %d 处未提交改动，已跳过更新（不会覆盖你的代码）。\n" % dirty
-               if dirty > 0 else "读不到工作区状态，已跳过更新。\n")
-        return {"ok": False, "out": tip + "请先提交或撤销改动，再点更新。"}
-    _br = (_update_source().get("branch") or "master").strip() or "master"
-    rc, out = _git("pull", "--ff-only", "origin", _br, timeout=150)
-    if rc == 0:
-        import time as _t
-        with _UPDATE_LOCK:
-            _UPDATE_STATE.update({"behind": 0, "log": "", "checked": _t.time()})
-    return {"ok": rc == 0, "out": out[-600:]}
 
 
-def auto_update_loop():
-    """后台：启动后延迟检查，之后每 30 分钟复查；自动安装仅在工作区干净时发生。"""
-    import time as _t
-    _t.sleep(10)
-    while True:
-        try:
-            if str(load_setting("autoCheck") or "1") != "0":
-                r = check_update(force=True)
-                if (r.get("ok") and r.get("behind", 0) > 0
-                        and str(load_setting("autoUpdate") or "") == "1"
-                        and r.get("dirty") == 0):
-                    do_update()
-        except Exception:
-            pass
-        _t.sleep(_AUTO_INTERVAL)
 
 
 # ---------------------------------------------------------------- 云端模型
-def _proxy_alive():
-    import socket
-    s = socket.socket()
-    s.settimeout(0.6)
-    try:
-        s.connect(("127.0.0.1", 11435))
-        return True
-    except Exception:
-        return False
-    finally:
-        s.close()
 
 
 def _proxy_script_path():
@@ -3216,307 +2618,22 @@ def _ensure_proxy():
     return _proxy_alive()
 
 
-def cloud_config_get():
-    c = api_base.config()
-    c["api_key"] = "*" * 8 if c.get("api_key") else ""   # 不回显完整 key
-    c["base"] = api_base.base()
-    c["proxy_alive"] = _proxy_alive()
-    c["models"] = api_base.cloud_models(c)
-    c["mode"] = api_base.active_mode(c)
-    c["local"] = api_base.local_block(c)
-    # 本地实际档位与全局设置对齐：启动器切到哪一档（8090 /health 的 served），
-    # 就把 local_model 落盘成同一档，设置页/主对话/工作模式/下次冷启动都按它走。
-    try:
-        _served = str(c["local"].get("served") or "").strip()
-        _old_lm = str(c.get("local_model") or "").strip()
-        _known = any(str(m.get("id") or "") == _served for m in (c.get("models") or [])
-                     if isinstance(m, dict))
-        if _served and _served != _old_lm and _known:
-            api_base.save_config({"local_model": _served})
-            c["local_model"] = _served
-    except Exception:
-        pass
-    c["cloud"] = api_base.cloud_block(c)
-    # 本地块 key 不回显全文（占位即可，界面只读端点/模型）
-    if c["local"].get("key"):
-        c["local"]["key"] = "*" * 8
-    return c
 
 
-def cloud_fetch_models(base_url="", api_key=""):
-    """问厂商"这个 Key 能用哪些模型"。
-
-    智谱是 /api/paas/v4/models，OpenAI 兼容那批是 /v1/models，形状一样。
-    Key 可以从参数传（用户填了还没保存），也可以留空用配置里存着的。
-    """
-    base = (base_url or "").strip().rstrip("/")
-    key = (api_key or "").strip()
-    if not base:
-        base = (api_base.config().get("base_url") or "").strip().rstrip("/")
-    if not key:
-        key = (api_base.config().get("api_key") or "").strip()
-    if not base:
-        return {"ok": False, "msg": "没填接口地址"}
-
-    root = base
-    for suffix in ("/chat/completions", "/completions"):
-        if root.endswith(suffix):
-            root = root[:-len(suffix)]
-            break
-    if not root.rstrip("/").split("/")[-1].startswith("v"):
-        root += "/v1"
-    url = root + "/models"
-
-    headers = {"Accept": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    # 出公网这一跳：国内 API 直连，走配置里的代理就带上
-    px = (api_base.config().get("proxy") or "").strip()
-    if px:
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": px, "https": px}))
-    else:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with opener.open(req, timeout=25) as r:
-            data = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        try:
-            body = e.read().decode("utf-8", errors="replace")
-            j = json.loads(body)
-            err = j.get("error") or {}
-            msg = "%s %s" % (err.get("code"), err.get("message"))
-        except Exception:
-            msg = str(e)
-        return {"ok": False, "msg": "厂商返回 %s：%s" % (e.code, msg[:200]), "url": url}
-    except Exception as e:
-        return {"ok": False, "msg": str(e)[:200], "url": url}
-
-    items = []
-    for it in (data.get("data") or []):
-        if isinstance(it, dict):
-            mid = str(it.get("id") or "").strip()
-            if mid:
-                items.append(mid)
-    # 厂商的 /models 接口常常不列免费模型（智谱实测 12 个里一个免费的都没有），
-    # 所以必须并上内置的免费目录，否则用户永远看不到那批模型。
-    free = api_base.free_models_for(base)
-    have = set(items)
-    for f in free:
-        if f["id"] not in have:
-            items.append(f["id"])
-    items = sorted(set(items))
-    # 每个模型的"出厂猜测"：上下文窗口 / 单次输出上限。
-    # 厂商的 /models 只给 id，前端拿到清单后总得给每个新模型填一套默认值，
-    # 否则用户得一个一个查窗口——DSH 的模型目录就是这么把元数据带出去的。
-    hints = {mid: api_base.model_hints(mid) for mid in items}
-    return {"ok": True, "url": url, "models": items, "count": len(items),
-            "hints": hints, "free": [f for f in free]}
 
 
-def cloud_probe_model(model, base_url="", api_key="", proxy=""):
-    """实测一个云端模型支持哪些能力（文本 / 思考链 / 看图 / 工具调用）。
-
-    "增模型"以前要用户自己勾「看图/思考链」，勾错了厂商直接 400。
-    这里真打三次极小请求来判定，判定结果回填到模型条目，前端显示"实测"徽标。
-    """
-    model = str(model or "").strip()
-    if not model:
-        return {"ok": False, "msg": "先填模型 id 再探测"}
-    try:
-        import cloud_proxy
-        return cloud_proxy.probe_model(model, base_url, api_key, proxy)
-    except Exception as e:
-        return {"ok": False, "msg": "探测失败：%s" % str(e)[:200], "model": model}
 
 
-def cloud_config_save(cfg_json):
-    """设置页保存。开启云端时自动启动代理，关闭时不必停（无害，纯透传）。"""
-    try:
-        c = json.loads(cfg_json) if isinstance(cfg_json, str) else dict(cfg_json or {})
-    except Exception as e:
-        return {"ok": False, "msg": "配置格式不对：%s" % e}
-    if c.get("api_key") == "*" * 8:
-        c.pop("api_key")           # 页面没改 key
-    # 嵌套 local 块拍平到顶层（端点 / 本地模型 / 本地 key）
-    lb = c.get("local")
-    if isinstance(lb, dict):
-        if str(lb.get("endpoint") or "").strip():
-            c["llamacpp_url"] = str(lb["endpoint"]).strip()
-        if str(lb.get("model") or "").strip():
-            c["local_model"] = str(lb["model"]).strip()
-        if str(lb.get("key") or "").strip() and lb["key"] != "*" * 8:
-            c["local_key"] = str(lb["key"]).strip()
-    saved = api_base.save_config(c)
-    # 云端直连厂家，不再依赖 11435 那层翻译；这里只报告"代理不再需要"，不再自动拉起。
-    alive = True
-    return {"ok": True, "enabled": saved.get("enabled"),
-            "mode": api_base.active_mode(saved),
-            "base": api_base.base(), "proxy_alive": alive,
-            "msg": ("已开启云端（直连，不需要 11435）" if api_base.active_mode(saved) == "cloud"
-                    else "已开启本地模型")
-            if saved.get("enabled") else "已关闭，恢复纯本地"}
 
 
-def api_cfg_get():
-    """用户端 API 记忆（百炼：改写 / 向量 / 看图共用一份 key）。
-
-    存 <DFY_DATA_DIR>/api_config.json，不跟源码走——重装、换目录都不用重填。
-    key 只回显头尾，界面不拿到全文。
-    """
-    try:
-        import dfy_apicfg
-        return dfy_apicfg.masked()
-    except Exception as e:
-        return {"has_key": False, "error": str(e)}
 
 
-def api_cfg_save(cfg_json):
-    """设置页保存。空 key 视为「不修改」，不会把已存的抹掉。"""
-    try:
-        d = json.loads(cfg_json) if isinstance(cfg_json, str) else dict(cfg_json or {})
-    except Exception as e:
-        return {"ok": False, "msg": "配置格式不对：%s" % e}
-    try:
-        import dfy_apicfg
-        dfy_apicfg.save(d)
-        return {"ok": True, "cfg": dfy_apicfg.masked()}
-    except Exception as e:
-        return {"ok": False, "msg": str(e)}
 
 
-def api_cfg_test():
-    """测试这一份 key 是否真的能用：问 /models，顺手看三个模型在不在清单里。"""
-    try:
-        import dfy_apicfg
-        k = dfy_apicfg.key()
-        base = dfy_apicfg.base_url()
-        c = dfy_apicfg.get()
-    except Exception as e:
-        return {"ok": False, "msg": str(e)}
-    if not k:
-        return {"ok": False, "msg": "还没存 key"}
-    req = urllib.request.Request(base + "/models",
-                                 headers={"Authorization": "Bearer " + k})
-    try:
-        d = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "ignore"))
-    except urllib.error.HTTPError as e:
-        return {"ok": False, "msg": "厂商返回 %s（key 或地址不对）" % e.code}
-    except Exception as e:
-        return {"ok": False, "msg": str(e)[:200]}
-    ids = [str(x.get("id") or "") for x in (d.get("data") or []) if isinstance(x, dict)]
-    text_m = c.get("text_model")
-    vis_m = c.get("vision_model")
-    emb_m = c.get("embed_model")
-    ok_map = {}
-    for w in (text_m, vis_m):
-        if w:
-            ok_map[w] = w in ids
-    # 向量模型一般不列在 /models 里（实测 text-embedding-v4 就不在），
-    # 查清单会误判「不可用」。这里真打一次 1 条向量，几毫秒，比查清单准。
-    if emb_m:
-        try:
-            _b = json.dumps({"model": emb_m, "input": ["ping"]}).encode("utf-8")
-            _r = urllib.request.Request(
-                base + "/embeddings", _b,
-                {"Content-Type": "application/json", "Authorization": "Bearer " + k})
-            _d = json.loads(urllib.request.urlopen(_r, timeout=15).read().decode("utf-8", "ignore"))
-            ok_map[emb_m] = bool(_d.get("data"))
-        except Exception:
-            ok_map[emb_m] = False
-    return {"ok": True, "count": len(ids), "models_ok": ok_map, "base": base}
 
 
-def cloud_test():
-    """从前端点「测试连接」：按当前主模型模式走完整链路发一句 hi。
-
-    cloud → 代理转发云端；local → 代理把请求翻成 OpenAI 协议打到本机端点（8090）。
-    """
-    c = api_base.config()
-    mode = api_base.active_mode(c)
-    am = api_base.active_main(c)
-    if mode == "local":
-        h = api_base.local_health(c, timeout=2.0)
-        if h is None:
-            return {"ok": False, "msg": "本地服务 %s 没有响应。请先在「AI启动器」的 Basalt 页启动对应档位（端口 8090）。"
-                    % api_base.llamacpp_url(c)}
-        if h.get("loading") and not h.get("loaded"):
-            pct = h.get("percent")
-            return {"ok": False, "msg": "本地模型还在加载%s，等几秒再点测试。"
-                    % (("（%s%%）" % pct) if pct is not None else "")}
-        if not h.get("loaded"):
-            return {"ok": False, "msg": "Basalt 服务已启动，但模型尚未加载完成。"}
-        served = str(h.get("model") or "").strip()
-        if served:
-            am["model"] = served
-    am["model"] = api_base.normalize_model(am.get("model"), c) or am.get("model")
-    if not am.get("model"):
-        return {"ok": False, "msg": "当前模式还没选模型"}
-    body = llm_params.payload(am["model"],
-                              [{"role": "user", "content": "hi"}],
-                              stream=False, num_predict=8)
-    try:
-        if am["mode"] == "local" and api_base.local_backend(c) == "llamacpp" \
-                and api_base.is_basalt_model(am["model"], c):
-            _u = api_base.llamacpp_url(c).rstrip("/") + "/chat/completions"
-        else:
-            _u = api_base.chat_target(am["model"], c)[0]
-        msg = _dfy_llm.chat_once(_u, body, timeout=120, opener=api_base.opener()) or {}
-        reply = msg.get("content", "") or msg.get("thinking", "")
-        return {"ok": True, "reply": reply[:120], "model": am["model"], "mode": am["mode"]}
-    except urllib.error.HTTPError as e:
-        # 上游已经把错误翻成人话的，直接从响应体里取，别只显示 "HTTP Error 502"
-        try:
-            j = json.loads(e.read().decode("utf-8", errors="replace"))
-            msg = j.get("error") or str(e)
-        except Exception:
-            msg = str(e)
-        return {"ok": False, "msg": str(msg)[:400]}
-    except Exception as e:
-        import socket as _sock
-        import http.client as _hc
-        tx = str(e)
-        low = tx.lower()
-        if isinstance(e, (_sock.timeout, TimeoutError)) or "timed out" in low:
-            msg = ("本地模型 120 秒内没有返回（可能正在长生成或排队）。"
-                   "稍后再试；如果一直不动，到 AI 启动器点「停止 Basalt」后重新拉起当前档位清空队列。"
-                   if am["mode"] == "local" else tx[:300])
-        elif am["mode"] == "local" and (isinstance(e, (_hc.RemoteDisconnected, ConnectionResetError, BrokenPipeError))
-                                        or "remote end closed" in low or "connection aborted" in low
-                                        or "10061" in low or "积极拒绝" in tx):
-            msg = ("本机 Basalt 断开了连接（服务可能卡死或正在重启）。"
-                   "请到 AI 启动器点「停止 Basalt」，再点当前档位重新拉起后重试。")
-        else:
-            msg = tx[:300]
-        return {"ok": False, "msg": msg}
 
 
-def model_caps(model=None):
-    """查这个模型到底支不支持思考链——以 Ollama /api/show 返回的 capabilities 为准。
-
-    为什么不靠名字猜：qwen3-vl、gpt-oss、deepseek-v3.1 这些新模型的命名跟不上正则，
-    而猜错的后果很硬——给不支持的模型传 think=true，Ollama 直接 400，整轮对话发不出去。
-    「不支持」也不代表不能用深度思考：那时只是没有独立的思考链，靠提示词约束。
-    """
-    try:
-        m = str(model or "").strip()
-        if not m:
-            return {"ok": False, "error": "没指定模型"}
-        if m in _MODEL_CAPS:
-            return _MODEL_CAPS[m]
-        req = urllib.request.Request(
-            api_base.url("/api/show"),
-            json.dumps({"model": m}).encode("utf-8"),
-            {"Content-Type": "application/json"})
-        d = json.loads(urllib.request.urlopen(req, timeout=10).read().decode("utf-8"))
-        caps = d.get("capabilities") or []
-        out = {"ok": True, "model": m, "caps": caps,
-               "thinking": "thinking" in caps, "vision": "vision" in caps}
-        _MODEL_CAPS[m] = out
-        return out
-    except Exception as e:
-        return {"ok": False, "error": repr(e)}
 
 def get_env():
     """返回本机环境信息，供主对话注入，让AI知道IP、机器名、系统、桌面路径等。"""
@@ -3816,282 +2933,34 @@ try:
     # 让内嵌 QQ 桥接也能用同一条事件通道推消息到前端
     _qq_mod._QQ_PUSH["fn"] = _push_event
     PLUGIN_APIS, PLUGIN_MANIFEST = _plugins.load_plugins(_pctx)
+    try:
+        _market_api.PLUGIN_MANIFEST = PLUGIN_MANIFEST
+    except Exception:
+        pass
 except Exception as _e:
     try:
         _log_api_err(lambda: None, _e)
     except Exception:
         pass
 
-def plugin_list():
-    """给前端显示已装插件清单。
 
-    以前这里只返回 plugins/*.py 的 Python 插件，市场装的 DSH 插件
-    （node_modules 里的 npm 包）永远进不来，用户会以为"装了没同步"。
-    现在把两边合成一份，用 kind 区分：Python 插件没有 kind，DSH 插件 kind='dsh'。
-    """
-    out = list(PLUGIN_MANIFEST)
-    try:
-        import dfy_market as _mk
-        rows = _mk.installed() or {}
-        for name, v in rows.items():
-            # 工作区（dfysdk）里的插件没有宿主名单，enabled 字段就是「已挂载」，
-            # 所以两处任一为真都算开着，否则市场装完会显示「已关」。
-            on = bool(v.get("host_enabled") or v.get("enabled"))
-            loaded = bool(v.get("loaded"))
-            err = (v.get("load_error") or "").strip()
-            present = bool(v.get("present"))
-            if not present:
-                note = ("包目录丢了（package.json 里还记着），点一下重新安装就能修好"
-                        if on else "包目录丢了，重新安装后才会生效")
-            elif on and not loaded:
-                note = err[:160] or "已启用但宿主没加载起来"
-            elif on:
-                note = ""
-            else:
-                note = "未加入宿主加载名单，打开开关后重启生效"
-            out.append({
-                "id": "dsh:" + name,
-                "pkg": name,
-                "name": name,
-                "icon": "🐋",
-                "version": v.get("version") or "",
-                "enabled": on,
-                # 目录都没了肯定算异常；没启用不算异常；启用了却加载失败才算
-                "ok": bool(present) and (loaded if on else True),
-                "present": present,
-                "note": note,
-                "kind": "dsh",
-                "desc": (v.get("description") or "")[:160],
-                "apis": [],
-            })
-    except Exception as e:
-        try:
-            _log_api_err(lambda: None, e)
-        except Exception:
-            pass
-    return out
-
-def plugin_set_enabled(pid, on):
-    """前端开关插件：写 data/plugins.json，重启后生效。
-
-    只改开关文件，不动正在跑的插件——中途卸载插件容易把它起的线程弄成孤儿，
-    让用户重启一次最省心。
-    """
-    import json as _json
-    pid = str(pid or "").strip()
-    if not pid:
-        return {"ok": False, "error": "缺插件 id"}
-    want = bool(on)
-    path = os.path.join(DATA_DIR, "plugins.json")
-    sw = {}
-    try:
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                sw = _json.load(f) or {}
-    except Exception:
-        sw = {}
-    sw[pid] = want
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            _json.dump(sw, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-    return {"ok": True, "id": pid, "enabled": want, "restart": True,
-            "note": "已%s，重启大肥鱼后生效" % ("开启" if want else "关闭")}
 
 # ===== 自己给自己写插件 =====
 # 模型按插件契约生成一个 plugins/<id>.py，先 py_compile 验一遍再落盘，
 # 落盘即写 plugins.json 打开开关；插件线程在重启后才真正起（同 plugin_set_enabled 的取舍）。
-_PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
-_PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-
-_PLUGIN_CONTRACT = """你在大肥鱼AI里写一个插件。大肥鱼的插件就是 plugins 目录下一个 .py 文件，契约如下：
-
-文件头必须有这四个模块级常量：
-PLUGIN_ID = "英文小写下划线 id"
-NAME = "中文名字"
-ICON = "一个 emoji"
-VERSION = "1.0.0"
-
-必须提供 setup(ctx)：模块被加载时调用一次，里面挂线程必须用 daemon=True，别阻塞主线程。
-可选提供 apis()：返回 {函数名: 函数}，这些函数会直接挂到前端 window.pywebview.api 上，前端可以 await 调用，参数和返回值都要能 JSON 序列化。
-可选提供 shutdown()：停插件时清理。
-可选提供 on_event(event, data)：接收主程序广播的事件。
-
-ctx 能用的东西：
-ctx.plugin_data(PLUGIN_ID, "data.json")  → 该插件专属数据文件路径（在 data/plugins/<id>/ 下，别写别的地方）
-ctx.log(msg)                            → 写日志到缓存目录 _plugins.log
-ctx.chat(text)                          → 让大肥鱼本体回一句话（会带上人格和记忆）
-ctx.ollama_chat(messages, model=None)   → 直接调本地模型，返回文本
-ctx.get_model()                         → 当前模型名
-
-硬约束：
-1. 只用一个文件，不要新增依赖包；只能用 Python 标准库 + 项目里已有的 requests/urllib。
-2. 禁止访问 C 盘任何路径、禁止写注册表、禁止弹窗、禁止 subprocess 起 GUI。
-3. 所有网络请求必须 try/except 兜住，异常只 log 不抛。
-4. 不要 import 大肥鱼主程序的模块，只能通过 ctx 拿能力。
-5. 只输出一个 ```python 代码块，不要解释。"""
 
 
-def _plugin_dir():
-    d = _PLUGIN_DIR
-    if not os.path.isdir(d):
-        try:
-            alt = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "plugins")
-            if os.path.isdir(alt):
-                return alt
-        except Exception:
-            pass
-    return d
 
 
-def _strip_code_fence(text):
-    """模型爱在代码外面包 ```，剥掉围栏并截到第一个 PLUGIN_ID 开始。"""
-    t = text or ""
-    if "```" in t:
-        parts = t.split("```")
-        # 取最长的那个围栏块
-        blocks = [p for p in parts if "PLUGIN_ID" in p]
-        if blocks:
-            t = max(blocks, key=len)
-        else:
-            t = parts[1] if len(parts) > 1 else t
-    if t.lower().startswith("python"):
-        t = t[6:]
-    idx = t.find("PLUGIN_ID")
-    if idx > 0:
-        t = t[idx:]
-    return t.strip() + "\n"
 
 
-def plugin_forge_prompt():
-    """前端展示用：告诉用户模型会按什么规矩写。"""
-    return {"ok": True, "contract": _PLUGIN_CONTRACT,
-            "note": "生成后先编译校验，通过才写进 plugins 目录"}
 
 
-def plugin_forge_generate(desc, model=None):
-    """让模型照插件契约写一个插件，只返回代码，不落盘。"""
-    desc = (desc or "").strip()
-    if not desc:
-        return {"ok": False, "error": "先说清楚这个插件要干什么"}
-    if len(desc) > 2000:
-        desc = desc[:2000]
-    mdl = (model or load_setting("model") or "qwen3:8b")
-    msgs = [
-        {"role": "system", "content": _PLUGIN_CONTRACT},
-        {"role": "user", "content": "我要一个这样的插件：%s\n\n直接给完整代码。" % desc},
-    ]
-    try:
-        raw = _ollama_chat_once(msgs, mdl, timeout=120, num_predict=1400)
-    except Exception as e:
-        return {"ok": False, "error": "模型没写出来：%s" % e}
-    code = _strip_code_fence(raw)
-    if "PLUGIN_ID" not in code or "def setup" not in code:
-        return {"ok": False, "error": "模型这次没按插件契约写（缺 PLUGIN_ID 或 setup），再试一次",
-                "raw": code[:400]}
-    pid = ""
-    m = re.search(r'PLUGIN_ID\s*=\s*["\']([^"\']+)["\']', code)
-    if m:
-        pid = m.group(1).strip()
-    name = ""
-    m2 = re.search(r'NAME\s*=\s*["\']([^"\']+)["\']', code)
-    if m2:
-        name = m2.group(1).strip()
-    # 先做语法体检，省得把坏文件写进插件目录
-    ok, err = _forge_check(pid, code)
-    if not ok:
-        return {"ok": False, "error": err, "code": code, "id": pid}
-    return {"ok": True, "code": code, "id": pid, "name": name or pid, "model": mdl}
 
 
-def _forge_check(pid, code):
-    """id 合法 + 能编译 + 能在独立子进程里真加载一次。
-
-    最后这步是照 DSH 的 forge 做法搬过来的：插件代码在子进程里 exec_module 一遍，
-    缺 PLUGIN_ID/setup 或者一 import 就炸的，绝不会进主进程、也不会写进 plugins 目录。
-    """
-    if not pid or not _PLUGIN_ID_RE.match(pid):
-        return False, "PLUGIN_ID 只能用英文小写字母开头 + 小写字母/数字/下划线（2-32 位）"
-    import py_compile
-    import tempfile
-    import subprocess
-    tmp = None
-    try:
-        fd, tmp = tempfile.mkstemp(suffix=".py", prefix="dfyforge_")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(code)
-        py_compile.compile(tmp, doraise=True, cfile=tmp + "c")
-        probe = (
-            "import importlib.util,sys\n"
-            "spec=importlib.util.spec_from_file_location('dfy_probe',sys.argv[1])\n"
-            "m=importlib.util.module_from_spec(spec)\n"
-            "spec.loader.exec_module(m)\n"
-            "assert getattr(m,'PLUGIN_ID',None),'no PLUGIN_ID'\n"
-            "assert getattr(m,'NAME',None),'no NAME'\n"
-            "assert callable(getattr(m,'setup',None)),'no setup'\n"
-            "print('ok')\n"
-        )
-        r = subprocess.run([sys.executable, "-c", probe, tmp],
-                           capture_output=True, text=True, timeout=25)
-        if not (r.returncode == 0 and "ok" in (r.stdout or "")):
-            tail = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()
-            return False, "代码能编译但加载不起来：" + (tail[-1] if tail else "未知错误")
-        return True, ""
-    except Exception as e:
-        return False, "代码体检没过：%s" % e
-    finally:
-        for p in (tmp, (tmp + "c") if tmp else None):
-            try:
-                if p and os.path.exists(p):
-                    os.remove(p)
-            except Exception:
-                pass
 
 
-def plugin_forge_save(code, pid=None):
-    """把模型写好的插件落盘 + 打开开关。"""
-    code = _strip_code_fence(code or "")
-    if not code:
-        return {"ok": False, "error": "代码是空的"}
-    m = re.search(r'PLUGIN_ID\s*=\s*["\']([^"\']+)["\']', code)
-    real_id = (pid or (m.group(1) if m else "")).strip()
-    if not real_id and m is None:
-        return {"ok": False, "error": "代码里没有 PLUGIN_ID"}
-    ok, err = _forge_check(real_id, code)
-    if not ok:
-        return {"ok": False, "error": err}
-    d = _plugin_dir()
-    try:
-        os.makedirs(d, exist_ok=True)
-    except Exception as e:
-        return {"ok": False, "error": "插件目录建不了：%s" % e}
-    path = os.path.join(d, real_id + ".py")
-    if not os.path.abspath(path).startswith(os.path.abspath(d) + os.sep):
-        return {"ok": False, "error": "插件 id 不合法"}
-    try:
-        # 覆盖前留一份旧版，免得手滑把已有插件写坏
-        if os.path.exists(path):
-            bak = path + ".bak"
-            try:
-                import shutil as _sh
-                _sh.copy2(path, bak)
-            except Exception:
-                pass
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(code)
-    except Exception as e:
-        return {"ok": False, "error": "写文件失败：%s" % e}
-    try:
-        plugin_set_enabled(real_id, True)
-    except Exception:
-        pass
-    try:
-        _net_log("插件生成：%s → %s" % (real_id, path))
-    except Exception:
-        pass
-    return {"ok": True, "id": real_id, "path": path, "restart": True,
-            "note": "已写进 plugins 目录并打开开关，重启大肥鱼后它就上岗"}
+
 
 
 # ===== 自检回传通道（仅 DFY_SELFTEST=1 时暴露给前端）=====
@@ -4166,63 +3035,20 @@ def dsh_ui_stop():
 
 
 # ===== AI 创作（豆包式一级入口：说一句出图）=====
-try:
-    import dfy_create as _create
-except Exception as _e:
-    _create = None
-    try:
-        sys.stderr.write("[create] import failed: %r\n" % (_e,))
-    except Exception:
-        pass
 
 
-def _create_guard():
-    if _create is None:
-        return {"ok": False, "error": "dfy_create 模块没加载"}
-    return None
 
 
-def create_info():
-    g = _create_guard()
-    if g:
-        return g
-    return _create.info()
 
 
-def create_t2i(prompt, ratio="1:1", model="turbo", n=1):
-    g = _create_guard()
-    if g:
-        return g
-    return _create.generate(str(prompt or ""), str(ratio or "1:1"),
-                            str(model or "turbo"), n)
 
 
-def create_list(limit=60):
-    g = _create_guard()
-    if g:
-        return g
-    return _create.listing(limit)
 
 
-def create_image(name):
-    g = _create_guard()
-    if g:
-        return g
-    return _create.image_b64(str(name or ""))
 
 
-def create_thumbs(limit=12):
-    g = _create_guard()
-    if g:
-        return g
-    return _create.thumbs(limit)
 
 
-def create_open():
-    g = _create_guard()
-    if g:
-        return g
-    return _create.open_dir()
 
 
 # ===== DSH 工作区（统一走常驻内核 dfysdk，0.3.0）=====
@@ -6988,68 +5814,8 @@ except Exception:
 # ===== 酒馆（SillyTavern）能力网关（11440）：酒馆本地扩展 dfy-tavern 调用 =====
 # 语音朗读（林离/晓伊/跟随大肥鱼）、音色列表、19400 语音通话拉起、主动搭话 speak_up 透传；
 # 自动追问走 11436 桥（见 dfy_tavern_api.py），不需要主程序注入。
-def _tavern_voice_profile(voice):
-    """扩展选的音色 → 音色档案 dict；返回 None 表示「跟随大肥鱼当前设置」。
-    voice: ''/auto/active=跟随；edge/晓伊=微软晓伊；olivia/林离/sovits=林离；
-           其余按档案 id 或名字子串匹配（如 raiden / 雷电将军）。"""
-    v = str(voice or "").strip()
-    if not v or v.lower() in ("auto", "active", "default", "跟随"):
-        return None
-    try:
-        import dfy_voice_profiles as vp
-    except Exception:
-        return None
-    low = v.lower()
-    if low in ("edge", "xiaoxiao") or v == "晓伊":
-        try:
-            p = vp.normalize({"id": "", "name": "晓伊（在线）", "persona": "none",
-                              "engine": "edge", "note": "酒馆扩展选择"})
-            try:
-                base = vp.resolve(None)
-                if base:
-                    p["edge"] = dict(base.get("edge") or p["edge"])
-            except Exception:
-                pass
-            p.setdefault("edge", {})["voice"] = "zh-CN-XiaoxiaoNeural"
-            return p
-        except Exception:
-            return None
-    alias = {"sovits": "olivia", "linli": "olivia", "林离": "olivia"}
-    pid = alias.get(low, v)
-    try:
-        p = vp.get(pid)
-        if p is None:
-            for q in vp.list_profiles():
-                qid = str(q.get("id") or "")
-                qname = str(q.get("name") or "")
-                if pid and (pid == qid or pid.lower() == qid.lower() or pid in qname):
-                    p = q
-                    break
-    except Exception:
-        p = None
-    if p is not None and str(p.get("engine") or "").lower() == "sovits":
-        try:
-            dev = (load_setting("voice_sovits_device") or "cuda").strip().lower()
-        except Exception:
-            dev = "cuda"
-        if dev not in ("cuda", "cpu"):
-            dev = "cuda"
-        p.setdefault("sovits", {})["device"] = dev
-    return p
 
 
-def _tavern_tts(text, voice=None):
-    """酒馆朗读：按扩展选的音色调 tts_speak；出错返回 "[...]"（与 tts_speak 契约一致）。"""
-    try:
-        prof = _tavern_voice_profile(voice)
-        return tts_speak(text, profile=prof)
-    except Exception as e:
-        try:
-            import traceback as _tb
-            _voice_log("[酒馆tts] voice=%r 异常：\n%s" % (voice, _tb.format_exc()))
-        except Exception:
-            pass
-        return "[语音失败: %s]" % (e,)
 
 
 def _boot_tavern_api():
