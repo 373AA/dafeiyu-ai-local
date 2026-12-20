@@ -40,7 +40,10 @@ _TOOLS_LOG = os.path.join(_LOG_DIR, "proxy-tools.log")
 _DBG_LOG = os.path.join(_LOG_DIR, "proxy-dbg.log")
 
 LOCAL = api_base.LOCAL_BASE
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 11435
+try:
+    PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 11435
+except (TypeError, ValueError):
+    PORT = 11435          # 被别的脚本 import 时 argv 可能是脚手架参数，不能当成端口
 
 CORS = {
     "Access-Control-Allow-Origin": "*",

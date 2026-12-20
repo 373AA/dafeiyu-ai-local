@@ -267,7 +267,8 @@ def c_chat():
     note = ""
     if port_open(11435) and not _PRE_PROXY:
         note = "（注：11435 是本次自检被自动拉起的）"
-    assert "8090" in u or wire != "openai", "本地模式没走直连：%s(%s)" % (u, wire)
+    if am.get("mode") == "local":
+        assert "8090" in u or wire != "openai", "本地模式没走直连：%s(%s)" % (u, wire)
     body = {"model": am["model"],
             "messages": [{"role": "user", "content": "只回两个字：在的"}],
             "stream": False,
