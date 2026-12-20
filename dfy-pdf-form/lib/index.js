@@ -3,7 +3,7 @@
  *
  * 为什么自写：插件市场里没有「填现成 PDF 表单」的现成件（dsh-office-to-pdf 只负责
  * 把 docx/pptx 导出成 PDF，不动 AcroForm）。随包 Python 又不带任何 PDF 库，
- * 所以 pypdf 单独装在 G:\dafeiyu\data\pdf-kit，用 PYTHONPATH 挂上去，
+ * 所以 pypdf 单独装在 G:\dafeiyu_v2\data\pdf-kit，用 PYTHONPATH 挂上去，
  * 不动随包 runtime 的 site-packages。
  *
  * 两个工具：
@@ -23,8 +23,8 @@ import { defineTool } from "@deepseek-ai/dsh-tools";
 export const name = "dfy-pdf-form";
 export const inject = ["tools"];
 
-const PYTHON = "G:\\dafeiyu\\data\\engine\\resources\\runtime\\primary-runtime\\dependencies\\python\\python.exe";
-const PDF_KIT = "G:\\dafeiyu\\data\\pdf-kit";
+const PYTHON = "G:\\dafeiyu_v2\\data\\engine\\resources\\runtime\\primary-runtime\\dependencies\\python\\python.exe";
+const PDF_KIT = "G:\\dafeiyu_v2\\data\\pdf-kit";
 // 脚本跟插件放一起（_sync_fork 会把 tools/dfy_pdf_form.py 拷进 lib/），
 // 这样换盘、换机只要 profile 在就能跑，不依赖仓库路径。
 const SCRIPT = fileURLToPath(new URL("./dfy_pdf_form.py", import.meta.url));

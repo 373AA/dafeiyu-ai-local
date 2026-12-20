@@ -21,10 +21,10 @@ import { dirname } from "node:path";
 export const name = "dfy-delete-guard";
 export const inject = ["tools"];
 
-const LOG = "G:\\dafeiyu\\cache\\delete-guard.log";
+const LOG = "G:\\dafeiyu_v2\\cache\\delete-guard.log";
 
 /** 回收站删除器。用绝对路径，不依赖子进程的 PATH 继承。 */
-const TRASH = "G:\\dafeiyu\\bin\\dfy-trash.cmd";
+const TRASH = "G:\\dafeiyu_v2\\bin\\dfy-trash.cmd";
 const trashCall = (p) => `& '${TRASH}' "${p}"`;
 
 /** 允许直接硬删的临时区。命中即放行。 */
