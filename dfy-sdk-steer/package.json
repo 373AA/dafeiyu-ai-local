@@ -2,6 +2,7 @@
   "name": "dfy-sdk-steer",
   "description": "DFY fork of @deepseek-ai/dsh-sdk-jsonrpc-server 0.3.0-rc.3 (+ session/steer, session/interrupt)",
   "version": "0.3.0-rc.3",
+  "dfyFork": "上游 0.3.0-rc.3 手改版（+session/steer、session/interrupt、maxTokensAsSuccess），见 FORK.md",
   "publishConfig": {
     "access": "public"
   },
