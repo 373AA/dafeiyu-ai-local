@@ -117,146 +117,10 @@ _BUNDLES = [
     "@deepseek-ai/dsh-sdk-app",
 ]
 
-_PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_profile() 生成。
-# 与 dfyheadless 同源（同一批插件、同一套本地 Basalt 模型路由），
-# 区别只在最后一块 bundle：dsh-sdk-app（stdio JSON-RPC 常驻）替代 dsh-headless（一次性）。
-- id: credentials
-  disabled: false
-
-- id: llm-pi-ai
-  config:
-    providers:
-__BASALT_PROVIDER__
-__CLOUD_PROVIDER__
-
-- id: agent-default-model
-  config:
-    provider: __DEFAULT_PROVIDER__
-    model: __DEFAULT_MODEL__
-
-# 工作区要能自由改文件（删临时文件、重写产物）。SDK 侧没有审批通道，
-# 默认 workspace-write 一旦升权就报 "requires approval" 直接失败，
-# 所以这里显式钉死 danger-full-access + 不审批，不依赖外部环境变量。
-- id: sandbox-policy
-  config:
-    mode: danger-full-access
-
-- id: approval
-  config:
-    policy: never
-
-# [v2 longtask] 上下文压缩阈值：内核默认 headroomTokens=65536 是按 256K 窗口设计的，
-# 云端 131K 窗口 / 32K 输出时阈值被压到只有 32K（系统提示+工具 schema 就占约 2 万），
-# 实测一条 58 步的任务触发 90 次压缩、吃掉约 990 秒，还反复报
-# "summary is not smaller than the shadowed content"。改成 4096 后阈值：
-# 云端 deepseek-flash≈94K、deepseek-v4-pro≈205K、本地 32K 档≈20K。
-- id: compaction-basic
-  config:
-    headroomTokens: 4096
-    compactionRetries: 1
-    maxOverflowRetries: 1
-
-# [v2] 工具注册表：云端 / 本地 128K 档仍用 PTC（完整工具集，上下文够）；
-# 本地 32K 档改用原生工具调用并停掉大 schema 插件（见 __LOCAL_TRIM__），
-# 否则 DSH 0.3.0 的 PTC tools:sdk 约 3.5 万 token，一轮就超过 32K。
-__TOOL_REGISTRY__
-
-# —— 工具瘦身：本机模型只有 32k 上下文，工具 schema 就要吃掉 2 万多 token，
-# 挂上技能就再没地方出字（turn/end 直接 max-tokens）。下面这些是工作模式用不上的
-# 一整套工具，逐个停掉，把上下文留给真正要干的活。要恢复哪一套，删掉对应 disabled 行。
-- id: tool-workflow      # PTC 工作流编排
-  disabled: true
-- id: workflow-ptc
-  disabled: true
-- id: tool-subagent        # 派子 agent：子任务在干净上下文里跑，只回一句结论 + 产物路径，
-  disabled: false          # 主 agent 的上下文就不会被中间过程撑爆（拆步 → 分别执行 → 合并）
-- id: tool-subagent-fork   # fork 会继承父对话历史，等于把上下文复制一份，32k 下不要
-  disabled: true
-- id: tool-subagent-control
-  disabled: true
-# [v2] 子代理并发：本地单推理槽=1（串行排队），云端不额外限制；分开配在 data\subagent_config.json
-__SUBAGENT_CONFIG__
-- id: tool-jobs            # 后台任务工具（job_*）
-  disabled: false
-# [v2 0.3.0] goal 能力（/goal、create_goal/update_goal、自动续轮）默认放开：
-# v2 主模型走云端 131k；若切回本地 32k 档再考虑关掉省上下文。
-- id: tool-goal            # 目标工具（create_goal / update_goal…）
-  disabled: false
-- id: goal
-  disabled: false
-- id: goal-round-driver
-  disabled: false
-- id: command-goal
-  disabled: false
-__LOCAL_TRIM__
-__WEB_PATCH__
-
-# 工作任务的行为规则（先规划/todo、产物落文件、工具偏好、删除走回收站）。
-# 正文在 dfy-work-rules.md，ensure_profile() 读入后内联到 personaSuffix。
-__DFY_WORK_RULES__
-
-# [v2 0.3.0] 官方 sdk-jsonrpc-server 只把 session/prompt 接到 followup，未暴露
-# session/steer、session/interrupt；停用官方 server，挂按 0.3.0 源码重 fork 的
-# dfy-sdk-steer（同源码 + 两个方法：steer 投 next-step 槽、interrupt 中止当前轮保留队列）。
-- id: sdk-jsonrpc-server
-  disabled: true
-
-- insert:
-    - id: dfy-sdk-steer
-      name: './dfy-sdk-steer/lib/index.js'
-      inject: [sdkAppStartup, loader]
-      config:
-        maxTokensAsSuccess: true
-    # 删除阈值判定：临时区可直接删，其余一律要求走 dfy-trash（回收站）。
-    - id: dfy-delete-guard
-      name: './dfy-delete-guard/lib/index.js'
-      inject: [tools]
-    # 需授权闸门：写/执行类工具回连主界面 11439 /api/tool/ask 统一弹授权，
-    # 高危动作即使 auto 策略也要用户确认；拒绝/不可达一律 fail closed。
-    - id: dfy-approval-guard
-      name: './dfy-approval-guard/lib/index.js'
-      inject: [tools]
-    # PDF 表单：市场里查过没有现成件（office-to-pdf 只导出不填表），随包 Python 也
-    # 不带任何 PDF 库，所以 pypdf 单独装在 G:/dafeiyu_v2/data/pdf-kit，插件侧用
-    # PYTHONPATH 挂上去，不动随包 runtime 的 site-packages。
-    - id: dfy-pdf-form
-      name: './dfy-pdf-form/lib/index.js'
-      inject: [tools]
-    # 工作内核主动记忆检索：注册只读 memory_search 工具，回连主程序 11439
-    # 只读端点翻长期记忆；不挂回 OV 全量 MCP（mcpEnabled 保持 false）。
-    - id: dfy-memory-search
-      name: './dfy-memory-search/lib/index.js'
-      inject: [tools]
-    # [v2] dsh-inner-browser-use 依赖 webServer 服务；不挂 host-webserver 会一直
-    # pending (waiting for service: webServer)。只开本机回环、随机端口，不对外。
-    - id: compat-webserver
-      name: '@deepseek-ai/dsh-host-webserver'
-      config:
-        host: 127.0.0.1
-        port: 0
-    # [v2 0.3.0] office 技能已由 0.3.0 sdk-app bundle 自带的 skill-office 提供，v2 移除重复行
-    - id: office-runtime
-      name: '@deepseek-ai/dsh-tool-workspace-dependencies'
-      config:
-        # 用正斜杠：这份 patch 会被 YAML 解析两次，反斜杠会被当成转义吃掉
-        source: 'G:/dafeiyu_v2/data/engine/resources/runtime/primary-runtime'
-"""
-
-# 公文格式插件自带 autoFormat: true，会把任何任务产出的 docx 都排一遍版。
-# 这跟合并/合同/报价单这类要保留原版式的文档冲突，所以在这里改成按需：
-# 只有用户说了“公文/公函/红头”或模型主动调 docx_format 才动手。
-_PATCH += """
-- id: docx-format
-  config:
-    autoFormat: false
-    globalNormalize: false
-    triggerKeywords: ['公文', '公文格式', '公函', '红头文件']
-    # 本机 Basalt 只有 32k 上下文，插件自带的那段排版规则约 3.5k 字，
-    # 一挂上去就把「装技能」这类任务顶到 max-tokens。规则由 dfy-work-rules.md
-    # 那侧一句话点明，工具 docx_format 照常可用。
-    prompt:
-      enabled: false
-"""
+# 内核常驻配置模板（外置）：改配置/加插件只动模板，不再在 Python 字符串里拼 YAML。
+# ensure_profile() 读入后替换占位符，写到 profiles/dfysdk/cordis.patch.yml。
+_PATCH_FILE = HERE / "dfy_cordis_patch.template.yml"
+_PATCH = _PATCH_FILE.read_text(encoding="utf-8")
 
 
 def _rules_yaml(tgt=None) -> str:
@@ -2450,3 +2314,142 @@ def _janitor() -> None:
 
 
 threading.Thread(target=_janitor, daemon=True, name="dfysdk-janitor").start()
+
+
+def _selftest():
+    """离线自检：模板加载 / 占位符替换无残留 / 各 YAML 生成器 / 工具指纹 / ensure_profile 落盘。
+    全部在临时目录里跑，不启内核、不改真实 dshhome 与 data。"""
+    import sys
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    chk("template file loaded", _PATCH_FILE.is_file() and _PATCH_FILE.name == "dfy_cordis_patch.template.yml"
+        and len(_PATCH) > 3000, (_PATCH_FILE, len(_PATCH)))
+    chk("template keeps placeholders", all(p in _PATCH for p in (
+        "__DFY_WORK_RULES__", "__SUBAGENT_CONFIG__", "__TOOL_REGISTRY__", "__LOCAL_TRIM__",
+        "__WEB_PATCH__", "__BASALT_PROVIDER__", "__CLOUD_PROVIDER__", "__DEFAULT_PROVIDER__", "__DEFAULT_MODEL__")))
+    chk("template contains core plugins", all(s in _PATCH for s in (
+        "compaction-basic", "headroomTokens: 4096", "dfy-approval-guard", "dfy-delete-guard",
+        "dfy-sdk-steer", "dfy-pdf-form", "dfy-memory-search", "sandbox-policy")))
+    chk("_yaml_str escapes quotes", _yaml_str('a"b') == '"a\\"b"', _yaml_str('a"b'))
+
+    local32 = {"provider": "basalt", "model": "qwen4-quality", "local": {"context": 32768, "max_tokens": 8192}}
+    local128 = {"provider": "basalt", "model": "qwen4-speed", "local": {"context": 131072, "max_tokens": 16384}}
+    cloud = {"provider": "cloud", "model": "deepseek-flash", "local": {"context": 32768}}
+    tr = _tool_registry_yaml(local32)
+    chk("tool registry local -> native", "tool-registry-native\n  disabled: false" in tr
+        and "tool-registry-ptc\n  disabled: true" in tr, tr)
+    tr = _tool_registry_yaml(cloud)
+    chk("tool registry cloud -> ptc", "tool-registry-native\n  disabled: true" in tr
+        and "tool-registry-ptc\n  disabled: false" in tr, tr)
+    chk("_local_compact 32k True / 128k False / cloud False",
+        _local_compact(local32) is True and _local_compact(local128) is False and _local_compact(cloud) is False)
+    trim = _local_tool_trim(local32)
+    chk("_local_tool_trim only local 32k", "- id: inner-browser-use" in trim and "- id: tool-schedule" in trim
+        and _local_tool_trim(local128) == "" and _local_tool_trim(cloud) == "", trim[:80])
+    chk("local notes only local 32k", "32K 档" in _local_tool_note(local32) and "32K 档" in _local_long_task_note(local32)
+        and _local_tool_note(local128) == "" and _local_long_task_note(cloud) == "")
+
+    c = _subagent_cfg(cloud)
+    chk("_subagent_cfg cloud unlimited", c["mode"] == "cloud" and c["max_active_subagents"] == _SUBAGENT_UNLIMITED
+        and "maxActiveSubagents: 99999" in _subagent_config_yaml(cloud), c)
+    c = _subagent_cfg(local32)
+    chk("_subagent_cfg local single slot", c["mode"] == "local" and c["max_active_subagents"] == 1
+        and "maxActiveSubagents: 1" in _subagent_config_yaml(local32), c)
+
+    cp = _cloud_provider_yaml({
+        "base_url": "https://api.deepseek.com/v1", "api_key": "k", "model": "deepseek-flash",
+        "wire": "openai", "models": [{"id": "deepseek-flash", "name": "Flash", "context": 131072, "max_tokens": 8192},
+                                      {"id": "local-x", "scope": "local"}]})
+    chk("_cloud_provider_yaml builds cloud block",
+        "      cloud:" in cp and "api: openai-completions" in cp
+        and 'baseURL: "https://api.deepseek.com/v1"' in cp and "defaultContextWindow: 131072" in cp
+        and '"deepseek-flash"' in cp and "local-x" not in cp, cp[:200])
+    chk("_cloud_provider_yaml skips non-openai/invalid",
+        _cloud_provider_yaml(dict(cloud, base_url="https://x", model="m", wire="anthropic")) == ""
+        and _cloud_provider_yaml({}) == "")
+    lp = _local_provider_yaml({"model": "qwen4-quality", "name": "Qwen4 本地", "context": 32768,
+                               "max_tokens": 8192, "vision": True})
+    chk("_local_provider_yaml builds basalt block",
+        "      basalt:" in lp and 'apiKeyEnv: BASALT_API_KEY' in lp and "contextWindow: 32768" in lp
+        and "supportsVision: true" in lp and "input: [text, image]" in lp, lp[:200])
+
+    chk("_norm_args sorts & drops description",
+        _norm_args({"b": 1, "a": 2, "description": "x"}) == '{"a":2,"b":1}'
+        and _norm_args('{"a":2,"b":1}') == '{"a":2,"b":1}', _norm_args({"b": 1, "a": 2, "description": "x"}))
+    chk("_call_fp stable & arg-sensitive",
+        _call_fp("read_file", {"a": 1, "b": 2}) == _call_fp("read_file", '{"b":2,"a":1}')
+        and _call_fp("read_file", {"a": 1}) != _call_fp("read_file", {"a": 2})
+        and _call_fp("read_file", {"a": 1}).startswith("read_file|"))
+
+    # ---- ensure_profile 在临时 DSH_HOME / DATA 下落盘 ----
+    tmp = tempfile.mkdtemp(prefix="dfysdk_selftest_")
+    env_keys = ("DFY_DATA_DIR", "DFY_DSH_HOME", "DFY_BIN_DIR", "DFY_SKILLS_DIR")
+    old_env = {k: os.environ.get(k) for k in env_keys}
+    g = globals()
+    gnames = ("DATA", "ROOT", "HIST", "DSH_HOME", "DSH_BIN", "PROFILE_DIR", "NM_DIR",
+              "PROFILE_PKG", "DSH_SKILLS", "SHARED_SKILLS")
+    saved_g = {k: g[k] for k in gnames}
+    try:
+        tdata = pathlib.Path(tmp) / "data"
+        tsh = pathlib.Path(tmp) / "dshhome"
+        os.environ["DFY_DATA_DIR"] = str(tdata)
+        os.environ["DFY_DSH_HOME"] = str(tsh)
+        os.environ["DFY_BIN_DIR"] = str(pathlib.Path(tmp) / "bin")
+        os.environ["DFY_SKILLS_DIR"] = str(pathlib.Path(tmp) / "noskills")
+        g.update({
+            "DATA": tdata, "ROOT": tdata / "dshwork", "HIST": tdata / "dshwork" / "sessions.jsonl",
+            "DSH_HOME": tsh, "DSH_BIN": tsh.parent / "node_modules" / "bin.js",
+            "PROFILE_DIR": tsh / "profiles" / PROFILE, "NM_DIR": tsh / "profiles" / PROFILE / "node_modules",
+            "PROFILE_PKG": tsh / "profiles" / PROFILE / "package.json",
+            "DSH_SKILLS": tsh / "skills", "SHARED_SKILLS": pathlib.Path(tmp) / "noskills",
+        })
+        res = ensure_profile()
+        chk("ensure_profile ok in temp home", bool(res.get("ok")) and res.get("dir") == str(PROFILE_DIR), res)
+        pf = PROFILE_DIR / "cordis.patch.yml"
+        txt = pf.read_text(encoding="utf-8") if pf.exists() else ""
+        chk("cordis.patch.yml written non-empty", len(txt) > 3000, len(txt))
+        leftover = re.findall(r"__[A-Z][A-Z0-9_]*__", txt)
+        chk("no placeholder left in cordis.patch.yml", not leftover, leftover[:5])
+        chk("rendered patch keeps key sections",
+            all(s in txt for s in ("headroomTokens: 4096", "mode: danger-full-access", "policy: never",
+                                   "id: dfy-approval-guard", "id: dfy-sdk-steer", "id: compaction-basic",
+                                   "id: system-prompt", "personaSuffix: |-")), txt[:200])
+        pkg = json.loads(PROFILE_PKG.read_text(encoding="utf-8")) if PROFILE_PKG.exists() else {}
+        bundles = (pkg.get("dsh", {}).get("profile", {}) or {}).get("bundles") or []
+        chk("package.json bundles include sdk-app", bundles and bundles[-1] == "@deepseek-ai/dsh-sdk-app", bundles)
+        chk("_sync_fork copied steer fork",
+            (PROFILE_DIR / "dfy-sdk-steer" / "lib" / "index.js").is_file()
+            and (PROFILE_DIR / "dfy-approval-guard" / "lib" / "index.js").is_file())
+        chk("_sync_trash copied to DFY_BIN_DIR", (pathlib.Path(tmp) / "bin" / "dfy-trash.ps1").is_file())
+        res2 = ensure_profile()
+        chk("ensure_profile idempotent", res2.get("ok") and pf.read_text(encoding="utf-8") == txt, res2)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        chk("ensure_profile no exception", False, "%s: %s" % (type(e).__name__, e))
+    finally:
+        for k, v in saved_g.items():
+            g[k] = v
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_dshsdk.py --selftest")
