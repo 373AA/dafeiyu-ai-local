@@ -1,0 +1,31 @@
+{
+ "summary": {
+  "items": 30,
+  "recall@5": 0.9778,
+  "mrr": 0.9067,
+  "p50_ms": 39.5,
+  "p95_ms": 52.6,
+  "miss": 1,
+  "index": {
+   "files": 5,
+   "chunks": 230,
+   "vecs": 230,
+   "mode": "hybrid"
+  }
+ },
+ "details": [
+  {
+   "id": 30,
+   "q": "资料库使用说明里说 pdf/docx 只在清单里列出，另外两份测试文档讲了什么",
+   "gold": [
+    "使用说明.md",
+    "报价模板-测试.md",
+    "项目说明-测试.md"
+   ],
+   "got": [
+    "使用说明.md"
+   ],
+   "mode": "hybrid"
+  }
+ ]
+}

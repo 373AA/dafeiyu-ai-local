@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>大肥鱼AI</title>
+</head>
+<body data-theme="light">
+<!-- 开屏「开始探索」已取消（2026-12-12），直接进界面 -->
+<div class="bg-deco"></div>
+<div class="drop-hint" id="dropHint">松开以附加文件</div>
+<aside class="sidebar" id="sidebar">
+  <div class="side-header"><img src="ds图片/avatar.jpg"><span>大肥鱼AI</span></div>
+  <nav class="side-nav">
+    <button class="side-item" onclick="openMainChat()" title="主对话：长期上下文，全部记忆都带进来，能力最全"><span class="si-ico">💬</span><span class="si-txt">主对话</span></button>
+    <button class="side-item" onclick="__dfyWork.newChat()" title="新工作任务：开一个工作模式会话，活直接写进对话，读文件/跑命令/查资料的步骤都显示在消息流里"><span class="si-ico">🎯</span><span class="si-txt">新工作任务</span><span class="si-tag">本机</span></button>
+    <button class="side-item" onclick="newChat('clean')" title="新对话：干净上下文，只带称呼和偏好，不带别的对话的细节，也不写记忆"><span class="si-ico">✎</span><span class="si-txt">新对话</span><span class="si-tag">干净</span></button>
+    <button class="side-item" onclick="openVoiceCall(true)" title="实时语音通话：在当前对话框内直接通话（不弹窗），通话音/回复直接进当前对话气泡"><span class="si-ico">🎙</span><span class="si-txt">语音通话</span><span class="si-tag">实时</span></button>
+    <button class="side-item" onclick="newBranch()" title="从当前对话新建支线：上下文独立，主线不受影响"><span class="si-ico">⑂</span><span class="si-txt">支线对话</span></button>
+    <button class="side-item" onclick="createOpen()" title="AI 创作：说一句话出图，作品存本机"><span class="si-ico">🎨</span><span class="si-txt">AI 创作</span><span class="si-tag">本机</span></button>
+    <button class="side-item" onclick="cronOpen()" title="定时任务：到点自动跑，结果留在这里"><span class="si-ico">⏰</span><span class="si-txt">定时任务</span><span class="si-tag">本机</span></button>
+    <button class="side-item" onclick="hubMarketOpen(true)" title="插件 · 技能：与官方插件市场同一份目录，联网安装"><span class="si-ico">🛒</span><span class="si-txt">插件 · 技能</span><span class="si-tag">联网</span></button>
+    <button class="side-item" onclick="libOpen()" title="资料库：本机资料清单、整库检索与预览"><span class="si-ico">📚</span><span class="si-txt">资料库</span><span class="si-tag">本机</span></button>
+  </nav>
+  <input class="chat-search" id="chatSearch" placeholder="搜索对话..." oninput="renderList()">
+  <div class="side-list"><div class="side-title" id="projTitle">项目</div><div id="projList"></div><div class="side-title">收藏</div><div id="favList"></div><div class="side-title">历史对话</div><div id="chatList"></div></div>
+  <div class="plugin-dock" id="pluginDock">
+    <div class="pd-title">插件窗口</div>
+    <div class="pd-row" id="pluginDockRow"></div>
+  </div>
+  <div class="side-user">
+    <img class="su-av" src="ds图片/user_avatar.jpg" onerror="this.style.visibility='hidden'" alt="">
+    <div class="su-txt"><b>本地用户</b><span id="sideFoot">本地部署 - 数据不出本机</span></div>
+    <button class="su-gear" id="pluginDockBtn" onclick="togglePluginDock()" title="插件窗口：本机已装的插件">🧩</button>
+    <button class="su-gear" onclick="openSettings()" title="设置：采样温度、人格卡、模型接入、工具审计">⚙️</button>
+  </div>
+  <div class="send-trail" id="sendTrail" style="display:none" title="发送阶段耗时分段"></div>
+</aside>
+<div class="main">
+  <div class="header">
+    <div class="hdr-main">
+      <button class="menu-btn" onclick="toggleSidebar()">&#9776;</button>
+      <h1>大肥鱼AI</h1><span class="dot" id="dot"></span>
+      <select id="modelSel" onchange="changeModel()" title="选择本地模型"></select>
+      <span class="model-meta" id="modelMeta" title="自动检测到的模型能力"></span>
+      <div class="spacer"></div>
+      <span class="token-info" id="tokenInfo"></span>
+      <button class="hbtn hbtn-ghost sum-entry" onclick="openSummary()" title="对话摘要：这段聊了什么、产出了哪些文件、跑了哪些任务">📑</button>
+    </div>
+    <div class="hdr-modes">
+      <button id="searchBtn" class="hbtn" onclick="toggleSearch()">离线</button>
+      <button id="kbBtn" class="hbtn" onclick="toggleKb()">知识库</button>
+      <button id="wbBtn" class="hbtn" onclick="toggleWb()" title="工作模式：打开后能读文件、跑命令、查资料，步骤显示在对话里">工作模式</button>
+      <!-- 原生 DSH 已并入「新工作任务」，这里不再放主入口；调试入口在 设置 → 通用 → 插件宿主 -->
+      <button id="updBtn" class="hbtn hbtn-ghost" onclick="checkUpdate(true)" title="检查 Git 上有没有新版本">⟳</button>
+      <button id="dtBtn" class="hbtn" onclick="toggleDeepThink()" title="开：认真拆问题、逐条核对；关：人格优先、不啰嗦分析">深度思考</button>
+    </div>
+  </div>
+  <div class="mlbar" id="mlbar"></div>
+  <div class="engbar" id="engBar" style="display:none">
+    <span class="engdot" id="engDot"></span>
+    <span class="engtxt" id="engTxt">正在准备插件引擎…</span>
+    <div class="engtrack"><div class="engfill" id="engFill"></div></div>
+    <span class="engpct" id="engPct">0%</span>
+    <button class="engbtn" id="engRetry" style="display:none" onclick="engineRetry()">重试</button>
+    <button class="engbtn" id="engHide" style="display:none" onclick="engineHideBar()">收起</button>
+  </div>
+  <div class="mlbar-text" id="mlbarText">正在加载模型...</div><div id="msgs">
+    <div class="empty" id="emptyState">
+      <img class="logo" id="emptyLogo" src="ds图片/avatar.jpg" style="cursor:pointer" title="点击切换大肥鱼头像" onclick="toggleAiAvatar()">
+      <h2>有什么可以帮你？</h2>
+      <p>选择模型，开始对话。支持截图、剪贴板、网页提取。</p>
+      <div class="prompt-tiles">
+        <div class="tile" onclick="useTemplate('你是一个专业的Python程序员，请帮我写代码并解释。')"><div class="emoji">💻</div>写代码</div>
+        <div class="tile" onclick="useTemplate('请用通俗易懂的语言向我解释这个概念：')"><div class="emoji">📚</div>解释概念</div>
+        <div class="tile" onclick="useTemplate('请帮我润色以下文字，使其更专业流畅：')"><div class="emoji">✍️</div>润色文字</div>
+        <div class="tile" onclick="useTemplate('请把以下内容翻译成英文：')"><div class="emoji">🌍</div>翻译</div>
+      </div>
+    </div>
+  </div>
+  <div class="input-area">
+    <div class="emj-panel" id="emjPanel">
+      <div class="emj-head">
+        <input class="emj-q" id="emjQ" placeholder="搜表情包：摸鱼 / 无语 / 晚安 / 开心" oninput="emjDebounce()">
+        <button class="emj-x" onclick="toggleEmojiPanel(false)" title="关闭">✕</button>
+      </div>
+      <div class="emj-tabs" id="emjTabs"></div>
+      <div class="emj-grid" id="emjGrid"></div>
+      <div class="emj-foot"><span id="emjInfo">…</span><button class="emj-more" id="emjMore" onclick="emjMore()">加载更多</button></div>
+    </div>
+    <div class="qq-panel" id="qqPanel">
+      <div class="qq-head">
+        <span>🐧 QQ 对话</span>
+        <span class="qq-dot" id="qqDot" title="连接状态"></span>
+        <button class="ctx-x" onclick="toggleQzPanel()" title="发到 QQ 空间">📮</button>
+        <button class="ctx-x" onclick="toggleQQPanel(false)" title="关闭">✕</button>
+      </div>
+      <div class="qq-status" id="qqStatus">读取状态中…</div>
+      <div class="qq-ctrl">
+        <button class="qq-btn qq-go" id="qqLoginBtn" onclick="qqLogin()">🚀 一键登录 QQ</button>
+        <button class="qq-btn" id="qqStartBtn" onclick="qqStart()">启动服务</button>
+        <button class="qq-btn" id="qqStopBtn" onclick="qqStop()">停止</button>
+        <button class="qq-btn" onclick="qqRefresh()">刷新</button>
+        <span class="qq-mode" id="qqMode"></span>
+      </div>
+      <div class="qq-qr" id="qqQrWrap" style="display:none">
+        <img id="qqQr" alt="QQ 登录窗口">
+        <div class="qq-qr-tip">↑ QQ 窗口实时画面，手机 QQ 扫码即可（自动刷新）</div>
+      </div>
+      <div class="qq-cfg">
+        <label><input type="checkbox" id="qqAuto" onchange="qqSaveCfg()"> 随大肥鱼启动</label>
+        <label><input type="checkbox" id="qqEmo" onchange="qqSaveCfg()"> 自动配表情包</label>
+        <select id="qqBrain" onchange="qqSaveCfg()" title="QQ 用谁的大脑回答">
+          <option value="desktop">桌面大脑</option>
+          <option value="standalone">独立大脑</option>
+        </select>
+        <button class="qq-btn" onclick="qqReload()" title="人格/记忆改了以后点这个">重载</button>
+      </div>
+      <div class="qq-msgs" id="qqMsgs"><div class="qq-empty">还没有消息。启动服务后，QQ 里发消息就会显示在这里。</div></div>
+      <div class="qq-send">
+        <select id="qqKind"><option value="private">私聊</option><option value="group">群聊</option></select>
+        <input id="qqTarget" placeholder="QQ号/群号" style="width:92px">
+        <input id="qqText" placeholder="发一句话…" style="flex:1;min-width:90px">
+        <input id="qqSticker" placeholder="表情名(可选)" style="width:80px">
+        <button class="qq-btn" onclick="qqDoSend()">发送</button>
+      </div>
+      <div class="qq-hint">点「🚀 一键登录 QQ」会自动关掉旧 QQ、注入 NapCat 拉起客户端，二维码直接显示在上面，扫完自动接上。表情包从 322 张本地图库自动配，或在 QQ 里发「/表情 开心」。</div>
+    </div>
+    <div class="qq-panel qz-panel" id="qzPanel">
+      <div class="qq-head">
+        <span>📮 QQ 空间圈子</span>
+        <button class="ctx-x" onclick="toggleQzPanel(false)" title="关闭">✕</button>
+      </div>
+      <div class="qq-status" id="qzStatus">读取状态中…</div>
+      <div class="qz-body">
+        <textarea id="qzText" class="qz-text" placeholder="写点什么，或点下面「让大肥鱼写一条」…"></textarea>
+        <div class="qz-row">
+          <select id="qzImgMode" onchange="qzImgModeChange()">
+            <option value="auto">自动配图</option>
+            <option value="none">不配图</option>
+            <option value="pick">指定表情</option>
+          </select>
+          <input id="qzImgName" placeholder="表情名，如：摸鱼" style="display:none">
+        </div>
+        <div class="qz-hint" id="qzHint"></div>
+        <div class="qz-row">
+          <button class="qq-btn qq-go" onclick="qzPreview()">🪄 让大肥鱼写一条</button>
+          <button class="qq-btn" onclick="qzPublish()">📤 发到空间</button>
+          <button class="qq-btn" onclick="qzRefresh()">刷新</button>
+        </div>
+      </div>
+      <details class="qz-cfg">
+        <summary>自动发布设置</summary>
+        <div class="qq-cfg">
+          <label><input type="checkbox" id="qzMaster"> 总开关</label>
+          <label><input type="checkbox" id="qzAuto"> 自动发</label>
+          <label><input type="checkbox" id="qzDry"> 试运行</label>
+          <label><input type="checkbox" id="qzAutoImg"> 自动配图</label>
+        </div>
+        <div class="qq-cfg">
+          <label>间隔(分)<input id="qzInterval" type="number" min="5" style="width:64px"></label>
+          <label>每日上限<input id="qzDaily" type="number" min="1" style="width:56px"></label>
+          <label>查看权限<input id="qzRight" type="number" min="1" max="3" style="width:56px"></label>
+        </div>
+        <div class="qq-cfg">
+          <label>安静起<input id="qzQuietA" type="number" min="0" max="23" style="width:56px"></label>
+          <label>安静止<input id="qzQuietB" type="number" min="0" max="23" style="width:56px"></label>
+          <input id="qzStyle" placeholder="文风，如：日常" style="flex:1;min-width:80px">
+        </div>
+        <div class="qq-cfg"><button class="qq-btn" onclick="qzSaveCfg()">保存设置</button></div>
+      </details>
+      <div class="qz-hist" id="qzHist"></div>
+    </div>
+    <div class="ctx-panel" id="ctxPanel">
+      <div class="ctx-head"><span>上下文用量</span><button class="ctx-x" onclick="toggleCtxPanel(false)" title="关闭">✕</button></div>
+      <div class="ctx-body" id="ctxBody"></div>
+      <div class="ctx-slider">
+        <div class="ctx-slider-top"><span>上下文窗口</span><b id="ctxLimitLabel">8K</b></div>
+        <input type="range" id="ctxRange" min="0" max="5" step="1" value="2" oninput="onCtxSlider(this.value)" onchange="commitCtxSlider(this.value)">
+        <div class="ctx-ticks"><span>2K</span><span>4K</span><span>8K</span><span>16K</span><span>32K</span><span>64K</span></div>
+        <div class="ctx-slider-note" id="ctxSliderNote">窗口越大记得越多，但占显存更多、长上下文可能变慢。改完立即生效。</div>
+      </div>
+    </div>
+    <div class="composer-tools">
+      <button class="icon-btn" onclick="doScreenshot()" title="截图提问">📷</button>
+      <button class="icon-btn" onclick="doClipboard()" title="读取剪贴板">📋</button>
+      <button class="icon-btn" onclick="doUrl()" title="提取网页">🌐</button>
+      <button class="icon-btn" onclick="openKb()" title="知识库文件夹">📁</button>
+      <button class="icon-btn" onclick="exportChat()" title="导出对话">📄</button>
+      <button class="icon-btn" onclick="openPluginHub()" title="插件中心">🧩</button>
+      <button class="icon-btn" onclick="hubMarketOpen(true)" title="插件市场（与官方市场同一份目录，联网安装）">🛒</button>
+      <button class="icon-btn" onclick="openSettings()" title="设置">⚙️</button>
+    </div>
+    <div class="vc-inline" id="vcInline">
+      <span class="vc-dot idle" id="vcDot"></span>
+      <span class="vc-inline-state" id="vcInlineState">语音通话</span>
+      <span class="vc-inline-hint" id="vcInlineHint"></span>
+      <button class="vc-inline-btn tts-on" id="vcTtsBtn" onclick="voiceCallToggleTts()" title="点击关闭：只显示文字，不合成语音">🔊 语音合成：开</button>
+      <button class="vc-inline-btn" id="vcInterruptBtn" onclick="voiceCallInterrupt()" title="插话打断：立刻停下声音，听你说">⏹ 打断</button>
+      <button class="vc-inline-btn hangup" id="vcHangupBtn" onclick="voiceCallHangup()" title="挂断并释放麦克风">📵 挂断</button>
+    </div>
+    <div id="attachBar" class="attach-bar" aria-live="polite"></div>
+    <div class="box">
+      <div class="ptt-hud" id="pttHud"></div>
+      <button class="emj-btn" id="insertFileBtn" onclick="doInsertFile()" title="插入文件：选小说 / 文档 / 图片挂进这条消息（EPUB、DOCX、TXT 都可以；也可把文件直接拖进窗口）">📎</button>
+      <button class="emj-btn" id="emjBtn" onclick="toggleEmojiPanel()" title="发表情包（322 张本地图库）">😺</button>
+      <button class="emj-btn" id="qqBtn" onclick="toggleQQPanel()" title="QQ 对话检测框">🐧</button>
+      <button class="emj-btn" id="pttBtn" onpointerdown="pttDown(event)" onpointerup="pttUp(event)" onpointercancel="pttUp(event)" onpointerleave="pttLeave(event)" oncontextmenu="return false" title="按住说话，松开转成文字填进输入框">🎤</button>
+      <button class="emj-btn" id="dialBtn" onclick="toggleVoiceCall()" title="拨号：在当前对话框开始实时语音通话（自动收音，说完自动断句；通话内容直接进入当前对话）">📞</button>
+      <textarea id="input" rows="1" placeholder="输入消息，回车发送...可点 📎 插入文件，或把文件拖进窗口"></textarea>
+      <button class="ctx-btn" id="ctxBtn" onclick="toggleCtxPanel()" title="发一条消息后显示上下文用量">上下文 0%</button>
+      <button class="send" id="stopBtn" onclick="stopGen()" title="停止生成（Esc）" style="display:none;background:#e53e3e">■</button>
+      <button class="send" id="sendBtn" onclick="send()">↑</button>
+    </div>
+    <button id="stopFloat" class="stop-float" onclick="stopGen()" style="display:none" title="停止生成（Esc）">■ 停止生成<span>Esc</span></button>
+    <div id="previewBar" style="display:none;flex-wrap:wrap;gap:8px;margin:0 0 6px"></div><div class="hint"><span id="footScope">本地部署 - 数据不出本机</span> - 📎插入文件 📷截图 📋剪贴板 🌐网页（文件也可直接拖进窗口）</div>
+  </div>
+</div>
+<div class="sum-mask" id="sumMask" onclick="if(event.target===this)closeSummary()"></div>
+<aside class="sum-drawer" id="sumDrawer">
+  <div class="sum-head"><b>对话摘要</b><span class="sum-sub" id="sumSub"></span><button class="sum-mode" id="sumModeBtn" onclick="sumToggleMode()" title="切换形态">⤢ 抽屉</button><button class="sum-x" onclick="closeSummary()" title="关闭">✕</button></div>
+  <div class="sum-body" id="sumBody"></div>
+</aside>
+<div class="vc-mask" id="vcMask" onclick="if(event.target===this)closeVoiceCall()">
+  <div class="vc-box">
+    <div class="vc-head">
+      <b>🎙 实时语音通话</b>
+      <div class="vc-head-r">
+        <button class="vc-mini" onclick="voiceCallBrowser()" title="在系统浏览器里打开（备选）">在浏览器打开</button>
+        <button class="vc-x" onclick="closeVoiceCall()" title="关闭并释放麦克风">✕</button>
+      </div>
+    </div>
+    <div class="vc-body">
+      <iframe id="vcFrame" class="vc-frame" allow="microphone; autoplay" src="about:blank"></iframe>
+      <div class="vc-loading" id="vcLoading">正在启动语音服务…</div>
+    </div>
+  </div>
+</div>
+<div class="modal-mask" id="settingsModal" onclick="if(event.target===this)closeSettings()">
+  <div class="modal">
+    <h2>设置 <button class="close" onclick="closeSettings()">✕</button></h2>
+    <div class="stabs">
+      <button class="stab on" id="stab-general" onclick="switchTab('general')">通用</button>
+        <button class="stab" id="stab-persona" onclick="switchTab('persona')">人格卡 🐳</button>
+        <button class="stab" id="stab-cloud" onclick="switchTab('cloud')">模型接入 ⚡</button>
+        <button class="stab" id="stab-tools" onclick="switchTab('tools')">工具审计 🧾</button>
+        <button class="stab" id="stab-policy" onclick="switchTab('policy')">自改进 🧪</button>
+      </div>
+    <div id="page-general">
+    <div class="set-row"><div class="set-label">显示模式</div><div class="opt-group" id="modeGroup"><button class="opt" data-mode="balanced" onclick="setMode('balanced')">均衡模式</button><button class="opt" data-mode="pro" onclick="setMode('pro')">专业模式</button></div></div>
+    <div class="set-row"><div class="set-label">AI 名字 <span style="color:var(--text2);font-weight:400">—— 给大肥鱼起个名字，永久生效</span></div>
+      <input id="aiNameInput" type="text" placeholder="大肥鱼AI" onchange="saveAiName()" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+    </div>
+    <div class="set-row"><div class="set-label">回复语言</div><div class="opt-group" id="langGroup"><button class="opt" data-lang="zh-CN" onclick="setLang('zh-CN')">简体中文</button><button class="opt" data-lang="zh-TW" onclick="setLang('zh-TW')">繁體中文</button><button class="opt" data-lang="en" onclick="setLang('en')">English</button><button class="opt" data-lang="ja" onclick="setLang('ja')">日本語</button></div></div>
+    <div class="set-row"><div class="set-label">主题模式</div><div class="opt-group" id="themeGroup"><button class="opt" data-theme-mode="light" onclick="setThemeMode('light')">浅色</button><button class="opt" data-theme-mode="dark" onclick="setThemeMode('dark')">深色</button><button class="opt" data-theme-mode="auto" onclick="setThemeMode('auto')">跟随系统</button></div></div>
+  <div class="set-row">
+  <div class="set-label">音色档案 <span style="color:var(--text2);font-weight:400">—— 按人物保存一套声音；绑定人设后切人设自动跟随</span></div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <select id="voiceProfileSel" onchange="voiceProfilePick(this.value)" title="当前音色档案" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:13px;outline:none;min-width:180px"></select>
+    <select id="voiceProfilePersona" onchange="voiceProfileBind(this.value)" title="绑定人设槽" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:13px;outline:none">
+      <option value="none">不绑定</option>
+      <option value="global">主对话人设</option>
+      <option value="work">工作任务人设</option>
+    </select>
+    <button class="opt" onclick="voiceProfileSaveCurrent()">另存为档案</button>
+    <button class="opt" onclick="voiceProfileRename()">重命名</button>
+    <button class="opt" onclick="voiceProfileDelete()">删除</button>
+  </div>
+  <div class="pg-note" id="voiceProfileNote" style="margin-top:6px"></div>
+  </div>
+  <div class="set-row">
+  <div class="set-label">朗读音色 <span style="color:var(--text2);font-weight:400">—— 点消息旁的「朗读」时，用谁的声音念；下拉会自动检测新增音色</span></div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+  <select id="voiceEngineSel" onchange="setVoiceEngine(this.value)" title="当前朗读音色" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font-size:13px;outline:none;min-width:210px"></select>
+  <button class="opt" onclick="voicePreview()">试听</button>
+  <button class="opt" onclick="voiceUnload()">释放显存</button>
+  </div>
+  <div class="pg-note" id="voiceEngineNote" style="margin-top:6px">晓伊：微软在线音色，免费、不占显卡，秒出。</div>
+  </div>
+  <div class="set-row" id="voiceDeviceRow">
+  <div class="set-label">GPT-SoVITS 合成设备 <span style="color:var(--text2);font-weight:400">—— 对林离、雷电将军等本地 SoVITS 音色生效；显存更快，CPU 不占显存</span></div>
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+  <div class="opt-group" id="voiceDeviceGroup"><button class="opt" data-device="cuda" onclick="setVoiceDevice('cuda')">显存（GPU）</button><button class="opt" data-device="cpu" onclick="setVoiceDevice('cpu')">处理器（CPU）</button></div>
+  <span class="pg-note" id="voiceDeviceNote" style="margin:0">切换后下次朗读 / 试听自动重启合成进程并生效。</span>
+  </div>
+  </div>
+    <div class="set-row">
+      <div class="set-label">用户头像</div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <img id="previewAvatar" src="ds图片/user_avatar.jpg" onerror="this.style.display='none'" style="width:48px;height:48px;border-radius:12px;object-fit:cover;border:1px solid var(--border)" alt="">
+        <button class="opt" onclick="document.getElementById('avatarInput').click()">选择图片上传</button>
+        <input type="file" id="avatarInput" accept=".jpg,.jpeg,.png" style="display:none" onchange="uploadAvatar(this)">
+      </div>
+    </div>
+    
+<div class="set-row">
+  <div class="set-label">大肥鱼头像</div>
+  <div style="display:flex;gap:10px">
+    <img src="ds图片/avatar.jpg" onclick="setAiAvatar('avatar.jpg')" id="aiAv1" style="width:48px;height:48px;border-radius:12px;object-fit:cover;cursor:pointer;border:2px solid var(--accent)">
+    <img src="ds图片/avatar2.jpg" onclick="setAiAvatar('avatar2.jpg')" id="aiAv2" style="width:48px;height:48px;border-radius:12px;object-fit:cover;cursor:pointer;border:2px solid transparent">
+  </div>
+</div>
+<div class="set-row"><div class="set-label">搜索引擎</div><select id="engineSel" onchange="changeEngine()"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option><option value="baidu">百度</option><option value="sogou">搜狗</option><option value="firefox">火狐搜索</option></select></div>
+    <div class="set-row">
+      <div class="set-label">多条消息跟进行为</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="opt" id="wfQueue" onclick="wfSet('queue')">列队</button>
+          <button class="opt" id="wfGuide" onclick="wfSet('guide')">引导</button>
+        </div>
+        <div style="font-size:12px;color:var(--text2);line-height:1.7">工作模式跑着的时候你再发消息：<b>列队</b>是排在这轮后面、按顺序办；<b>引导</b>是直接并进正在跑的这轮——当前这一步工具跑完，下一步立刻按新指令改方向。按住 Ctrl 发送，可以对这一条用相反的那个。</div>
+      </div>
+    </div>
+    <div class="set-row">
+      <div class="set-label">插件宿主（DSH 兼容）</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="opt" onclick="dshUiOpen()">打开原生 DSH 界面</button>
+        </div>
+        <div style="font-size:12px;color:var(--text2)">日常任务请走侧栏「🎯 新工作任务」——原生 DSH 的跑任务、插件、免 key 那条线已经并进去了。这里只是插件宿主的调试入口，进去要登录 DeepSeek 账号或填 API Key。</div>
+      </div>
+    </div>
+    <div class="set-row"><div class="set-label">桌宠碎碎念频率（分钟）</div>
+      <div style="display:flex;gap:10px;align-items:center">
+        <input id="mutterMin" type="number" min="5" max="180" value="20" onchange="saveMutterMin()" style="width:90px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none">
+        <span style="font-size:12px;color:var(--text2)">每隔多久，大肥鱼主动在桌宠旁念叨一句（5~180）</span>
+      </div>
+    </div>
+    <div class="set-row">
+      <div class="set-label">采样温度 <span style="color:var(--text2);font-weight:400">—— 越低越稳、越高越发散（0~2，改完下一句生效）</span></div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">
+        <label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;color:var(--text2)">闲聊</span>
+          <input id="sampChat" type="number" min="0" max="2" step="0.05" value="0.85" onchange="saveSampling()" style="width:78px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px;outline:none"></label>
+        <label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;color:var(--text2)">联网/知识</span>
+          <input id="sampRealtime" type="number" min="0" max="2" step="0.05" value="0.55" onchange="saveSampling()" style="width:78px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px;outline:none"></label>
+        <label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;color:var(--text2)">创作</span>
+          <input id="sampCreate" type="number" min="0" max="2" step="0.05" value="0.95" onchange="saveSampling()" style="width:78px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px;outline:none"></label>
+        <label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;color:var(--text2)">工作区</span>
+          <input id="sampWork" type="number" min="0" max="2" step="0.05" value="0.35" onchange="saveSampling()" style="width:78px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px;outline:none"></label>
+        <label style="display:flex;flex-direction:column;gap:5px"><span style="font-size:11px;color:var(--text2)">top_p（工作区）</span>
+          <input id="sampTopP" type="number" min="0.05" max="1" step="0.05" value="0.9" onchange="saveSampling()" style="width:78px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:13px;outline:none"></label>
+      </div>
+      <div class="pg-note" id="sampNote" style="margin-top:6px">冲突：深度思考固定 0.5，会盖过「闲聊」这一档。</div>
+    </div>
+    <div class="set-row"><div class="set-label">长期记忆</div>
+      <div style="display:flex;gap:10px;align-items:center">
+        <button class="opt" onclick="showMemory()">查看已记住的事</button>
+        <button class="opt" onclick="clearMemory()" style="color:#e53e3e">清空记忆</button>
+      </div>
+    </div>
+
+    </div><!-- /page-general -->
+
+    <div id="page-persona" class="pcard">
+      <div>
+        <div class="pc-label">🐳 全局人格 <span class="sub">—— 一直生效，定义大肥鱼的性格、语气、说话方式</span></div>
+        <textarea id="personaGlobal" class="pc-area" placeholder="例如：你像一个温柔又有点傲娇的女儿，住在用户电脑里。说话亲昵、爱用语气词，会主动关心用户；被夸会害羞，被怼会不服气。知识回答时保持简洁专业。" oninput="autoSavePersona()"></textarea>
+      </div>
+      <div>
+        <div class="pc-label">💼 工作人格 <span class="sub">—— 专业/深度模式下叠加，更冷静、就事论事</span></div>
+        <textarea id="personaWork" class="pc-area" placeholder="例如：进入工作状态，语气变得简洁、理性、就事论事，减少卖萌和情绪表达，优先准确、有条理地解决问题。" oninput="autoSavePersona()"></textarea>
+      </div>
+      <div>
+        <div class="pc-label">🔓 破甲模式 <span class="sub">—— 卸掉自我审查和免责声明，直给答案</span></div>
+        <div class="pc-chips" style="align-items:center;gap:8px">
+          <span class="pc-chip" id="armorBtn" onclick="toggleArmor()">当前：关闭（点此开启）</span>
+          <span class="sub" id="armorHint" style="color:var(--text2);font-size:12px">只管「怎么回答」，不管「答得对不对」：事实照旧不许编。</span>
+        </div>
+      </div>
+      <div>
+        <div class="pc-label">✨ 快速捏一个</div>
+        <div class="pc-chips">
+          <span class="pc-chip" onclick="applyPreset('傲娇女儿')">傲娇女儿</span>
+          <span class="pc-chip" onclick="applyPreset('温柔姐姐')">温柔姐姐</span>
+          <span class="pc-chip" onclick="applyPreset('高冷毒舌')">高冷毒舌</span>
+          <span class="pc-chip" onclick="applyPreset('元气伙伴')">元气伙伴</span>
+          <span class="pc-chip" onclick="applyPreset('慵懒猫娘')">慵懒猫娘</span>
+        </div>
+      </div>
+      <div>
+        <div class="pc-label">🎭 酒馆角色卡 <span class="sub">—— 接入 SillyTavern chara_card_v2（JSON / PNG），启用后按角色卡的身份、性格、开场白和世界书扮演</span></div>
+        <div class="pc-chips" style="align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pc-chip" onclick="window.__dfyCard&&window.__dfyCard.importCard()" title="选择酒馆导出的角色卡 JSON 或 PNG 图片卡">📥 导入角色卡</span>
+          <span class="pc-chip" onclick="window.__dfyCard&&window.__dfyCard.refresh()" title="重新读取已导入的角色卡">🔄 刷新列表</span>
+          <span class="sub" id="charcardState" style="color:var(--text2);font-size:12px">读取中…</span>
+        </div>
+        <div id="charcardList" class="charcard-list"></div>
+        <div id="charcardPreview" class="cc-preview" style="display:none"></div>
+      </div>
+      <div class="pc-btns">
+        <button class="pc-btn" onclick="genPersona()">🤖 AI 帮我生成</button>
+        <button class="pc-btn ghost" onclick="testPersona()">💬 测试人格</button>
+        <button class="pc-btn" onclick="savePersona()">💾 保存人格</button>
+      </div>
+      <div id="personaPreview" class="pc-preview" style="display:none"></div>
+    </div>
+
+    <!-- ── 云端模型：默认关闭，开起来才会把对话发到第三方 ── -->
+    <div id="page-cloud" style="display:none">
+      <div class="set-row" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="set-label" style="margin:0" id="cloudTitle">主模型模式</div>
+        <button class="opt" id="modeCloud" onclick="setCloudMode('cloud')">☁ 云端 API</button>
+        <button class="opt" id="modeLocal" onclick="cloudGoLocal()">⚡ 本地模型</button>
+        <span id="cloudState" style="font-size:12px;color:var(--text2)"></span>
+        <span id="cloudHint" style="font-size:12px;color:var(--text2);flex-basis:100%;line-height:1.6"></span>
+      </div>
+      <div class="cloud-warn" id="cloudWarn">
+        ⚠️ 选「云端 API」后，<b>人格卡、长期记忆和聊天内容会发送给第三方</b>，与本项目「数据不出本机」的默认定位相反。
+        API Key 只存在本机 <code>cloud_config.json</code>，不写日志、不进聊天记录。切回「本地模型」即刻回到本机。
+      </div>
+
+      <!-- ── 云端模式字段：地址 / Key / 模型清单 ── -->
+      <div id="cloudFields">
+      <div class="set-row"><div class="set-label">快速选一个免费渠道 <span style="color:var(--text2);font-weight:400">—— 自动填好地址和模型，你只填 Key</span></div>
+        <select id="cloudPreset" onchange="cloudPresetPick()" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+          <option value="">自定义（自己填下面的地址）</option>
+          <option value="deepseek">DeepSeek 官方 · 新用户送约 500 万 Token（推荐）</option>
+          <option value="deepseek_r1">DeepSeek 官方 · R1 推理版</option>
+          <option value="zhipu">智谱 GLM-4-Flash · 永久免费 · 国内直连</option>
+          <option value="zhipu_free">智谱免费模型全家桶 · 5 个模型 · 国内直连</option>
+          <option value="siliconflow">硅基流动 Qwen3-8B · 永久免费 · 国内直连</option>
+          <option value="siliconflow_r1">硅基流动 DeepSeek-R1 蒸馏 7B · 免费</option>
+          <option value="bailian">阿里云百炼 qwen-plus · 每模型 100 万 Token</option>
+          <option value="openrouter">OpenRouter 免费模型 · 50 次/天 · 需代理</option>
+          <option value="groq">Groq Llama 3.3 70B · 快 · 需代理</option>
+          <option value="google">Google Gemini Flash · 多模态 · 需代理</option>
+          <option value="ofm">本机 OFM 免费网关 · 4 个实测工具模型 · 数据不出本机</option>
+        </select>
+      </div>
+      <div class="set-row"><div class="set-label">接口地址 <span style="color:var(--text2);font-weight:400">—— 直接粘贴完整 API 地址即可，不用自己补 /v1 或 /chat/completions</span></div>
+        <input id="cloudBase" type="text" placeholder="例如 https://api.deepseek.com/v1/chat/completions（或只填到 /v1、甚至只填域名）" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row"><div class="set-label">API Key <span style="color:var(--text2);font-weight:400">—— 只存本机，页面不回显</span></div>
+        <input id="cloudKey" type="password" placeholder="sk-..." style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row"><div class="set-label">模型名 <span style="color:var(--text2);font-weight:400">—— 当前对话使用的模型</span></div>
+        <input id="cloudModel" type="text" placeholder="deepseek-chat" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row"><div class="set-label">模型清单 <span style="color:var(--text2);font-weight:400">—— 同一个 Key 下能同时挂多个模型，左侧聊天界面的下拉框会列出它们，随时切换</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <button class="opt" onclick="cloudFetchModels()">🔍 拉取这个 Key 能用的模型</button>
+          <button class="opt" onclick="cloudAddModelRow()">＋ 手动加一个</button>
+          <button class="opt" onclick="cloudApplyFreeZhipu()">🎁 填入智谱免费模型</button>
+        </div>
+        <div id="cloudModelList" style="display:flex;flex-direction:column;gap:6px"></div>
+        <div style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.7">
+          每个模型都能单独标<b>上下文窗口</b>和<b>输出上限</b>，勾错了能力厂商会直接拒请求，
+          所以别手猜 —— 点卡片上的「⚡ 探测能力」真打三次小请求，勾选会按实测结果自动回填。<br>
+          上下文窗口留空=按模型名自动推断；它决定左侧「上下文占比」的分母和超长截断点。<br>
+          智谱官方标注<b>完全免费</b>的是 <code>glm-4.7-flash</code>（文本）和 <code>glm-4.6v-flash</code>（看图）。
+        </div>
+      </div>
+      <div class="set-row"><div class="set-label">出网代理 <span style="color:var(--text2);font-weight:400">—— 国内 API 留空；访问 OpenAI 可填 http://127.0.0.1:7897</span></div>
+        <input id="cloudProxy" type="text" placeholder="留空直连" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row" style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="cloudVision"> 支持看图</label>
+        <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="cloudThink"> 支持思考链</label>
+        <span style="font-size:12px;color:var(--text2)">按厂商能力勾，错了只影响按钮提示</span>
+      </div>
+      <div class="set-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:13px;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="cloudFallback"> 云端出任何问题都自动用本地模型代答
+        </label>
+        <span style="font-size:12px;color:var(--text2)">限流/断网会先重试两次；仍不行就回落，并在回复开头写明云端报错的原因</span>
+      </div>
+      </div>
+
+      <!-- ── 本地模式字段：本机端点 / 本地模型 ── -->
+      <div id="localFields" style="display:none">
+        <div class="set-row"><div class="set-label">本地端点 <span style="color:var(--text2);font-weight:400">—— 本机 llama.cpp / Basalt 地址，默认 8090</span></div>
+          <input id="localEndpoint" type="text" placeholder="http://127.0.0.1:8090/v1" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+        </div>
+        <div class="set-row"><div class="set-label">本地模型 <span style="color:var(--text2);font-weight:400">—— 从本机模型清单里选，也可直接手填模型 id</span></div>
+          <select id="localModel" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box"></select>
+        </div>
+        <div style="font-size:12px;color:var(--text2);line-height:1.7">
+          本地模式下主对话 / 工作区 / 看图都走这个端点；标题、记忆、分类、改写、向量仍由本机 CPU 小车承担，不占显存。
+        </div>
+      </div>
+
+      <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center">
+        <button class="opt" onclick="cloudSave()">💾 保存并应用</button>
+        <button class="opt" onclick="cloudTest()">🔌 测试连接</button>
+      </div>
+      <div id="cloudMsg" style="margin-top:12px;font-size:12.5px;line-height:1.7;color:var(--text2)"></div>
+
+      <!-- ── 检索与视觉：改写 / 语义重排 / 截图转述共用的一份 key ── -->
+      <div class="set-row" style="border-top:1px solid var(--border);margin-top:20px;padding-top:16px">
+        <div class="set-label" style="margin:0">检索与视觉 API <span style="color:var(--text2);font-weight:400">—— 改写 / 语义重排 / 截图转述共用这一份，存用户数据目录，不跟源码走</span></div>
+      </div>
+      <div class="set-row"><div class="set-label">接口地址 <span style="color:var(--text2);font-weight:400">—— 留空用阿里云百炼兼容地址</span></div>
+        <input id="retBase" type="text" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row"><div class="set-label">API Key <span style="color:var(--text2);font-weight:400">—— 已存就留空；只有换 key 才填新的</span></div>
+        <input id="retKey" type="password" placeholder="sk-..." style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+      </div>
+      <div class="set-row" style="display:flex;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:180px">
+          <div class="set-label">改写模型</div>
+          <input id="retTextModel" type="text" placeholder="qwen3-vl-plus" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+        </div>
+        <div style="flex:1;min-width:180px">
+          <div class="set-label">向量模型</div>
+          <input id="retEmbedModel" type="text" placeholder="text-embedding-v4" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+        </div>
+        <div style="flex:1;min-width:180px">
+          <div class="set-label">看图模型</div>
+          <input id="retVisionModel" type="text" placeholder="qwen3-vl-plus" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:13px;outline:none;box-sizing:border-box">
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center">
+        <button class="opt" id="retSaveBtn">💾 保存</button>
+        <button class="opt" id="retTestBtn">🔌 测一下</button>
+      </div>
+      <div style="font-size:12px;color:var(--text2);margin-top:6px;line-height:1.7">
+        模型名留空就用默认（qwen3-vl-plus / text-embedding-v4 / qwen3-vl-plus）。<br>
+        没配 key 时：检索照跑，只是没有 Query 改写和语义重排；截图只回路径。
+      </div>
+      <div id="retMsg" style="margin-top:10px;font-size:12.5px;line-height:1.7;color:var(--text2)"></div>
+    </div>
+
+    <div class="set-row" id="setUpdateRow" style="border-top:1px solid var(--border);padding-top:16px;margin-top:18px">
+      <div class="set-label">程序更新（Git）</div>
+      <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:13px;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="autoCheck" onchange="window.pywebview.api.save_setting('autoCheck',this.checked?'1':'0')"> 启动时自动检查新版本
+        </label>
+        <label style="font-size:13px;display:flex;gap:6px;align-items:center">
+          <input type="checkbox" id="autoUpdate" onchange="window.pywebview.api.save_setting('autoUpdate',this.checked?'1':'0')"> 发现新版自动安装
+        </label>
+      </div>
+      <div style="font-size:12px;color:var(--text2);margin-top:7px;line-height:1.7">
+        后台每 30 分钟查一次；有新版本时右上角 ⟳ 会变色并在聊天区提示。<br>
+        自动安装只在本机<strong>没有未提交改动</strong>时执行，不会覆盖你正在改的代码；装完需重开应用生效。
+      </div>
+    </div>
+
+    <!-- ── 工具审批策略：写 tools_policy.json，改完立即生效 ── -->
+    <div id="page-tools" style="display:none">
+      <div class="set-row" style="align-items:flex-start;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px">
+        <div class="set-label">工具审批 <span style="color:var(--text2);font-weight:400">—— 后端循环与前端执行共用同一份策略</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="toolPolicySel" onchange="saveToolPolicy()" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:12.5px;outline:none">
+            <option value="auto">auto · 常规自动，高危仍确认</option>
+            <option value="ask">ask · 写/执行要授权（推荐）</option>
+            <option value="deny">deny · 非只读一律拒</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;user-select:none">
+            <input type="checkbox" id="dangerAlwaysChk" onchange="saveToolPolicy()" checked> 高危操作始终确认
+          </label>
+          <button class="opt" onclick="loadToolPolicy()">重新读取</button>
+          <button class="opt" onclick="clearToolTrusted()">清空已信任</button>
+          <span id="toolPolicyNote" class="pg-note" style="margin:0"></span>
+        </div>
+        <div class="pg-note" style="margin-top:6px">改完立即写 <code>tools_policy.json</code>，不用重启。工作模式（DSH 内核）与主对话共用这套规则。<br>
+        需授权规则：只读不放行拦截；写/执行在 ask 下弹窗；<b>删除、格式化磁盘、关机重启、注册表/系统策略、安装卸载、下载执行、支付转账、凭据修改</b>列高危，即使 auto 也弹窗（可关闭上面的开关）；拒绝、超时或界面不可用一律不执行。<br>
+        当前持久信任 <span id="toolPolicyTrusted">0</span> 个，本会话信任 <span id="toolPolicySessionTrusted">0</span> 个。</div>
+      </div>
+      <div class="set-row" style="align-items:flex-start">
+        <div class="set-label">工具执行审计 <span style="color:var(--text2);font-weight:400">—— 只记录、不拦截，一天一个文件</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="auditCount" onchange="loadAudit()" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:12.5px;outline:none">
+            <option value="20">最近 20 条</option>
+            <option value="50" selected>最近 50 条</option>
+            <option value="200">最近 200 条</option>
+          </select>
+          <select id="auditSrc" onchange="loadAudit()" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:7px 10px;font-size:12.5px;outline:none">
+            <option value="">全部来源</option>
+            <option value="agent">后端循环</option>
+            <option value="legacy-pump">前端执行</option>
+          </select>
+          <button class="opt" onclick="loadAudit()">刷新</button>
+          <button class="opt" onclick="openAuditFolder()">打开日志目录</button>
+        </div>
+        <div id="auditStat" class="pg-note" style="margin-top:8px"></div>
+        <div id="auditList" style="max-height:330px;overflow:auto;margin-top:8px;border:1px solid var(--border);border-radius:10px"></div>
+        <div class="pg-note" style="margin-top:8px">参数里的 <code>key/token/password</code> 只记字数；长代码只留首行。想临时关掉：启动前设 <code>DFY_AUDIT=0</code>。</div>
+      </div>
+    </div>
+
+    <!-- ── 受限自改进：工具调用策略（纯数据，可应用/回滚/冻结） ── -->
+    <div id="page-policy" style="display:none">
+      <div class="pg-note" style="line-height:1.8;margin-bottom:12px">
+        这里只管一件事：<b>工具怎么被调用</b>。策略是纯数据（哪些文件别重复读、空参数补什么默认值、同一个搜索别连打），
+        不含提示词、不改代码、不动安全规则——想改那些得自己改源码。改前一律先出提案，人在这里点「应用」才生效，
+        随时一键回滚或冻结。
+      </div>
+      <div class="set-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="opt" id="policyKill" onclick="policyToggle()">状态读取中…</button>
+        <button class="opt" onclick="policyScan()">🔍 扫日志出提案</button>
+        <button class="opt" onclick="policyRollback()">↩ 回滚上一版</button>
+        <button class="opt" onclick="policyReport()">📄 打开报告页</button>
+      </div>
+      <div id="policyState" class="pg-note" style="margin-top:8px;line-height:1.8"></div>
+      <div class="set-row" style="align-items:flex-start;margin-top:10px">
+        <div class="set-label">待批提案 <span style="color:var(--text2);font-weight:400">—— 证据不足或回放没过的会标出来</span></div>
+        <div id="policyList" style="max-height:320px;overflow:auto;margin-top:8px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.8">还没读</div>
+        <div class="pg-note" style="margin-top:8px">应用后新版本立刻对下一次工具调用生效，不用重启；冻结 = 回到「没有策略」，历史版本都留着。命中的调用在审计日志里带 <code>p</code> 字段。</div>
+      </div>
+    </div>
+  </div>
+</div>
+<!-- 旧版整份内联脚本已移除：唯一实现是 legacy-app.js（2026-12-12） -->
+
+<div class="modal-mask" id="pluginHub" onclick="if(event.target===this)closePluginHub()">
+  <div class="hub">
+    <aside class="hub-nav">
+      <div class="hub-brand"><span class="hb-logo">🐟</span><span>大肥鱼AI</span><span class="hb-tag">LOCAL</span></div>
+      <div class="hub-sec">插件</div>
+      <div class="hub-nav-list" id="hubNav"></div>
+      <div class="hub-nav-foot" id="hubFoot">本地运行</div>
+    </aside>
+    <section class="hub-main">
+      <div class="hub-head" id="hubListHead">
+        <div>
+          <div class="hub-name" id="hubListName">插件</div>
+          <div class="hub-sub" id="hubListSub">安装、启用和配置插件</div>
+        </div>
+        <div class="hub-actions">
+          <button class="hub-btn" onclick="forgeOpen()">＋ 写插件</button>
+          <button class="hub-btn" onclick="hubRefresh()">⟳ 刷新</button>
+          <button class="hub-btn hub-x" onclick="closePluginHub()" title="关闭">×</button>
+        </div>
+      </div>
+      <div class="hub-head" id="hubDetailHead" style="display:none">
+        <button class="hub-back" onclick="hubShow('installed')" title="返回">←</button>
+        <span class="hub-ico" id="hubIco">🧩</span>
+        <div style="min-width:0">
+          <div class="hub-name" id="hubName">插件</div>
+          <div class="hub-sub" id="hubSub"></div>
+        </div>
+        <div class="hub-actions">
+          <button class="hub-btn" onclick="hubRefresh()">⟳ 刷新</button>
+          <button class="hub-btn hub-x" onclick="closePluginHub()" title="关闭">×</button>
+        </div>
+      </div>
+      <div class="hub-tabs" id="hubTabs">
+        <button class="hub-tab on" data-tab="installed" onclick="hubShow('installed')">已安装</button>
+        <button class="hub-tab" data-tab="market" onclick="hubShow('market')">插件市场</button>
+        <button class="hub-tab" data-tab="models" onclick="hubShow('models')">模型</button>
+      </div>
+      <div class="hub-body" id="hubBody"></div>
+    </section>
+  </div>
+</div>
+
+<!-- 让大肥鱼自己写插件 -->
+<div id="forgeBox" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,.55);align-items:center;justify-content:center" onclick="if(event.target===this)forgeClose()">
+  <div class="forge-win">
+    <div class="forge-head">
+      <div>
+        <div class="hub-name">让大肥鱼写一个插件</div>
+        <div class="hub-sub">它按项目插件契约生成单文件插件，编译通过才落盘</div>
+      </div>
+      <button class="hub-btn hub-x" onclick="forgeClose()">×</button>
+    </div>
+    <div class="forge-body">
+      <textarea id="forgeDesc" class="forge-ta" placeholder="想要什么插件？例如：每半小时提醒我喝水，太频繁就闭嘴；或者：监控我剪贴板里的链接，自动存到知识库"></textarea>
+      <div class="forge-row">
+        <button class="mk-install" id="forgeGenBtn" onclick="forgeGen()">生成代码</button>
+        <button class="hub-btn" id="forgeSaveBtn" onclick="forgeSave()" disabled>保存并启用</button>
+        <button class="hub-btn" onclick="forgeContract()" title="看看它要遵守什么规矩">查看契约</button>
+        <span class="forge-tip" id="forgeTip">先描述，再生成</span>
+      </div>
+      <pre class="forge-code" id="forgeCode">（还没生成）</pre>
+    </div>
+  </div>
+</div>
+
+<!-- 插件宿主（原生 DSH 兼容层）：独立全屏框架，主入口已收进设置 -->
+<div id="dshFrame">
+  <div class="df-grid">
+    <aside class="df-side">
+      <div class="df-top"></div>
+      <div class="df-logo">
+        <span class="df-mark">🐟</span>
+        <span class="df-brand">大肥鱼 · 插件宿主</span>
+      </div>
+      <div class="df-sec">导航</div>
+      <div class="df-navrow" data-view="chat" onclick="dshGo('chat')"><span class="df-ic">💬</span><span>聊天</span></div>
+      <div class="df-navrow" data-view="installed" onclick="dshGo('installed')"><span class="df-ic">🧩</span><span>插件</span></div>
+      <div class="df-navrow" data-view="market" onclick="dshGo('market')"><span class="df-ic">🛒</span><span>插件市场</span></div>
+      <div class="df-navrow" data-view="forge" onclick="dshGo('forge')"><span class="df-ic">✍️</span><span>写插件</span></div>
+      <div class="df-sec">工作区</div>
+      <button class="df-newchat" onclick="dshNewChat()">＋ 新对话</button>
+      <div class="df-list" id="dfChatList"></div>
+      <div class="df-sidefoot">
+        <button class="df-return" onclick="dshExit()">← 回到大肥鱼</button>
+        <div class="df-foot-note">本地运行 · 数据不出本机</div>
+      </div>
+    </aside>
+    <section class="df-center">
+      <div class="df-head">
+        <div>
+          <div class="df-title" id="dfTitle">插件</div>
+          <div class="df-intro" id="dfIntro">安装、启用和配置插件</div>
+        </div>
+        <div class="df-head-actions">
+          <button class="df-tab" onclick="dshRefresh()">⟳ 刷新</button>
+        </div>
+      </div>
+      <div class="df-tabs" id="dfTabs">
+        <button class="df-tab on" data-view="installed" onclick="dshGo('installed')">已安装</button>
+        <button class="df-tab" data-view="market" onclick="dshGo('market')">插件市场</button>
+      </div>
+      <div class="df-body" id="dfBody"></div>
+      <div id="dfChatView" style="display:none;flex:1;min-height:0;flex-direction:column">
+        <div class="df-chat-msgs" id="dfChatMsgs"></div>
+        <div class="df-chat-input">
+          <input id="dfChatInput" placeholder="输入消息，回车发送…" onkeydown="if(event.key==='Enter')dshChatSend()">
+          <button class="df-send" onclick="dshChatSend()" title="发送">↑</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 切换过渡幕 -->
+<div id="dshCurtain">
+  <div class="df-spin"></div>
+  <div class="df-curtain-t" id="dfCurtainT">正在打开插件宿主…</div>
+</div>
+
+<div id="lightbox" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.8);z-index:9999;align-items:center;justify-content:center;cursor:zoom-out" onclick="this.style.display='none'">
+  <img id="lightboxImg" src="" style="max-width:80%;max-height:80%;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
+<script src="./legacy-app.js"></script>
+<script src="./browser-preview.js"></script>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

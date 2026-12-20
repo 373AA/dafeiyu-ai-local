@@ -12,12 +12,16 @@
 | `start-v2.ps1` / `stop-v2.ps1` | `G:\dafeiyu_v2\` | v2 整体启停（端口 11435/11437/11439/1933/6800） |
 | `ov-server/run_server.py` | `G:\dafeiyu_v2\ov-server\run_server.py` | OpenViking 启动 shim（venv 为第三方安装产物，不入库） |
 | `ov-server/start-ov-server.ps1` | `G:\dafeiyu_v2\ov-server\start-ov-server.ps1` | OpenViking 启动脚本 |
+| `tools/<文件名>`（17 个） | `G:\dafeiyu_v2\tools\` | v2 辅助脚本/探针源码：`clean-baseline-soak.ps1`、`ensure-work-ready.ps1`、`start/stop-sovits-cpu.ps1`、`tts-engine.ps1`、`dfy_st_bridge.py`（11436 酒馆桥）、`lib_embed.py`、`lib_eval.py`、`lib_sync.py`、4 份 `lib_eval_*.json` 基线、`selftest_st_dfy_{call,events,ext}.py` |
+| `web/**`（与仓根 `web/` 同一份，87 个跟踪文件） | `G:\dafeiyu_v2\web\` | 前端 Vite+TS 工程；**权威源已并入主仓 `web/`**（2026-12-21，原 `v2\web\.git` 已移至 `G:\dafeiyu_v2\backups\web-git-9faf27b-20261221` 保留历史）。`dist/`、`node_modules/`、`.bak*` 不入库，`v2\web\dist` 为现网构建产物 |
 
 ## 不在仓库里的东西
 
 - `ov-server/venv/`：独立第三方安装目录。
 - `ov-server/ov.conf`：本机配置（含工作区、embedding/VLM 端点、本地占位 key），属于部署配置，留在部署目录；字段说明见 `ov-server/README.md`。
 - `data/`、`cache/`、`logs/`、`backups/`、`quarantine/`：运行数据。
+- `web/node_modules/`、`web/dist/`：第三方依赖与构建产物，留部署目录。
+- `tools/*.bak*`、`web/**/*.bak*`：备份文件不参与同步校验。
 
 ## 改哪边 / 怎么校验
 
@@ -29,5 +33,6 @@
    ```
 
    逐项比对仓库与部署副本的 SHA1；全部一致返回 0，有缺失/不一致列出差异并返回 1。
-   同时会校验内核 fork 插件（`dfy-sdk-steer` 等 5 个）在 `dshhome/profiles/dfysdk/` 下的同步副本。
+   当前覆盖 124 项：`deploy/v2/` 根与 `tools/`（17 项）源码、proxy/启停脚本、5 个内核 fork 插件（`dfy-sdk-steer` 等）同步副本，以及 `web/**`（87 项，递归跳过 `node_modules/dist/__pycache__` 与 `.bak*`）。自检：`check_v2_sync.py --selftest`（5 项）。
+4. **前端构建/自检**：主仓 `web/` 是权威源；在 `G:\dafeiyu_v2\web`（有 `node_modules`）跑 `npm run typecheck`、`npm run check`、`npm run build`，改后把 `src/` 等源文件回抄主仓 `web/`。
 3. **启动器重新编译**：以 `LauncherV2.cs` + `AudioDefault.cs` 用 `csc`（C# 5 语法，.NET Framework 自带编译器）编出 `G:\dafeiyu_v2\AI启动器v2.exe`，旧 exe 先改名留存。

@@ -1,0 +1,18 @@
+{
+  "lines": 5369,
+  "total_lines": 5445,
+  "block_gates": 17,
+  "gate_calls": 109,
+  "required_ns": [
+    "__dfyModel",
+    "__dfyCloud",
+    "__dfySettings",
+    "__dfyEngine",
+    "__dfyHubPages",
+    "__dfyHubBili",
+    "__dfyHubQQ",
+    "__dfyHubSwitch",
+    "__dfyHubSoul"
+  ],
+  "has_check_modules": true
+}
