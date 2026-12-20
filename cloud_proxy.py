@@ -22,6 +22,15 @@ import time
 
 from aiohttp import web, ClientSession, ClientTimeout
 
+# 部署副本在 <v2>/proxy 下单独运行时，sys.path[0] 是 proxy 目录，里面没有 dfy_paths，
+# api_base 也可能是旧拷贝。这里把仓库 src 目录提到 sys.path 最前，统一复用同一份
+# api_base / dfy_paths（可用 DFY_SRC_DIR 覆盖），避免代理目录再各带一套旧副本。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_SRC_DIR = (os.environ.get("DFY_SRC_DIR") or "").strip() or os.path.join(
+    os.path.dirname(_HERE), "src", "dafeiyu-ai-local")
+if os.path.isdir(_SRC_DIR) and _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
 import api_base
 import dfy_paths as _paths
 
@@ -44,7 +53,7 @@ def cfg():
     return api_base.config()
 
 
-_DFY_SRC = r"G:\dafeiyu_v2\src\dafeiyu-ai-local"
+_DFY_SRC = _SRC_DIR
 
 
 def _dfy_mod(name):
