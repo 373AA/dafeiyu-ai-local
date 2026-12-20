@@ -1062,3 +1062,70 @@ def enrich(hits, top=2, max_chars=800, timeout=10):
     for t in threads:
         t.join(timeout + 3)
     return hits
+
+
+def _selftest():
+    """离线自检：分词 / 打分与降权 / 来源权重 / site: 拆分 / 去重键 / 跑偏判定 / 正文抽取。不联网。"""
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    chk("_clean strips tags & entities", _clean("<b>你好</b>&ensp;世界&nbsp;!") == "你好 世界 !",
+        repr(_clean("<b>你好</b>&ensp;世界&nbsp;!")))
+    toks = tokens_of("AI大模型最近有什么进展")
+    chk("tokens_of removes noise & 2-grams", {"ai", "大模", "模型", "进展"} <= toks
+        and "什么" not in toks and "最近" not in toks, sorted(toks))
+    chk("score_of full hit capped at 1.0", score_of({"python"}, "Python 入门", "", "https://docs.python.org/") == 1.0)
+    chk("score_of unrelated -> 0", score_of({"python"}, "做饭教程", "", "https://example.com/") == 0.0)
+    w = _df_weights({"alpha", "beta", "gamma"}, ["alpha x", "alpha y", "alpha z", "beta w"])
+    chk("_df_weights 3-tier weights", w == {"alpha": 0.15, "beta": 1.0, "gamma": 1.0}, w)
+    ws = _wscore({"alpha", "beta"}, {"alpha": 0.15, "beta": 1.0}, "alpha", "", "https://example.com/")
+    chk("_wscore uses weights", abs(ws - 0.15 / 1.15) < 1e-9, ws)
+    chk("source_weight auth host +0.08", source_weight("https://docs.python.org/3/library/") == 0.08)
+    chk("source_weight farm host -0.15", source_weight("https://www.onlinedown.net/soft/1.htm") == -0.15)
+    chk("source_weight neutral 0", source_weight("https://example.com/a") == 0.0)
+    chk("_split_site extracts domain", _split_site("site:GitHub.com anima lora") == ("anima lora", "github.com"),
+        _split_site("site:GitHub.com anima lora"))
+    chk("_split_site no site passes through", _split_site("python 教程") == ("python 教程", ""))
+    chk("_url_key lowercases host & drops tracking",
+        _url_key("https://www.Example.com/a/?utm_source=x&id=1&spm=2#frag") == ("example.com", "/a", (("id", "1"),)),
+        _url_key("https://www.Example.com/a/?utm_source=x&id=1&spm=2#frag"))
+    chk("_title_key strips punctuation/space", _title_key(" Hello, 世界! ") == "hello世界", _title_key(" Hello, 世界! "))
+    chk("_is_offtopic flags drama title", _is_offtopic("英国 中国 报道", "某教授来校作报告", "") is True)
+    chk("_is_offtopic keeps requested topic", _is_offtopic("小说 推荐", "小说 在线阅读", "") is False)
+
+    chk("format_hits empty", format_hits([]) == "[搜索没有返回结果]")
+    txt = format_hits([{"title": "T1", "url": "https://e.com/1", "snippet": "摘要A", "low_conf": True},
+                       {"title": "T2", "url": "https://e.com/2", "snippet": "摘要B", "content": "正文B"}])
+    chk("format_hits marks low_conf & prefers content",
+        "1. T1  ⚠低相关" in txt and "https://e.com/1" in txt and "摘要A" in txt
+        and "正文B" in txt and "摘要B" not in txt, txt)
+
+    html = ("<html><head><script>BAD_SCRIPT</script><style>.x{}</style></head><body>"
+            "<p>首页 | 更多>> | 登录</p>"
+            "<p>空压机每运行五百小时需要更换润滑油并清洗空气滤芯，同时检查皮带张紧度与储气罐排水阀是否正常，发现异常噪声或振动应立即停机排查并记录处理结果。</p>"
+            "<p>冷干机每季度清洗冷凝器翅片，检查自动排水器是否堵塞，并记录蒸发压力与露点温度，确保压缩空气露点稳定在工艺要求范围内，长期停机后排净管路积水。</p>"
+            "<p>日常点检需要记录机房温度湿度与设备运行噪声，检查管路接头有无渗漏，核对压力表读数并填写巡检台账，交接班时说明未完成事项与备件消耗情况。</p>"
+            "<p>设备润滑管理应建立台账，按周期补充或更换润滑油脂，不同牌号不得混用，废油集中回收并做好标识，避免污染环境或引发设备故障。</p>"
+            "</body></html>")
+    ex = extract_text(html, max_chars=800)
+    chk("extract_text keeps paragraphs in order", "空压机每运行" in ex and "日常点检" in ex
+        and ex.index("空压机每运行") < ex.index("日常点检"), ex[:120])
+    chk("extract_text drops script/nav", "BAD_SCRIPT" not in ex and "更多>>" not in ex and ".x{}" not in ex, ex[:120])
+    chk("extract_text truncates with ellipsis", extract_text(html, max_chars=60).endswith("…")
+        and len(extract_text(html, max_chars=60)) <= 61, len(extract_text(html, max_chars=60)))
+    chk("extract_text empty input", extract_text("") == "" and extract_text("<p>hi</p>") == "")
+
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_search.py --selftest")

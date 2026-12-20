@@ -2435,3 +2435,125 @@ def whitelist_apply(paths):
         pass
     return {"ok": True, "selected": len(new_wps), "added": added_rels, "removed": removed,
             "copied": res.get("copied", 0), "low_conf": low, "sync": sync}
+
+
+def _selftest():
+    """离线自检：临时数据目录下建库 → 写 Markdown → 索引 → 检索/读片段/越界拒绝/置信度门禁。
+    不联网（embedding 指向不可达端口，纯词法检索），不碰真实资料库。"""
+    import sys
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    names = ("DATA", "ROOT", "INDEX_DIR", "INDEX_DB", "SOURCES_PATH", "SOURCES_STATE",
+             "CONF_PATH", "ALIASES_PATH", "EMBED_URL")
+    saved = {k: globals()[k] for k in names}
+    saved_caches = (_VC.copy(), dict(_GC), dict(_ALIAS_CACHE), dict(_SIG_CACHE),
+                    dict(_EMBED_AV), list(_RECENT))
+    tmp = tempfile.mkdtemp(prefix="dfy_lib_selftest_")
+    try:
+        globals().update({
+            "DATA": tmp,
+            "ROOT": os.path.join(tmp, "library"),
+            "INDEX_DIR": os.path.join(tmp, "library_index"),
+            "INDEX_DB": os.path.join(tmp, "library_index", "index.db"),
+            "SOURCES_PATH": os.path.join(tmp, "library_sources.json"),
+            "SOURCES_STATE": os.path.join(tmp, "library_index", "library_sources_state.json"),
+            "CONF_PATH": os.path.join(tmp, "library_index", "confidence.json"),
+            "ALIASES_PATH": os.path.join(tmp, "library_index", "aliases.json"),
+            "EMBED_URL": "http://127.0.0.1:1/v1/embeddings",
+        })
+        _VC.update({"key": None, "ids": [], "mat": None})
+        _GC.update({"ver": None, "ids": [], "id2idx": {}, "src": None, "dst": None,
+                    "w": None, "etype": [], "notes": []})
+        _ALIAS_CACHE.update({"mtime": None, "map": {}})
+        _SIG_CACHE.update({"ts": 0.0, "sig": ""})
+        _EMBED_AV.update({"ts": 0.0, "val": False, "ttl": 0.0})
+        _RECENT.clear()
+
+        os.makedirs(ROOT, exist_ok=True)
+        doc = "\n".join([
+            "# 设备巡检手册",
+            "## 空压机保养",
+            "空压机每运行五百小时需要更换润滑油并清洗空气滤芯，同时检查皮带张紧度与储气罐排水阀是否正常。",
+            "空压机启动前应确认油位在刻度线之间，排气温度不得超过设定上限，异常时立即停机检查。",
+            "## 冷干机维护",
+            "冷干机每季度清洗冷凝器翅片，检查自动排水器是否堵塞，并记录蒸发压力与露点温度是否正常。",
+            "冷干机长期停机时需要排净管路积水，重新启用前先空载运行十分钟确认无异常后再带载。",
+            "## 日常点检",
+            "每日点检记录机房温度湿度与设备运行噪声，发现管路渗漏或压力波动应及时上报处理并留档。",
+        ]) + "\n"
+        rel = "设备巡检手册.md"
+        with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as f:
+            f.write(doc)
+
+        chk("_safe_path normal resolves inside ROOT",
+            (_safe_path(rel) or "").startswith(os.path.realpath(ROOT)))
+        chk("_safe_path blocks parent escape", _safe_path("../outside.txt") is None)
+        chk("_safe_path blocks empty", _safe_path("") is None)
+        chk("_safe_path blocks prefix-sibling", _safe_path("../library_x/a.txt") is None)
+
+        secs = _split_sections(doc)
+        chk("_split_sections finds headings", len(secs) == 3
+            and any("空压机保养" in h for h, _, _ in secs), secs)
+        chk("_tokens 2-grams", {"空压", "压机", "润滑"} <= _tokens("空压机润滑油"), sorted(_tokens("空压机润滑油")))
+        chk("confidence_of rejects tiny text",
+            confidence_of({"rel": "x.txt", "size": 2, "kind": "text", "ext": ".txt"}, "hi", [])["accept"] is False)
+
+        r = sync_index(force=True, with_vec=False)
+        chk("sync_index adds markdown", r.get("ok") and r.get("added") == 1 and r.get("chunks", 0) >= 3
+            and r.get("vecs") == 0 and r.get("low_conf") == 0, r)
+        r2 = sync_index(force=False, with_vec=False)
+        chk("sync_index incremental skips unchanged", r2.get("added") == 0 and r2.get("updated") == 0
+            and r2.get("skipped") == 1, r2)
+
+        st = index_status()
+        chk("index_status counts file", st.get("ok") and st.get("files") == 1 and st.get("chunks", 0) >= 3, st)
+        s = search("空压机 润滑油", top=5, expand=False)
+        chk("search finds doc (lexical)", s.get("ok") and s.get("hits") and s["hits"][0]["rel"] == rel
+            and s.get("mode") == "lexical", s.get("hits") and s["hits"][:1] or s)
+        chk("search hit snippet contains keyword",
+            bool(s.get("hits")) and "空压机" in (s["hits"][0].get("snippet") or ""), s.get("hits") and s["hits"][:1])
+        s0 = search("完全不存在的外星词汇XYZ", top=5, expand=False)
+        chk("search unrelated -> ok, no hits", s0.get("ok") is True and not s0.get("hits"), s0)
+        chk("search empty query rejected", search("")["ok"] is False and search("   ")["ok"] is False)
+
+        t = search_text("冷干机")
+        chk("search_text formats hits", "资料库命中" in t and rel in t and "冷干机" in t, t[:200])
+        rd = read_text(rel, 0, 200)
+        chk("read_text returns content with offset header", "设备巡检手册" in rd and "第 0–" in rd, rd[:120])
+        txt = read_text(rel, offset=10, chars=20)
+        chk("read_text honors offset/chars floor", "第 10–" in txt, txt[:120])
+
+        low = confidence_of({"rel": "bad.txt", "size": 30, "kind": "text", "ext": ".txt"},
+                            "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\nbad", [])
+        chk("confidence_of rejects garbled text", low["accept"] is False and low["grade"] == "low", low)
+
+        # 删文件后增量同步应级联清掉索引
+        os.remove(os.path.join(ROOT, rel))
+        _SIG_CACHE.update({"ts": 0.0, "sig": ""})
+        r3 = sync_index(force=False, with_vec=False)
+        chk("sync_index removes deleted file", r3.get("removed") == 1 and r3.get("chunks") == 0, r3)
+    finally:
+        globals().update(saved)
+        (_VC.clear(), _VC.update(saved_caches[0]))
+        _GC.clear(); _GC.update(saved_caches[1])
+        _ALIAS_CACHE.clear(); _ALIAS_CACHE.update(saved_caches[2])
+        _SIG_CACHE.clear(); _SIG_CACHE.update(saved_caches[3])
+        _EMBED_AV.clear(); _EMBED_AV.update(saved_caches[4])
+        _RECENT.clear(); _RECENT.extend(saved_caches[5])
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_library.py --selftest")

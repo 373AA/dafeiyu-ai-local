@@ -1351,3 +1351,138 @@ def default_impls():
         "dsh_task": lambda a: {"ok": False,
                                "error": "dsh_task 需要由主程序执行（宿主没注入实现）"},
     }
+
+
+def _selftest():
+    """离线自检：工具表 / 风险识别 / 授权判定 / 策略文件热加载 / 纯标准库执行器。
+    所有读写都在临时 DFY_DATA_DIR 里，不碰真实策略与审计。"""
+    import shutil
+    import sys
+    import tempfile
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    names = [t["name"] for t in TOOLS]
+    chk("tools nonempty & unique names", len(names) >= 10 and len(names) == len(set(names)), len(names))
+    chk("by_name / schemas / public_list",
+        by_name("read_file") is not None
+        and any(s["function"]["name"] == "read_file" for s in schemas())
+        and any(x["name"] == "read_file" for x in public_list()))
+
+    r = analyze("read_file", {"path": "a.txt"})
+    chk("analyze read_file -> read, not dangerous", r["level"] == "read" and not r["dangerous"], r)
+    r = analyze("run_python", {"code": "import os; os.remove('x')"})
+    chk("analyze run_python os.remove -> dangerous delete",
+        r["level"] == "exec" and r["dangerous"] and "delete" in r["tags"], r)
+    r = analyze("dsh_task", {"task": "请删除旧文件"})
+    chk("analyze dsh_task task words -> danger_word", r["dangerous"] and r["tags"] == ["danger_word"], r)
+    r = analyze("open_path", {"path": "C:/tmp/a.txt"})
+    chk("analyze open_path txt -> write not dangerous", r["level"] == "write" and not r["dangerous"], r)
+
+    host = mount_host_tools([{"name": "browser_use_tabs", "description": "tabs",
+                              "parameters": {"url": {"type": "string", "required": True}}}], reason="selftest")
+    t = by_name("browser_use_tabs")
+    chk("mount_host_tools merges schema", host == 1 and t is not None and t["level"] == "read"
+        and t["params"]["required"] == ["url"] and host_tools_mounted() and host_mount_reason() == "selftest", t)
+    unmount_host_tools()
+    chk("unmount_host_tools clears", by_name("browser_use_tabs") is None and not host_tools_mounted())
+
+    old_env = os.environ.get("DFY_DATA_DIR")
+    saved_data = dict(_DATA)
+    saved_data["trusted"] = list(_DATA.get("trusted") or [])
+    saved_session = set(_SESSION_TRUSTED)
+    saved_state = dict(_STATE)
+    tmp = tempfile.mkdtemp(prefix="dfy_tools_selftest_")
+    try:
+        os.environ["DFY_DATA_DIR"] = tmp
+        _DATA.clear()
+        _DATA.update({"policy": "ask", "trusted": [], "danger_always": True})
+        _SESSION_TRUSTED.clear()
+        _STATE.update({"mtime": -1.0, "loaded": False})
+
+        chk("policy_path in temp data", os.path.dirname(policy_path()) == os.path.abspath(tmp), policy_path())
+        chk("set_policy ask persists", set_policy("ask", danger_always=True) and os.path.exists(policy_path()))
+        d = decide("read_file", args={"path": "a.txt"})
+        chk("decide read-only -> readonly", d["allowed"] and d["rule"] == "readonly", d.get("rule"))
+        d = decide("open_path", args={"path": "C:/tmp/a.txt"})
+        chk("decide ask untrusted write -> ask_user", (not d["allowed"]) and d["ask_user"] and d["rule"] == "untrusted", d)
+        d = decide("run_python", args={"code": "import os; os.remove('x')"})
+        chk("decide dangerous -> danger_always", (not d["allowed"]) and d["ask_user"] and d["rule"] == "danger_always", d)
+        d = decide("pwsh", args={"command": "rm -rf /tmp/x"}, source="dsh")
+        chk("decide dsh unknown but dangerous -> danger_always", d["rule"] == "danger_always" and d["dangerous"], d)
+        trust("open_path")
+        d = decide("open_path", args={"path": "C:/tmp/a.txt"})
+        chk("decide trusted -> allowed", d["allowed"] and d["rule"] == "trusted", d.get("rule"))
+        untrust("open_path")
+        d = decide("open_path", args={"path": "C:/tmp/a.txt"})
+        chk("untrust restores ask", d["rule"] == "untrusted", d.get("rule"))
+        session_trust("open_path")
+        d = decide("open_path", args={"path": "C:/tmp/a.txt"})
+        chk("decide session_trusted -> allowed", d["allowed"] and d["rule"] == "session_trusted", d.get("rule"))
+        clear_session_trust()
+        set_policy("auto")
+        chk("auto allows normal exec",
+            decide("run_python", args={"code": "print(1)"})["rule"] == "policy_auto")
+        d = decide("run_python", args={"code": "import os; os.remove('x')"})
+        chk("auto still asks dangerous", d["ask_user"] and d["rule"] == "danger_always", d.get("rule"))
+        set_policy("deny")
+        d = decide("open_path", args={"path": "C:/tmp/a.txt"})
+        chk("deny rejects non-read only", (not d["allowed"]) and (not d["ask_user"]) and d["rule"] == "policy_deny", d)
+        d = decide("read_file", args={"path": "a.txt"})
+        chk("deny still allows read-only", d["allowed"] and d["rule"] == "readonly", d.get("rule"))
+        chk("decide unknown tool (agent) allowed for execute error",
+            decide("no_such_tool")["rule"] == "unknown")
+        set_policy("ask")
+        with open(policy_path(), "w", encoding="utf-8") as f:
+            f.write("{broken json")
+        _STATE.update({"mtime": -1.0, "loaded": False})
+        lp = load_policy()
+        chk("broken policy file surfaces error, keeps last policy", bool(lp.get("broken")) and lp["policy"] == "ask", lp)
+        set_policy("ask")
+        _STATE.update({"mtime": -1.0, "loaded": False})
+        load_policy()
+        chk("reload valid policy clears broken", not _DATA.get("broken"), _DATA.get("broken"))
+
+        fp = os.path.join(tmp, "hello.txt")
+        with open(fp, "w", encoding="utf-8") as f:
+            f.write("你好ABC")
+        impls = default_impls()
+        res = execute("read_file", {"path": fp}, impls=impls, source="selftest")
+        chk("execute read_file returns text", res["ok"] and "你好ABC" in res["content"], res)
+        res = execute("list_dir", {"path": tmp}, impls=impls, source="selftest")
+        chk("execute list_dir lists file", res["ok"] and "hello.txt" in res["content"], res)
+        res = execute("no_such_tool", {}, impls=impls, source="selftest")
+        chk("execute unknown tool -> ok False error", (not res["ok"]) and "未知工具" in res["error"], res)
+        ev = threading.Event()
+        ev.set()
+        res = execute("read_file", {"path": fp}, impls=impls, cancel=ev, source="selftest")
+        chk("execute cancelled -> error cancelled", (not res["ok"]) and res["error"] == "cancelled", res)
+        res = execute("list_dir", {"path": tmp}, impls={"list_dir": lambda a: (time.sleep(0.4), "late")[1]},
+                      timeout=0.05, source="selftest")
+        chk("execute timeout enforced", (not res["ok"]) and "timeout" in res["error"], res)
+    finally:
+        if old_env is None:
+            os.environ.pop("DFY_DATA_DIR", None)
+        else:
+            os.environ["DFY_DATA_DIR"] = old_env
+        _DATA.clear()
+        _DATA.update(saved_data)
+        _SESSION_TRUSTED.clear()
+        _SESSION_TRUSTED.update(saved_session)
+        _STATE.clear()
+        _STATE.update(saved_state)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_tools.py --selftest")

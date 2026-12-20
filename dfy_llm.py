@@ -570,3 +570,97 @@ def chat_stream(url, body, timeout=300, opener=None, on_delta=None, on_meta=None
     if calls:
         msg["tool_calls"] = calls
     return msg
+
+
+def _selftest():
+    """离线自检：跨线转换 / 消息归一 / SSE 增量拼接 / 流中断保留半句。不联网。"""
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else "  << " + str(detail)[:240]))
+        if not cond:
+            ok = False
+
+    chk("is_openai openai url", is_openai("https://api.deepseek.com/v1/chat/completions")
+        and not is_openai("http://127.0.0.1:8090/api/chat"))
+
+    b = {
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "看图", "images": ["data:image/png;base64,AAAA"]},
+            {"role": "assistant", "content": "", "thinking": "先读文件",
+             "tool_calls": [{"id": "call_1", "function": {"name": "read_file", "arguments": {"path": "a.txt"}}}]},
+            {"role": "tool", "content": "OK"},
+        ],
+        "options": {"temperature": 0.3, "num_predict": 128, "num_ctx": 4096},
+        "think": False, "format": "json", "keep_alive": "5m", "_dfy_local_base": "x",
+    }
+    oa = to_openai_body(b, "https://api.deepseek.com/v1/chat/completions")
+    chk("to_openai_body drops keep_alive/options/private",
+        "keep_alive" not in oa and "options" not in oa and "_dfy_local_base" not in oa, list(oa))
+    chk("to_openai_body maps options", oa.get("max_tokens") == 128 and oa.get("temperature") == 0.3, oa)
+    chk("to_openai_body format json", oa.get("response_format") == {"type": "json_object"}, oa.get("response_format"))
+    chk("to_openai_body deepseek think off", oa.get("thinking") == {"type": "disabled"}, oa.get("thinking"))
+    parts = oa["messages"][0]["content"]
+    chk("to_openai_body images -> parts",
+        isinstance(parts, list) and parts[0] == {"type": "text", "text": "看图"}
+        and parts[1]["type"] == "image_url"
+        and parts[1]["image_url"]["url"].startswith("data:image/png;base64,"), parts)
+    tc = oa["messages"][1]["tool_calls"][0]
+    chk("to_openai_body tool_calls arguments -> str",
+        tc["id"] == "call_1" and tc["function"]["arguments"] == '{"path": "a.txt"}', tc)
+    chk("to_openai_body assistant reasoning_content",
+        oa["messages"][1].get("reasoning_content") == "先读文件", oa["messages"][1])
+    chk("to_openai_body tool role gets tool_call_id", oa["messages"][2].get("tool_call_id") == "call_0", oa["messages"][2])
+    other = to_openai_body({"model": "glm-4", "messages": [], "think": False},
+                           "https://open.bigmodel.cn/v1/chat/completions")
+    chk("to_openai_body no deepseek field for other vendor", "thinking" not in other, other)
+
+    m = from_openai_message({
+        "role": "assistant", "content": [{"type": "text", "text": "你好"}],
+        "reasoning_content": "思考",
+        "tool_calls": [
+            {"id": "c1", "function": {"name": "read_file", "arguments": '{"path": "x"}'}},
+            {"function": {"name": "bad", "arguments": "{not-json"}},
+        ],
+    })
+    chk("from_openai_message parts content", m["content"] == "你好" and m.get("thinking") == "思考", m)
+    chk("from_openai_message parses arguments",
+        m["tool_calls"][0]["function"]["arguments"] == {"path": "x"}
+        and m["tool_calls"][1]["function"]["arguments"] == {"_raw": "{not-json"}, m["tool_calls"])
+    chk("_parse_args empty / bad / ok",
+        _parse_args("") == {} and _parse_args("nope") == {"_raw": "nope"} and _parse_args('{"a":1}') == {"a": 1})
+
+    sse = [
+        b": keepalive\n",
+        b'data: {"choices":[{"delta":{"content":"\xe4\xbd\xa0"}}]}\n',
+        b'data: {"choices":[{"delta":{"reasoning_content":"reason"}}]}\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\\"pa"}}]}}]}\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\\":\\"a\\"}"}}]}}]}\n',
+        b'data: {"usage":{"prompt_tokens":10,"completion_tokens":3},"choices":[]}\n',
+        b"data: [DONE]\n",
+    ]
+    deltas, metas = [], []
+    msg = _stream_openai(sse, on_delta=deltas.append, on_meta=metas.append)
+    chk("_stream_openai content+thinking", msg["content"] == "你" and msg.get("thinking") == "reason", msg)
+    chk("_stream_openai tool_calls merged",
+        msg["tool_calls"] == [{"id": "call_1", "function": {"name": "read_file", "arguments": {"path": "a"}}}],
+        msg.get("tool_calls"))
+    chk("_stream_openai callbacks",
+        "".join(deltas) == "你" and bool(metas) and metas[0]["prompt_eval_count"] == 10
+        and metas[0]["eval_count"] == 3, (deltas, metas))
+
+    sb = StreamBroken("半句", [{"function": {"name": "x"}}], cause=TimeoutError("t"))
+    chk("StreamBroken keeps partial",
+        sb.partial == "半句" and len(sb.calls) == 1 and sb.err_name == "TimeoutError", sb.err_text)
+
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: dfy_llm.py --selftest")
