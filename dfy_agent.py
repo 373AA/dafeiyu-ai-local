@@ -155,6 +155,232 @@ def public_messages(msgs, cap=20000):
     return out
 
 
+# ---------------------------------------------------------------- 同一轮多个工具调用
+# 只读调用（read 级、非高危、已过校验/审批/去重）同一轮 ≥2 个时并发执行：
+# 模型一次要「查资料库 + 查记忆 + 搜网页」时，耗时从三者相加变成取最大值。
+# 写/执行类工具、或混合批次仍按原顺序串行——有副作用的动作必须按模型给的顺序发生。
+# 开关与上限在 dfy_context 配置：data\context.json 的 parallel_read / parallel_max，
+# 环境变量 DFY_CTX_PARALLEL=0 关闭；任何异常都退回串行。
+
+def _parallel_workers(planned):
+    """这批 planned 能并发吗？能就返回并发上限（>=2），不能返回 0。"""
+    if len(planned) < 2:
+        return 0
+    try:
+        import dfy_context as _C
+        c = _C.cfg()
+    except Exception:
+        return 0
+    if not c.get("parallel_read", True):
+        return 0
+    for it in planned:
+        try:
+            risk = T.analyze(it["c"]["name"], it["c"]["args"])
+        except Exception:
+            return 0
+        if risk.get("level") != "read" or risk.get("dangerous"):
+            return 0
+    try:
+        n = int(c.get("parallel_max", 4) or 4)
+    except Exception:
+        n = 4
+    return max(2, min(8, n))
+
+
+def _exec_one(c, rule, why, impls, cancel, emit=None):
+    """跑一个已通过前置检查的调用，返回 T.execute 的结果（不抛）。"""
+    if emit is not None:
+        emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
+    try:
+        return T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
+    except Exception as e:                      # execute 自己不抛，这里只兜底
+        return {"ok": False, "content": "", "ms": 0, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _settle_one(it, r, msgs, steps, emit, result_cap):
+    """把一个调用的结果写成 tool 消息 + steps + result 事件。"""
+    c = it["c"]
+    body = r["content"] if r.get("ok") else (
+        "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
+    msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"], args=c["args"]))
+    if r.get("image"):
+        msgs.append(_image_msg(c["name"], r["image"]))
+        emit("image", name=c["name"])
+    steps.append({"name": c["name"], "args": c["args"], "ok": r["ok"],
+                  "content": body, "ms": r["ms"], "ask": "auto", "rule": it["rule"]})
+    emit("result", name=c["name"], ok=r["ok"], ms=r["ms"], content=(body or "")[:result_cap])
+
+
+def _run_call_batch(calls, *, msgs, steps, emit, ask, cancel, impls, seen,
+                    budget=0.0, t0=None, st=None, result_cap=2000):
+    """处理一次 assistant 回复里的全部 tool_calls。返回 "" 或 "cancelled"。
+
+    先把每个调用过一遍确定性前置检查（去重 / 参数校验 / 审批），产生 entries（保持调用顺序，
+    跳过的项把自己的 tool 消息与 step 一起先存着）；再按顺序落账：
+      全是只读且 ≥2 个 → 并发（块内同时开跑、按原顺序收结果），耗时取最大值；
+      写/执行类或混合批次 → 照旧顺序串行，每个调用执行前现查一次时间预算。
+    tool 消息顺序 = 模型给的调用顺序，tool_call_id 一一对应；任何异常退回串行。
+    """
+    st = st if st is not None else {}
+    if t0 is None:
+        t0 = time.monotonic()
+    entries = []
+
+    def _skip_entry(msg, step):
+        entries.append({"skip": True, "msgs": [msg], "step": step})
+
+    for c in calls:
+        if cancel.is_set():
+            return "cancelled"
+        key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
+        if key in seen:
+            # 跳过也要落审计：日志里只有跑成的那些，看起来才像模型从没试过危险动作
+            T.record_event(c["name"], c["args"], False, "agent", "repeat")
+            _skip_entry(_tool_msg(c["name"],
+                                  "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
+                                  c["id"], args=c["args"]),
+                        {"name": c["name"], "args": c["args"], "ok": False,
+                         "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
+            emit("skip", name=c["name"], args=c["args"])
+            continue
+        seen.add(key)
+
+        # 参数校验（dfy_context.validate_args）：缺必填 / 类型不对 / 枚举不合法就不执行，
+        # 把可读的错误回填给模型让它改，而不是把错参数塞进工具实现里炸一条看不懂的异常。
+        _ok_a, _clean_a, _err_a = _check_args(c["name"], c["args"])
+        if not _ok_a:
+            _why_a = "；".join(str(x) for x in _err_a) or "参数不符合工具定义"
+            T.record_event(c["name"], c["args"], False, "agent", "invalid_args")
+            _skip_entry(_tool_msg(c["name"],
+                                  "（参数校验没通过，这一步没有执行：%s。请对照该工具的参数定义改好后再调一次。）" % _why_a,
+                                  c["id"], args=c["args"]),
+                        {"name": c["name"], "args": c["args"], "ok": False,
+                         "content": "参数校验失败：" + _why_a, "ms": 0, "ask": "invalid"})
+            emit("invalid", name=c["name"], args=c["args"], errors=list(_err_a))
+            continue
+        if _clean_a != c["args"]:
+            c["args"] = _clean_a
+
+        allowed = True
+        rule = ""
+        why = ""
+        if T.needs_ask(c["name"], c["args"]):
+            dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
+            if isinstance(dec, dict):
+                allowed = bool(dec.get("allowed"))
+                rule = str(dec.get("rule") or "")
+                why = str(dec.get("detail") or "")
+            else:                       # 老调用方只回布尔，别硬拆
+                allowed = bool(dec)
+                rule = "granted" if allowed else "denied"
+            emit("ask", name=c["name"], args=c["args"], allowed=allowed,
+                 rule=rule, why=why)
+            if not allowed:
+                # 拒绝也要说清按哪条判的：以后问「这步为什么没拦」有据可查
+                T.record_event(c["name"], c["args"], False, "agent", "denied",
+                               extra={"rule": rule, "why": why})
+                _skip_entry(_tool_msg(c["name"],
+                                      "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
+                                      c["id"], args=c["args"]),
+                            {"name": c["name"], "args": c["args"], "ok": False,
+                             "content": "用户拒绝", "ms": 0, "ask": "deny", "rule": rule})
+                emit("deny", name=c["name"], args=c["args"], rule=rule, why=why)
+                continue
+
+        if not rule:
+            # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
+            # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
+            try:
+                _d0 = T.decide(c["name"], args=c["args"])
+                rule = str(_d0.get("rule") or "")
+                why = str(_d0.get("detail") or "")
+            except Exception:
+                pass
+        entries.append({"skip": False, "c": c, "rule": rule, "why": why})
+
+    def _budget_trip():
+        if budget and not st.get("budget_hit") and (time.monotonic() - t0) > budget:
+            st["budget_hit"] = True
+            emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
+        return bool(st.get("budget_hit"))
+
+    def _budget_skip(c):
+        # 超预算后别再往外发请求：回填一条说明，让模型拿已有结果收尾
+        T.record_event(c["name"], c["args"], False, "agent", "budget")
+        msgs.append(_tool_msg(c["name"],
+                              "（本轮工具时间预算已用完，这一步没有执行。"
+                              "请直接基于已经拿到的结果回答用户，不要再调工具。）",
+                              c["id"], args=c["args"]))
+        steps.append({"name": c["name"], "args": c["args"], "ok": False,
+                      "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
+        emit("skip", name=c["name"], args=c["args"], reason="budget")
+
+    runnable = [e for e in entries if not e["skip"]]
+    workers = _parallel_workers(runnable) if runnable else 0
+    if not runnable:
+        workers = 0
+
+    i = 0
+    n = len(entries)
+    while i < n:
+        e = entries[i]
+        if e["skip"]:
+            msgs.extend(e["msgs"])
+            steps.append(e["step"])
+            i += 1
+            continue
+        if not workers:
+            i += 1
+            if _budget_trip():
+                _budget_skip(e["c"])
+                continue
+            r = _exec_one(e["c"], e["rule"], e["why"], impls, cancel, emit)
+            _settle_one(e, r, msgs, steps, emit, result_cap)
+            continue
+        # 连续的一段只读调用攒成一块（不超过并发上限）
+        chunk = []
+        while i < n and not entries[i]["skip"] and len(chunk) < workers:
+            chunk.append(entries[i])
+            i += 1
+        if len(chunk) == 1:
+            it = chunk[0]
+            if _budget_trip():
+                _budget_skip(it["c"])
+                continue
+            r = _exec_one(it["c"], it["rule"], it["why"], impls, cancel, emit)
+            _settle_one(it, r, msgs, steps, emit, result_cap)
+            continue
+        if _budget_trip():
+            for it in chunk:
+                _budget_skip(it["c"])
+            continue
+        rs = [None] * len(chunk)
+        for it in chunk:
+            emit("run", name=it["c"]["name"], args=it["c"]["args"], rule=it["rule"], why=it["why"])
+        ths = []
+        for idx, it in enumerate(chunk):
+            def _work(_i=idx, _it=it):
+                rs[_i] = _exec_one(_it["c"], _it["rule"], _it["why"], impls, cancel, emit=None)
+            th = threading.Thread(target=_work, daemon=True, name="dfy-read-%d" % idx)
+            th.start()
+            ths.append(th)
+        for idx, it in enumerate(chunk):
+            tmo = 0.0
+            try:
+                tmo = float((T.by_name(it["c"]["name"]) or {}).get("timeout") or 0)
+            except Exception:
+                tmo = 0.0
+            cap = (tmo or 120.0) + 5.0
+            ths[idx].join(cap)
+            if rs[idx] is None:
+                rs[idx] = {"ok": False, "ms": int(cap * 1000), "error": "timeout(join>%ss)" % cap,
+                           "content": "（%s 超过 %s 秒没返回，已放弃等待）" % (it["c"]["name"], cap)}
+        for idx, it in enumerate(chunk):
+            _settle_one(it, rs[idx], msgs, steps, emit, result_cap)
+    return ""
+
+
+
 def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                on_event=None, cancel=None, ask=None, budget=0):
     """带流式的版本：每轮边收边把字吐给 on_event("delta")，工具照旧后端执行。
@@ -263,103 +489,13 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             stopped = "max_steps"
             break
 
-        for c in calls:
-            if cancel.is_set():
-                stopped = "cancelled"
-                break
-            # 同一轮里排了好几个工具：前一个跑久了，后一个到点也别再发
-            if budget and not budget_hit and (time.monotonic() - t0) > budget:
-                budget_hit = True
-                emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
-            if budget_hit:
-                # 超预算后别再往外发请求：回填一条说明，让模型拿已有结果收尾
-                T.record_event(c["name"], c["args"], False, "agent", "budget")
-                msgs.append(_tool_msg(c["name"],
-                                      "（本轮工具时间预算已用完，这一步没有执行。"
-                                      "请直接基于已经拿到的结果回答用户，不要再调工具。）",
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
-                emit("skip", name=c["name"], args=c["args"], reason="budget")
-                continue
-            key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
-            if key in seen:
-                # 跳过也要落审计：日志里只有跑成的那些，看起来才像模型从没试过危险动作
-                T.record_event(c["name"], c["args"], False, "agent", "repeat")
-                msgs.append(_tool_msg(c["name"],
-                                      "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
-                emit("skip", name=c["name"], args=c["args"])
-                continue
-            seen.add(key)
-
-            # 参数校验（dfy_context.validate_args）：缺必填 / 类型不对 / 枚举不合法就不执行，
-            # 把可读的错误回填给模型让它改，而不是把错参数塞进工具实现里炸一条看不懂的异常。
-            _ok_a, _clean_a, _err_a = _check_args(c["name"], c["args"])
-            if not _ok_a:
-                _why_a = "；".join(str(x) for x in _err_a) or "参数不符合工具定义"
-                T.record_event(c["name"], c["args"], False, "agent", "invalid_args")
-                msgs.append(_tool_msg(c["name"],
-                                      "（参数校验没通过，这一步没有执行：%s。请对照该工具的参数定义改好后再调一次。）" % _why_a,
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "参数校验失败：" + _why_a, "ms": 0, "ask": "invalid"})
-                emit("invalid", name=c["name"], args=c["args"], errors=list(_err_a))
-                continue
-            if _clean_a != c["args"]:
-                c["args"] = _clean_a
-
-            allowed = True
-            rule = ""
-            why = ""
-            if T.needs_ask(c["name"], c["args"]):
-                dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
-                if isinstance(dec, dict):
-                    allowed = bool(dec.get("allowed"))
-                    rule = str(dec.get("rule") or "")
-                    why = str(dec.get("detail") or "")
-                else:                       # 老调用方只回布尔，别硬拆
-                    allowed = bool(dec)
-                    rule = "granted" if allowed else "denied"
-                emit("ask", name=c["name"], args=c["args"], allowed=allowed,
-                     rule=rule, why=why)
-                if not allowed:
-                    # 拒绝也要说清按哪条判的：以后问「这步为什么没拦」有据可查
-                    T.record_event(c["name"], c["args"], False, "agent", "denied",
-                                   extra={"rule": rule, "why": why})
-                    msgs.append(_tool_msg(c["name"],
-                                          "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
-                                          c["id"], args=c["args"]))
-                    steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                                  "content": "用户拒绝", "ms": 0, "ask": "deny",
-                                  "rule": rule})
-                    emit("deny", name=c["name"], args=c["args"], rule=rule, why=why)
-                    continue
-
-            if not rule:
-                # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
-                # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
-                try:
-                    _d0 = T.decide(c["name"], args=c["args"])
-                    rule = str(_d0.get("rule") or "")
-                    why = str(_d0.get("detail") or "")
-                except Exception:
-                    pass
-            emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
-            r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
-            body = r["content"] if r["ok"] else (
-                "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
-            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"], args=c["args"]))
-            if r.get("image"):
-                msgs.append(_image_msg(c["name"], r["image"]))
-                emit("image", name=c["name"])
-            steps.append({"name": c["name"], "args": c["args"], "ok": r["ok"],
-                          "content": body, "ms": r["ms"], "ask": "auto",
-                          "rule": rule})
-            emit("result", name=c["name"], ok=r["ok"], ms=r["ms"],
-                 content=(body or "")[:2000])
+        _st = {"budget_hit": budget_hit}
+        _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
+                                impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
+                                result_cap=2000)
+        budget_hit = _st["budget_hit"]
+        if _canc == "cancelled":
+            stopped = "cancelled"
         if stopped == "cancelled":
             break
 
@@ -465,104 +601,14 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             stopped = "max_steps"
             break
 
-        for c in calls:
-            if cancel.is_set():
-                stopped = "cancelled"
-                break
-            # 同一轮里排了好几个工具：前一个跑久了，后一个到点也别再发
-            if budget and not budget_hit and (time.monotonic() - t0) > budget:
-                budget_hit = True
-                emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
-            if budget_hit:
-                # 超预算后别再往外发请求：回填一条说明，让模型拿已有结果收尾
-                T.record_event(c["name"], c["args"], False, "agent", "budget")
-                msgs.append(_tool_msg(c["name"],
-                                      "（本轮工具时间预算已用完，这一步没有执行。"
-                                      "请直接基于已经拿到的结果回答用户，不要再调工具。）",
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "工具时间预算用完，未执行", "ms": 0, "ask": "budget"})
-                emit("skip", name=c["name"], args=c["args"], reason="budget")
-                continue
-            key = c["name"] + "|" + json.dumps(c["args"], ensure_ascii=False, sort_keys=True)
-            if key in seen:
-                # 同一个工具同一个参数再来一次 = 模型在原地打转，别陪着绕（跳过也留审计）
-                T.record_event(c["name"], c["args"], False, "agent", "repeat")
-                msgs.append(_tool_msg(c["name"],
-                                      "（这一步和上一步参数完全一样，已跳过。换个思路，或直接回答用户。）",
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "重复调用，已跳过", "ms": 0, "ask": "repeat"})
-                emit("skip", name=c["name"], args=c["args"])
-                continue
-            seen.add(key)
-
-            # 参数校验（dfy_context.validate_args）：缺必填 / 类型不对 / 枚举不合法就不执行，
-            # 把可读的错误回填给模型让它改，而不是把错参数塞进工具实现里炸一条看不懂的异常。
-            _ok_a, _clean_a, _err_a = _check_args(c["name"], c["args"])
-            if not _ok_a:
-                _why_a = "；".join(str(x) for x in _err_a) or "参数不符合工具定义"
-                T.record_event(c["name"], c["args"], False, "agent", "invalid_args")
-                msgs.append(_tool_msg(c["name"],
-                                      "（参数校验没通过，这一步没有执行：%s。请对照该工具的参数定义改好后再调一次。）" % _why_a,
-                                      c["id"], args=c["args"]))
-                steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                              "content": "参数校验失败：" + _why_a, "ms": 0, "ask": "invalid"})
-                emit("invalid", name=c["name"], args=c["args"], errors=list(_err_a))
-                continue
-            if _clean_a != c["args"]:
-                c["args"] = _clean_a
-
-            allowed = True
-            rule = ""
-            why = ""
-            if T.needs_ask(c["name"], c["args"]):
-                dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
-                if isinstance(dec, dict):
-                    allowed = bool(dec.get("allowed"))
-                    rule = str(dec.get("rule") or "")
-                    why = str(dec.get("detail") or "")
-                else:                       # 老调用方只回布尔，别硬拆
-                    allowed = bool(dec)
-                    rule = "granted" if allowed else "denied"
-                emit("ask", name=c["name"], args=c["args"], allowed=allowed,
-                     rule=rule, why=why)
-                if not allowed:
-                    # 拒绝也要说清按哪条判的：以后问「这步为什么没拦」有据可查
-                    T.record_event(c["name"], c["args"], False, "agent", "denied",
-                                   extra={"rule": rule, "why": why})
-                    msgs.append(_tool_msg(c["name"],
-                                          "用户拒绝了这次操作，没有执行。换个办法，或者先问清楚再动手。",
-                                          c["id"], args=c["args"]))
-                    steps.append({"name": c["name"], "args": c["args"], "ok": False,
-                                  "content": "用户拒绝", "ms": 0, "ask": "deny",
-                                  "rule": rule})
-                    emit("deny", name=c["name"], args=c["args"], rule=rule, why=why)
-                    continue
-
-            if not rule:
-                # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
-                # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
-                try:
-                    _d0 = T.decide(c["name"], args=c["args"])
-                    rule = str(_d0.get("rule") or "")
-                    why = str(_d0.get("detail") or "")
-                except Exception:
-                    pass
-            emit("run", name=c["name"], args=c["args"], rule=rule, why=why)
-            r = T.execute(c["name"], c["args"], impls=impls, cancel=cancel)
-            body = r["content"] if r["ok"] else (
-                "[工具出错] " + (str(r.get("content") or "").strip() or r.get("error") or "未知错误"))
-            msgs.append(_tool_msg(c["name"], body or "（无输出）", c["id"], args=c["args"]))
-            if r.get("image"):
-                msgs.append(_image_msg(c["name"], r["image"]))
-                emit("image", name=c["name"])
-            steps.append({"name": c["name"], "args": c["args"], "ok": r["ok"],
-                          "content": body, "ms": r["ms"], "ask": "auto",
-                          "rule": rule})
-            emit("result", name=c["name"], ok=r["ok"], ms=r["ms"],
-                 content=(body or "")[:400])
-        if stopped in ("cancelled",):
+        _st = {"budget_hit": budget_hit}
+        _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
+                                impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
+                                result_cap=400)
+        budget_hit = _st["budget_hit"]
+        if _canc == "cancelled":
+            stopped = "cancelled"
+        if stopped == "cancelled":
             break
 
     answer = ""

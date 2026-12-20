@@ -19,8 +19,12 @@
    data/artifacts/<日期>-<工具>-<sha1前12位>.txt，上下文里保留前 4000 字 + 路径，
    模型要更多内容可以用 read_file 去读，信息不再被截断丢掉。
 
+4. 只读工具并发（dfy_agent._parallel_workers 读 parallel_read / parallel_max）
+   同一轮 ≥2 个 read 级、非高危调用并发执行，耗时取最大值而不是相加；写/执行类仍串行。
+   环境变量 DFY_CTX_PARALLEL=0 关闭。
+
 配置：data/context.json（全部可选，见 DEFAULTS），或环境变量单独关闭：
-  DFY_CTX_VALIDATE=0 / DFY_CTX_AGING=0 / DFY_CTX_ARTIFACT=0
+  DFY_CTX_VALIDATE=0 / DFY_CTX_AGING=0 / DFY_CTX_ARTIFACT=0 / DFY_CTX_PARALLEL=0
 任何一处出异常都退回原行为，不影响主流程。
 
 跑法： <venv>\\Scripts\\python.exe dfy_context.py --selftest
@@ -40,6 +44,8 @@ DEFAULTS = {
     "max_chars": 700,         # 更早的 tool 结果超过这个长度才压缩
     "artifact_on": True,      # 超长工具结果全文落盘
     "artifact_max_files": 300,  # 产物目录最多留多少个文件（按 mtime 删最旧的）
+    "parallel_read": True,    # 同一轮 ≥2 个只读工具调用并发执行（写/执行类仍串行）
+    "parallel_max": 4,        # 并发上限（2~8）
 }
 _MARK = "<已压缩"
 _CFG = {"path": None, "mtime": None, "val": None}
@@ -84,10 +90,12 @@ def cfg():
                 _CFG.update(path=p, mtime=m, val={})
     for k, env, flip in (("validate_on", "DFY_CTX_VALIDATE", True),
                          ("aging_on", "DFY_CTX_AGING", True),
-                         ("artifact_on", "DFY_CTX_ARTIFACT", True)):
+                         ("artifact_on", "DFY_CTX_ARTIFACT", True),
+                         ("parallel_read", "DFY_CTX_PARALLEL", True)):
         if os.environ.get(env) == "0":
             out[k] = False
-    for k, lo, hi in (("keep_recent", 0, 50), ("max_chars", 120, 20000), ("artifact_max_files", 10, 5000)):
+    for k, lo, hi in (("keep_recent", 0, 50), ("max_chars", 120, 20000), ("artifact_max_files", 10, 5000),
+                      ("parallel_max", 2, 8)):
         try:
             v = int(out.get(k))
         except Exception:
