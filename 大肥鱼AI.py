@@ -6730,20 +6730,18 @@ try:
 except Exception as _e:
     print("[MemGuard] 启动失败：%r" % _e)
 
-# DeepBuddy：开大肥鱼AI 的时候把它也带起来（已经在跑就不重复起）。
-# 它是一整套 Agent 执行层（工具集 + 危险命令确认门 + 后台进程），
-# QQ 那边要用它的能力，所以两件事一起做：拉起窗口、预热模块。
+# DeepBuddy：只借它的 Agent 执行层（进程内 import 模块），启动时不再自动拉起
+# 独立窗口；需要 DeepBuddy 界面时再用 qq_buddy_launch 或手动启动。QQ 域本次不动。
 def _boot_buddy():
     try:
         import dfy_buddy
-        # DeepBuddy 是外部程序（默认 D:\DeepBuddy\deepbuddy.py，DFY_BUDDY_DIR 可改）；
+        # DeepBuddy 是外部程序（默认 <v2>\DeepBuddy\deepbuddy.py，DFY_BUDDY_DIR 可改）；
         # 本机没装就安静跳过——别再每次启动都报「找不到」还去尝试加载模块。
         if not os.path.isfile(dfy_buddy.BUDDY_PY):
             print("[DeepBuddy] 未安装（%s 不存在），跳过" % dfy_buddy.BUDDY_PY)
             return
-        r = dfy_buddy.launch()
-        print("[DeepBuddy] %s" % r)
-        dfy_buddy.module()
+        db = dfy_buddy.module()
+        print("[DeepBuddy] %s" % {"ok": db is not None, "loaded": db is not None})
     except Exception as _e:
         print("[DeepBuddy] 启动失败：%r" % _e)
 
