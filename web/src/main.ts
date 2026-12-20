@@ -59,6 +59,8 @@ import { install as installQQPage, stats as qqPageStats } from './modules/qqpage
 import { install as installDshUi, stats as dshUiStats } from './modules/dshui';
 import { install as installLibrary, stats as libraryStats } from './modules/library';
 import { install as installCron, stats as cronStats } from './modules/cron';
+// 经验手册：夜间巩固候选的确认入口（侧栏「经验手册」弹窗）
+import { install as installPlaybook, stats as playbookStats } from './modules/playbook';
 import { install as installCreate, stats as createStats } from './modules/create';
 import { install as installDshwork, stats as dshworkStats } from './modules/dshwork';
 import { install as installWork, stats as workStats } from './modules/work';
@@ -193,6 +195,8 @@ guard('dshui', () => installDshUi(), undefined);
 guard('library', () => installLibrary(), undefined);
 // 定时任务：本机 cron 表 + 到点跑 agent（第 126 块）
 guard('cron', () => installCron(), undefined);
+// 经验手册：待确认候选（记忆新增/遗忘/经验）+ 已生效手册，侧栏「经验手册」弹窗
+guard('playbook', () => installPlaybook(), undefined);
 // AI 创作：说一句话出图（第 127 块）
 guard('create', () => installCreate(), undefined);
 // DSH 工作区：直接驱动 DSH headless 内核（第 128 块）
