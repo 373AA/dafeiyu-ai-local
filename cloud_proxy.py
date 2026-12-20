@@ -44,6 +44,22 @@ def cfg():
     return api_base.config()
 
 
+_DFY_SRC = r"G:\dafeiyu_v2\src\dafeiyu-ai-local"
+
+
+def _dfy_mod(name):
+    """懒加载 src 下的 dfy_* 模块（部署在 proxy 目录时 sys.path 里没有它们）；失败返回 None。"""
+    try:
+        return __import__(name)
+    except Exception:
+        try:
+            if _DFY_SRC not in sys.path:
+                sys.path.insert(0, _DFY_SRC)
+            return __import__(name)
+        except Exception:
+            return None
+
+
 def llama_mode(c=None):
     """本地这条是不是交给 llama.cpp 跑。"""
     return api_base.local_backend(c) == "llamacpp"
@@ -217,7 +233,7 @@ def _ollama_tool_calls(tcs):
     return out
 
 
-def to_openai_messages(messages):
+def to_openai_messages(messages, deepseek=False):
     """Ollama 的 images:[base64] → OpenAI 的 content 数组；顺带翻译工具会话。"""
     out = []
     last_ids = {}       # 工具名 → 最近一次 assistant 声明的 tool_call id，给工具回填兜底
@@ -244,7 +260,13 @@ def to_openai_messages(messages):
             oa = _openai_tool_calls(tcs)
             for item in oa:
                 last_ids[item["function"]["name"]] = item["id"]
-            out.append({"role": "assistant", "content": text or "", "tool_calls": oa})
+            item = {"role": "assistant", "content": text or "", "tool_calls": oa}
+            if deepseek:
+                # DeepSeek 思考模式要求 tool_calls 回填时带上 reasoning_content；
+                # 历史消息里没有就填空串，实测也能过（缺字段才 400）。
+                item["reasoning_content"] = (m.get("reasoning_content") or m.get("thinking")
+                                             or m.get("reasoning") or "")
+            out.append(item)
             continue
         images = m.get("images") or []
         if images:
@@ -285,9 +307,11 @@ def to_openai_payload(body, c):
     opts = body.get("options") or {}
     model = resolve_model(body, c)
     mc = model_cfg_for(model, c) or {}
+    _ds = ("deepseek" in str(model).lower()
+           or "deepseek" in str(c.get("base_url") or "").lower())
     p = {
         "model": model,
-        "messages": to_openai_messages(body.get("messages")),
+        "messages": to_openai_messages(body.get("messages"), deepseek=_ds),
         "stream": bool(body.get("stream")),
         "temperature": opts.get("temperature", 0.7),
     }
@@ -1243,6 +1267,18 @@ async def _fail(request, raw_body, c, streaming, err):
 
 
 async def cloud_chat(request, body, c, raw_body):
+    # 类脑四期 P1：难度感知模型路由（默认关闭；cloud_config.json 写 difficulty_route:{"enabled":true,"low":"...","high":"..."} 才生效）
+    try:
+        _rt = c.get("difficulty_route")
+        _bg = _dfy_mod("dfy_budget") if isinstance(_rt, dict) and _rt.get("enabled") else None
+        if _bg is not None and isinstance(body, dict):
+            _lv = _bg.estimate(body.get("messages"), body.get("tools")).get("level")
+            _cur = resolve_model(body, c)
+            _rm = _bg.route_model(_cur, _lv, _rt)
+            if _rm and _rm != _cur:
+                body = dict(body); body["model"] = _rm
+    except Exception:
+        pass
     wire = upstream_wire(c, resolve_model(body, c))
     payload = (to_anthropic_payload(body, c) if wire == "anthropic"
               else to_openai_payload(body, c))
@@ -1250,6 +1286,8 @@ async def cloud_chat(request, body, c, raw_body):
     state = {"prepared": False}
 
     # 429 先自己重试两次（尊重 Retry-After），很多限流是瞬时的，等几秒就好
+    # 类脑四期 P0：等待时间改指数退避 + 全抖动（dfy_backoff.delay_after），避免多路重试同时撞回上游
+    _bk = _dfy_mod("dfy_backoff")
     for attempt in range(3):
         try:
             if wire == "anthropic":
@@ -1262,9 +1300,12 @@ async def cloud_chat(request, body, c, raw_body):
             quota_over = (e.status == 429 and e.retry_after == -1)
             retriable = (e.status == 429 and not quota_over) or e.status >= 500
             if retriable and attempt < 2:
-                wait = 1.5 if attempt == 0 else 3.0
-                if isinstance(e.retry_after, float) and 0 < e.retry_after <= 8:
-                    wait = e.retry_after
+                if _bk is not None:
+                    wait = _bk.delay_after(attempt, e.retry_after, base=1.5, cap=8.0, ra_cap=8.0)
+                else:
+                    wait = 1.5 if attempt == 0 else 3.0
+                    if isinstance(e.retry_after, float) and 0 < e.retry_after <= 8:
+                        wait = e.retry_after
                 await asyncio.sleep(wait)
                 continue
             return await _fail(request, raw_body, c, streaming, e)

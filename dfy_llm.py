@@ -105,6 +105,180 @@ def _image_part(img):
     return {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (mime, s)}}
 
 
+def _exact_tok(s, cache=None):
+    """用本机 Basalt 的 /tokenize 精确数 token（中文 1 字≈0.8 token，不能拍脑袋除 2）。"""
+    s = str(s or "")
+    if not s:
+        return 0
+    if cache is not None and s in cache:
+        return cache[s]
+    n = 0
+    try:
+        import api_base
+        u = api_base._engine_root() + "/tokenize"
+        req = urllib.request.Request(
+            u, data=json.dumps({"content": s}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with api_base._LOCAL_OPENER.open(req, timeout=3) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        toks = d.get("tokens")
+        if isinstance(toks, list):
+            n = len(toks)
+    except Exception:
+        n = 0
+    if n <= 0:
+        n = max(1, int(len(s) / 1.3) + 1)     # 分词接口不可用时的保守后备
+    if cache is not None:
+        cache[s] = n
+    return n
+
+
+def _msg_tok(m, cache=None):
+    n = 8
+    c = m.get("content")
+    if isinstance(c, list):
+        for p in c:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "text":
+                n += _exact_tok(p.get("text") or "", cache)
+            else:
+                n += 800          # 图片按固定锚点估，base64 不能按字符算
+    elif c:
+        n += _exact_tok(c, cache)
+    if m.get("tool_calls"):
+        try:
+            n += _exact_tok(json.dumps(m["tool_calls"], ensure_ascii=False), cache)
+        except Exception:
+            pass
+    if m.get("images"):
+        n += 800 * len(m["images"])
+    return n
+
+
+def _clip_str(s, cap):
+    if len(s) <= cap:
+        return s
+    head = int(cap * 0.72)
+    tail = max(0, cap - head)
+    return (s[:head] + "\n…（本地模型上下文不足，已截断 %d 字）…\n" % (len(s) - cap)
+            + (s[-tail:] if tail else ""))
+
+
+def _fit_local_context(b, url):
+    """本地 Basalt 发请求前按真实窗口做一次预算裁剪。
+
+    无审查档只有 16K，大肥鱼的人格 + 工具 schema + 历史一旦超窗，Basalt 会直接报
+    context_length_exceeded；这里先丢最老的历史，再削超长工具输出/系统提示，并把
+    max_tokens 收进剩余空间。云端 URL 不参与。
+    """
+    try:
+        low = str(url or "").lower()
+        if not ("127.0.0.1" in low or "localhost" in low or "[::1]" in low):
+            return b
+        import api_base
+        budget = int(api_base.local_context() or 0)
+        if budget <= 0:
+            return b
+        msgs = [dict(m) for m in (b.get("messages") or [])]
+        if not msgs:
+            return b
+        tools = b.get("tools") or []
+        tok_cache = {}
+        tool_tok = 0
+        if tools:
+            try:
+                tool_tok = _exact_tok(json.dumps(tools, ensure_ascii=False), tok_cache)
+            except Exception:
+                tool_tok = 0
+        want = int(b.get("max_tokens") or 0) or 1200
+        # Basalt 单槽：16K 无审查档输出留 1/4（4K）够用，留太高会把输入挤没
+        want = max(256, min(want, max(512, budget // 4)))
+
+        def total(ms):
+            return 320 + tool_tok + sum(_msg_tok(m, tok_cache) for m in ms)
+
+        avail = budget - want
+        if total(msgs) > avail:
+            sys_msgs = [m for m in msgs if m.get("role") == "system"]
+            non = [m for m in msgs if m.get("role") != "system"]
+            last_user = -1
+            for i, m in enumerate(non):
+                if m.get("role") == "user":
+                    last_user = i
+            hist = non[:last_user] if last_user > 0 else []
+            tail = non[last_user:] if last_user > 0 else non
+            # 从最老的历史开始丢；落掉 assistant(tool_calls) 后紧跟的孤儿 tool 一并丢
+            while hist and total(sys_msgs + hist + tail) > avail:
+                hist.pop(0)
+                while hist and hist[0].get("role") == "tool":
+                    hist.pop(0)
+            comb = sys_msgs + hist + tail
+            call_ids = set()
+            for m in comb:
+                for c in (m.get("tool_calls") or []):
+                    cid = c.get("id") or (c.get("function") or {}).get("id") or ""
+                    if cid:
+                        call_ids.add(cid)
+
+            def _clean(seq):
+                out = []
+                for m in seq:
+                    if m.get("role") == "tool" and call_ids and m.get("tool_call_id") not in call_ids:
+                        continue
+                    out.append(m)
+                return out
+
+            hist, tail = _clean(hist), _clean(tail)
+            comb = sys_msgs + hist + tail
+            # 还是超：逐级削短工具输出/长消息（优先保最新一轮）
+            if total(comb) > avail:
+                for cap in (2400, 1200, 600):
+                    changed = False
+                    for m in comb:
+                        if m.get("role") == "system":
+                            continue
+                        c = m.get("content")
+                        if isinstance(c, str) and len(c) > cap:
+                            m["content"] = _clip_str(c, cap)
+                            changed = True
+                    if not changed or total(comb) <= avail:
+                        break
+            # 系统提示仍过大：保留人格开头，按剩余预算裁掉后段技能目录/记忆尾巴
+            if total(comb) > avail and sys_msgs:
+                rest = total(hist + tail)
+                room = max(1200, avail - rest)
+                share = max(600, room // max(1, len(sys_msgs)))
+                for _ in range(5):
+                    for m in sys_msgs:
+                        c = m.get("content")
+                        if isinstance(c, str):
+                            # 中文 tokenizer 实测约 1.25 字/token，按 1.2 估宁可多裁
+                            cap = max(600, int(share * 1.2))
+                            if len(c) > cap:
+                                m["content"] = _clip_str(c, cap)
+                    if total(comb) <= avail:
+                        break
+                    share = max(400, int(share * 0.75))
+            msgs = sys_msgs + hist + tail
+        out_tok = want
+        if total(msgs) + out_tok > budget:
+            out_tok = budget - total(msgs) - 64
+        if out_tok < 256 or total(msgs) + out_tok > budget:
+            raise RuntimeError(
+                "本地模型上下文不足：当前窗口 %d tokens，提示约 %d tokens（工具定义约 %d）。"
+                "请切到更大档位（质量档 32K），或清空部分历史/关闭部分技能后再试。"
+                % (budget, total(msgs), tool_tok)
+            )
+        b["messages"] = msgs
+        b["max_tokens"] = int(out_tok)
+        return b
+    except RuntimeError:
+        raise
+    except Exception:
+        return b
+
+
 def to_openai_body(body, url=""):
     """把 Ollama 形状的请求体翻成 OpenAI 形状。调用方不用自己拼两套。
 
@@ -124,19 +298,58 @@ def to_openai_body(body, url=""):
         b["response_format"] = fmt
     elif str(fmt).lower() in ("json", "json_object"):
         b["response_format"] = {"type": "json_object"}
+    is_ds = "deepseek" in str(url or "").lower() or "deepseek" in str(b.get("model") or "").lower()
     msgs = []
     for m in b.get("messages") or []:
-        m2 = dict(m)
-        imgs = m2.pop("images", None)
+        role = m.get("role", "user")
+        text = m.get("content", "") or ""
+        if not isinstance(text, str):
+            try:
+                text = json.dumps(text, ensure_ascii=False)
+            except Exception:
+                text = str(text)
+        m2 = {"role": role}
+        imgs = m.get("images")
         if imgs:
             parts = []
-            if m2.get("content"):
-                parts.append({"type": "text", "text": m2["content"]})
+            if text:
+                parts.append({"type": "text", "text": text})
             parts.extend(_image_part(i) for i in imgs)
             m2["content"] = parts
-        # OpenAI 收 role=tool 必须带 tool_call_id；没有就补一个占位，别让整轮 400
-        if m2.get("role") == "tool" and not m2.get("tool_call_id"):
-            m2["tool_call_id"] = "call_0"
+        else:
+            m2["content"] = text
+        if role == "tool":
+            # OpenAI 收 role=tool 必须带 tool_call_id；没有就补一个占位，别让整轮 400
+            m2["tool_call_id"] = m.get("tool_call_id") or "call_0"
+        elif role == "assistant":
+            tcs = m.get("tool_calls") or []
+            if tcs:
+                oa = []
+                for i, c in enumerate(tcs):
+                    if not isinstance(c, dict):
+                        continue
+                    fn = c.get("function") if isinstance(c.get("function"), dict) else c
+                    args = fn.get("arguments", fn.get("args", {}))
+                    if isinstance(args, str):
+                        astr = args
+                    elif args is None:
+                        astr = "{}"
+                    else:
+                        try:
+                            astr = json.dumps(args, ensure_ascii=False)
+                        except Exception:
+                            astr = "{}"
+                    oa.append({"id": c.get("id") or ("call_%d_%s" % (i, fn.get("name") or "fn")),
+                               "type": "function",
+                               "function": {"name": fn.get("name") or "", "arguments": astr}})
+                if oa:
+                    m2["tool_calls"] = oa
+                    # DeepSeek 思考模式：tool_calls 回填时 assistant 必须带上 reasoning_content，
+                    # 缺了下一轮直接 400/422。内部统一叫 thinking，这里翻成官方字段名。
+                    think = (m.get("reasoning_content") or m.get("thinking")
+                             or m.get("reasoning") or "")
+                    if think or is_ds:
+                        m2["reasoning_content"] = think
         msgs.append(m2)
     b["messages"] = msgs
     # DeepSeek 默认把思考链打开：实测同一句话，开思考 prompt 35 tokens、关思考 9 tokens，
@@ -144,7 +357,10 @@ def to_openai_body(body, url=""):
     # 深度思考关着（think=False）时按官方参数显式关掉；别的厂商不动——未知字段容易整轮 400。
     if _think is False and "deepseek" in str(url or "").lower():
         b["thinking"] = {"type": "disabled"}
-    return b
+    # 内部路由字段（_dfy_local_base 等）不能透给严格校验的 OpenAI 服务端
+    for _k in [k for k in list(b.keys()) if str(k).startswith("_")]:
+        b.pop(_k, None)
+    return _fit_local_context(b, url)
 
 
 def from_openai_message(m):
@@ -307,6 +523,7 @@ def chat_stream(url, body, timeout=300, opener=None, on_delta=None, on_meta=None
         except Exception as _e:
             raise StreamBroken("", [], _e) from _e
     content = ""
+    thinking = ""
     calls = []
     try:
         with _post(url, body, timeout, opener) as r:
@@ -327,6 +544,9 @@ def chat_stream(url, body, timeout=300, opener=None, on_delta=None, on_meta=None
                             on_delta(t)
                         except Exception:
                             pass
+                th = m.get("thinking") or m.get("reasoning_content") or ""
+                if th:
+                    thinking += th
                 if m.get("tool_calls"):
                     calls.extend(m["tool_calls"])
                 if obj.get("done"):
@@ -345,6 +565,8 @@ def chat_stream(url, body, timeout=300, opener=None, on_delta=None, on_meta=None
         # 不再让「半句话」随异常一起消失。
         raise StreamBroken(content, calls, _e) from _e
     msg = {"role": "assistant", "content": content}
+    if thinking:
+        msg["thinking"] = thinking
     if calls:
         msg["tool_calls"] = calls
     return msg

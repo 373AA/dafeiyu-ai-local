@@ -235,6 +235,57 @@ def _smooth(old, target):
     return round(old * SMOOTH + target * (1 - SMOOTH), 1)
 
 
+def _kalman(prev, z, q=4.0, r=9.0):
+    """一维卡尔曼滤波（类脑四期 P1）：在 _smooth 惯性平滑之后再做一层最优估计，压掉噪声/抖振。
+
+    prev = {"x": 上次估计, "p": 上次不确定度}；测量噪声 R=r，过程噪声 Q=q（默认 K≈0.35~0.45）。
+    返回新的 {"x", "p"}；prev 为空时用测量值初始化（p=r）。
+    """
+    try:
+        z = float(z)
+        if not isinstance(prev, dict) or prev.get("x") is None:
+            return {"x": z, "p": float(r)}
+        x = float(prev["x"])
+        p = float(prev.get("p") or r) + float(q)
+        k = p / (p + float(r))
+        return {"x": x + k * (z - x), "p": (1.0 - k) * p}
+    except Exception:
+        return {"x": float(z) if str(z) not in ("nan",) else 0.0, "p": float(r)}
+
+
+def _selftest():
+    ok = True
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name + ("" if cond else ("  << " + str(detail)[:200])))
+        if not cond:
+            ok = False
+
+    try:
+        s = _kalman(None, 30)
+        chk("init from first measurement", s["x"] == 30.0 and s["p"] == 9.0, s)
+        s = _kalman(s, 90)
+        chk("step moves partway, damped (0<k<1)", 30.0 < s["x"] < 75.0 and s["p"] < 9.0, s)
+        seq = [50, 52, 48, 51, 49, 53, 47, 50]
+        raw_var = sum((v - sum(seq) / len(seq)) ** 2 for v in seq) / len(seq)
+        st = None
+        outs = []
+        for v in seq:
+            st = _kalman(st, v)
+            outs.append(st["x"])
+        out_var = sum((v - sum(outs) / len(outs)) ** 2 for v in outs) / len(outs)
+        chk("kalman reduces variance of noisy steady signal", out_var < raw_var * 0.6, (raw_var, out_var))
+        for _ in range(40):
+            st = _kalman(st, 80)
+        chk("converges to new level", abs(st["x"] - 80) < 2.0, st)
+        chk("bad input tolerated", _kalman(None, 10)["x"] == 10.0)
+    except Exception as e:
+        chk("no exception", False, repr(e))
+    print("SELFTEST " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 def _fire(st, event, now_ts):
     """冷却通过则登记并返回事件，否则 None。"""
     last = st["last_fire"].get(event, 0)
@@ -279,6 +330,13 @@ def tick():
         m["excitement"] = max(0, min(100, _smooth(m["excitement"], t_excite)))
         m["boredom"] = max(0, min(100, _smooth(m["boredom"], t_bored)))
         m["focus"] = max(0, min(100, _smooth(m["focus"], t_focus)))
+        # 类脑四期 P1：卡尔曼再平滑一层（每维独立 1D KF，状态存 mood.json 的 kf）
+        kf = st.get("kf") if isinstance(st.get("kf"), dict) else {}
+        for _k in ("fatigue", "excitement", "boredom", "focus"):
+            nk = _kalman(kf.get(_k), m[_k])
+            kf[_k] = nk
+            m[_k] = round(max(0.0, min(100.0, nk["x"])), 1)
+        st["kf"] = kf
         st["label"] = _label(m)
 
         # ---- 事件边沿检测 ----
@@ -356,3 +414,10 @@ def read_mood():
     return {"label": st["label"], "mood": m, "clip_kind": st.get("clip_kind", ""),
             "desktop_count": len(st.get("desktop_files", [])),
             "extras": st.get("extras", {}), "updated": st.get("updated", "")}
+
+
+if __name__ == "__main__":
+    import sys
+    if "--selftest" in sys.argv:
+        sys.exit(_selftest())
+    print("usage: mood_engine.py --selftest")

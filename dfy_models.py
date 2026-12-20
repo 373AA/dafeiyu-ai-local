@@ -79,7 +79,7 @@ DEFAULTS = {
 
 
 def _data_dir():
-    return os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu\data"
+    return os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu_v2\data"
 
 
 def path():

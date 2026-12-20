@@ -32,20 +32,25 @@ def install_no_window():
     CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
 
-    def _popen(*args, **kwargs):
-        try:
-            kwargs["creationflags"] = int(kwargs.get("creationflags") or 0) | CREATE_NO_WINDOW
-            si = kwargs.get("startupinfo")
-            if si is None:
-                si = subprocess.STARTUPINFO()
-            si.dwFlags |= STARTF_USESHOWWINDOW
-            si.wShowWindow = 0          # SW_HIDE
-            kwargs["startupinfo"] = si
-        except Exception:
-            pass                        # 参数怪就原样交给原始 Popen
-        return orig(*args, **kwargs)
+    # 必须用「子类」而不是函数包一层：标准库（asyncio.windows_utils、multiprocessing 等）会在
+    # 模块导入时写 `class Popen(subprocess.Popen)`，Popen 一旦不是类就直接
+    # TypeError: function() argument 'code' must be code, not str。
+    # 2026-12-19 酒馆网关在子线程里首次 import edge_tts → import asyncio 时踩到过这个坑。
+    class _Popen(orig):
+        def __init__(self, *args, **kwargs):
+            try:
+                kwargs["creationflags"] = int(kwargs.get("creationflags") or 0) | CREATE_NO_WINDOW
+                si = kwargs.get("startupinfo")
+                if si is None:
+                    si = subprocess.STARTUPINFO()
+                si.dwFlags |= STARTF_USESHOWWINDOW
+                si.wShowWindow = 0          # SW_HIDE
+                kwargs["startupinfo"] = si
+            except Exception:
+                pass                        # 参数怪就原样交给原始 Popen
+            super().__init__(*args, **kwargs)
 
-    _popen._dfy_orig = orig
-    subprocess.Popen = _popen
+    _Popen._dfy_orig = orig
+    subprocess.Popen = _Popen
     _PATCHED = True
     return True

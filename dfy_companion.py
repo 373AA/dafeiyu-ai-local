@@ -35,8 +35,8 @@ import uuid
 from datetime import datetime, timedelta
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu\data"
-CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache"
+DATA_DIR = os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu_v2\data"
+CACHE_DIR = os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu_v2\cache"
 COMPANION_DIR = os.path.join(DATA_DIR, "companion")
 CONFIG_FILE = os.path.join(DATA_DIR, "companion.json")
 LETTERS_FILE = os.path.join(COMPANION_DIR, "letters.jsonl")
@@ -506,6 +506,29 @@ def evaluate_proactive(now=None):
         return {"fired": False, "reason": "chance"}
 
     kind = "miss_you" if idle >= idle_min else "chatter"
+    # 类脑：统一显著性总线（丘脑门控 + 全局工作空间）。掷中了只是「有开口冲动」，
+    # 先向总线提案；并发提案里分最高且过统一闸门（全局冷却/每小时上限/来源冷却）才真说。
+    # 总线关着、模块缺失、或调用方传了离线的假时间（探针/回放）→ 原路径，一字不变。
+    try:
+        import dfy_salience as _sal
+        if _sal.is_enabled() and abs(float(now) - time.time()) < 120:
+            urg = 0.72 if kind == "miss_you" else 0.45
+            # 类脑四期 P1：预测误差驱动显著性——距上次主动搭话的间隔明显偏离常态时略微加急（×1.0~1.3）
+            try:
+                import dfy_prederr as _pe
+                _pb = _pe.observe_boost("pet_gap_min", max(0.0, (float(now) - float(last)) / 60.0) if last else 0.0)
+                urg = min(0.95, urg * float(_pb.get("boost") or 1.0))
+            except Exception:
+                pass
+            _pp = _sal.propose("companion", urgency=round(urg, 3),
+                               kind=kind, channel="pet", now=now)
+            if _pp.get("id"):
+                _cc = _sal.claim(_pp["id"])
+                if not _cc.get("accepted"):
+                    return {"fired": False, "reason": "salience:" + str(_cc.get("reason") or "lost"),
+                            "gate": _cc}
+    except Exception:
+        pass
     line = _compose_line(kind, win, cfg.get("persona", ""))
     if not line:
         return {"fired": False, "reason": "empty-line"}

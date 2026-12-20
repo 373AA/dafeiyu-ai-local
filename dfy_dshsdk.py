@@ -20,20 +20,56 @@ server 只把 prompt 接到了 followup，steer 没暴露，所以 dfysdk profil
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import threading
 import time
 import uuid
 
-import dfy_dshwork as _base
+HERE = pathlib.Path(__file__).resolve().parent
+DATA = pathlib.Path(os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu_v2\data")
+ROOT = DATA / "dshwork"
+ROOT.mkdir(parents=True, exist_ok=True)
+HIST = ROOT / "sessions.jsonl"
 
-NODE = _base.NODE
-DSH_BIN = _base.DSH_BIN
-CWD = _base.CWD
-TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 1800)
+DSH_HOME = pathlib.Path(os.environ.get("DFY_DSH_HOME") or (HERE / "dsh_web" / "dshhome"))
+DSH_BIN = DSH_HOME.parent / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+
+
+def _pick_node() -> str:
+    """优先系统 node（v24 稳定版），别落到沙箱里那份。"""
+    for p in (r"C:\Program Files\nodejs\node.exe", shutil.which("node") or ""):
+        if p and pathlib.Path(p).exists():
+            return p
+    return "node"
+
+
+NODE = os.environ.get("DFY_NODE") or _pick_node()
+BUN = os.environ.get("DFY_BUN") or r"G:\dafeiyu_v2\bun\bun-windows-x64\bun.exe"
+CWD = os.environ.get("DFY_DSH_CWD") or str(HERE)
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_ON_SETTLE = None
+
+
+def _env() -> dict:
+    e = os.environ.copy()
+    e["DSH_HOME"] = str(DSH_HOME)
+    if pathlib.Path(BUN).exists():
+        e["OUR_FREE_MODEL_BUN"] = BUN
+    e.setdefault("HTTP_PROXY", "http://127.0.0.1:7897")
+    e.setdefault("HTTPS_PROXY", "http://127.0.0.1:7897")
+    e["PYTHONIOENCODING"] = "utf-8"
+    extra = r"G:\dafeiyu_v2\bin"
+    key = "Path" if "Path" in e else ("PATH" if "PATH" in e else "Path")
+    cur_path = e.get(key) or ""
+    if extra.lower() not in cur_path.lower():
+        e[key] = extra + ";" + cur_path
+    return e
+TIMEOUT = int(os.environ.get("DFY_DSH_TIMEOUT") or 3600)
 IDLE = int(os.environ.get("DFY_DSH_SDK_IDLE") or 7200)
 PROFILE = os.environ.get("DFY_DSH_SDK_PROFILE") or "dfysdk"
 # 工作内核不再死钉本地 Basalt：provider/model 每次启动时按主模型模式现算
@@ -48,17 +84,18 @@ BASALT_BASE = os.environ.get("DFY_BASALT_BASE") or "http://127.0.0.1:11437/v1"
 # 工作模式跑的是用户自己派的活，不该被沙箱挡住（headless 那条也一样没开审批通道）。
 PERMISSION = os.environ.get("DFY_DSH_PERMISSION_MODE") or "danger-full-access"
 
-HERE = pathlib.Path(__file__).resolve().parent
 STEER = HERE / "dfy-sdk-steer"          # fork 出来的 server（进 git，跟仓走）
 GUARD = HERE / "dfy-delete-guard"       # 删除阈值判定的硬闸门（进 git，跟仓走）
+APPROVAL_GUARD = HERE / "dfy-approval-guard"  # 高危/写执行工具需授权闸门（回连主界面）
 PDF_FORM = HERE / "dfy-pdf-form"        # PDF 表单域枚举/填写（进 git，跟仓走）
 MEM_SEARCH = HERE / "dfy-memory-search" # 工作内核主动记忆检索（只读端点回连）
-PROFILE_DIR = _base.DSH_HOME / "profiles" / PROFILE
-PEER = _base.DSH_HOME / "profiles" / "dfyheadless"
+PROFILE_DIR = DSH_HOME / "profiles" / PROFILE
+NM_DIR = PROFILE_DIR / "node_modules"
+PROFILE_PKG = PROFILE_DIR / "package.json"
 # 共用技能目录：主对话网关读它，内核也读它（经 $DSH_HOME/skills 目录联接）。
 # 一处内容、两边生效，不再各存一份副本。
-SHARED_SKILLS = pathlib.Path(os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu\skills")
-DSH_SKILLS = _base.DSH_HOME / "skills"
+SHARED_SKILLS = pathlib.Path(os.environ.get("DFY_SKILLS_DIR") or r"G:\dafeiyu_v2\skills")
+DSH_SKILLS = DSH_HOME / "skills"
 
 _BUNDLES = [
     "@deepseek-ai/dsh-base",
@@ -71,7 +108,7 @@ _BUNDLES = [
     # 浏览器自动化（插件市场现成件，dsh-browser-use-automation 1.0.1）：
     # 只用 playwright-core 驱动本机 Chrome/Edge，不下载浏览器内核，默认无界面，
     # 提供 browser_use_* 一组工具（open/snapshot/click/type/read/screenshot/pdf…）。
-    "dsh-browser-use-automation",
+    # [v2 0.3.0] dsh-browser-use-automation@1.0.1 engines/peer 限定 <0.3.0、npm 无新版，v2 移除
     # PPT：dsh-ppt 0.20.5（市场件；1.x 要求 dsh≥0.2.2，本机 0.2.1 只能钉这一版）。
     # 注册技能 dsh-ppt + 工具 ppt_create / ppt_themes，出 HTML 放映与可编辑 PPTX。
     "dsh-ppt",
@@ -89,24 +126,7 @@ _PATCH = """# 大肥鱼常驻工作区（dfysdk）——由 dfy_dshsdk.ensure_pr
 - id: llm-pi-ai
   config:
     providers:
-      basalt:
-        displayName: Basalt 本地
-        apiKeyEnv: BASALT_API_KEY
-        api: openai-completions
-        baseURL: __BASALT_BASE__
-        defaultContextWindow: 32768
-        # 原来是 16384：等于把一半上下文预留给输出。本机模型 32k，
-        # 装上「技能」后提示词就顶到 16k 天花板，模型一步都吐不出来
-        # （turn/end 直接 max-tokens）。压到 8192，留 24k 给提示词。
-        defaultMaxTokens: 8192
-        models:
-          - id: qwen4-quality
-            name: Qwen4 本地
-            contextWindow: 32768
-            input:
-              - text
-              - image
-            supportsVision: true
+__BASALT_PROVIDER__
 __CLOUD_PROVIDER__
 
 - id: agent-default-model
@@ -125,13 +145,21 @@ __CLOUD_PROVIDER__
   config:
     policy: never
 
-# 工具不再以「每个工具一段 JSON schema」的形态撑满提示词，改 PTC：
-# 工具在系统提示里只留一行声明（名字 + 参数 + 返回），模型写一段 TS
-# 用 await tools.xxx({...}) 去调，只有它打印/返回的东西进上下文。
-# 32k 上下文下这是唯一能同时留着 ppt + browser + office 又不炸的办法。
-- id: tools
+# [v2 longtask] 上下文压缩阈值：内核默认 headroomTokens=65536 是按 256K 窗口设计的，
+# 云端 131K 窗口 / 32K 输出时阈值被压到只有 32K（系统提示+工具 schema 就占约 2 万），
+# 实测一条 58 步的任务触发 90 次压缩、吃掉约 990 秒，还反复报
+# "summary is not smaller than the shadowed content"。改成 4096 后阈值：
+# 云端 deepseek-flash≈94K、deepseek-v4-pro≈205K、本地 32K 档≈20K。
+- id: compaction-basic
   config:
-    mode: ptc
+    headroomTokens: 4096
+    compactionRetries: 1
+    maxOverflowRetries: 1
+
+# [v2] 工具注册表：云端 / 本地 128K 档仍用 PTC（完整工具集，上下文够）；
+# 本地 32K 档改用原生工具调用并停掉大 schema 插件（见 __LOCAL_TRIM__），
+# 否则 DSH 0.3.0 的 PTC tools:sdk 约 3.5 万 token，一轮就超过 32K。
+__TOOL_REGISTRY__
 
 # —— 工具瘦身：本机模型只有 32k 上下文，工具 schema 就要吃掉 2 万多 token，
 # 挂上技能就再没地方出字（turn/end 直接 max-tokens）。下面这些是工作模式用不上的
@@ -144,30 +172,32 @@ __CLOUD_PROVIDER__
   disabled: false          # 主 agent 的上下文就不会被中间过程撑爆（拆步 → 分别执行 → 合并）
 - id: tool-subagent-fork   # fork 会继承父对话历史，等于把上下文复制一份，32k 下不要
   disabled: true
-- id: tool-subagent-list-agents
-  disabled: true
 - id: tool-subagent-control
   disabled: true
+# [v2] 子代理并发：本地单推理槽=1（串行排队），云端不额外限制；分开配在 data\subagent_config.json
+__SUBAGENT_CONFIG__
 - id: tool-jobs            # 后台任务工具（job_*）
   disabled: false
+# [v2 0.3.0] goal 能力（/goal、create_goal/update_goal、自动续轮）默认放开：
+# v2 主模型走云端 131k；若切回本地 32k 档再考虑关掉省上下文。
 - id: tool-goal            # 目标工具（create_goal / update_goal…）
-  disabled: true
+  disabled: false
 - id: goal
-  disabled: true
+  disabled: false
 - id: goal-round-driver
-  disabled: true
+  disabled: false
 - id: command-goal
-  disabled: true
+  disabled: false
+__LOCAL_TRIM__
 __WEB_PATCH__
 
 # 工作任务的行为规则（先规划/todo、产物落文件、工具偏好、删除走回收站）。
 # 正文在 dfy-work-rules.md，ensure_profile() 读入后内联到 personaSuffix。
 __DFY_WORK_RULES__
 
-# 官方 server 只把 session/prompt 接到 followup（下一轮），steer（下一步）没暴露。
-# 停用官方那行，挂同源码的本地 fork，多两个方法：
-#   session/steer     引导：投进 next-step 槽，当前这一步跑完立刻并进去
-#   session/interrupt 停止：中止当前轮但保留队列
+# [v2 0.3.0] 官方 sdk-jsonrpc-server 只把 session/prompt 接到 followup，未暴露
+# session/steer、session/interrupt；停用官方 server，挂按 0.3.0 源码重 fork 的
+# dfy-sdk-steer（同源码 + 两个方法：steer 投 next-step 槽、interrupt 中止当前轮保留队列）。
 - id: sdk-jsonrpc-server
   disabled: true
 
@@ -181,8 +211,13 @@ __DFY_WORK_RULES__
     - id: dfy-delete-guard
       name: './dfy-delete-guard/lib/index.js'
       inject: [tools]
+    # 需授权闸门：写/执行类工具回连主界面 11439 /api/tool/ask 统一弹授权，
+    # 高危动作即使 auto 策略也要用户确认；拒绝/不可达一律 fail closed。
+    - id: dfy-approval-guard
+      name: './dfy-approval-guard/lib/index.js'
+      inject: [tools]
     # PDF 表单：市场里查过没有现成件（office-to-pdf 只导出不填表），随包 Python 也
-    # 不带任何 PDF 库，所以 pypdf 单独装在 G:/dafeiyu/data/pdf-kit，插件侧用
+    # 不带任何 PDF 库，所以 pypdf 单独装在 G:/dafeiyu_v2/data/pdf-kit，插件侧用
     # PYTHONPATH 挂上去，不动随包 runtime 的 site-packages。
     - id: dfy-pdf-form
       name: './dfy-pdf-form/lib/index.js'
@@ -192,16 +227,19 @@ __DFY_WORK_RULES__
     - id: dfy-memory-search
       name: './dfy-memory-search/lib/index.js'
       inject: [tools]
-    # Office 能力：官方技能包（docx/xlsx/pptx 渐进加载说明） + 随包 Python 3.12
-    # （自带 python-docx / python-pptx / openpyxl / pandas / Pillow，无需另装）。
-    # 用插件市场/已装包里的现成方案，不自建一套文档工具。
-    - id: office-skills
-      name: '@deepseek-ai/dsh-skill-office'
+    # [v2] dsh-inner-browser-use 依赖 webServer 服务；不挂 host-webserver 会一直
+    # pending (waiting for service: webServer)。只开本机回环、随机端口，不对外。
+    - id: compat-webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: 127.0.0.1
+        port: 0
+    # [v2 0.3.0] office 技能已由 0.3.0 sdk-app bundle 自带的 skill-office 提供，v2 移除重复行
     - id: office-runtime
       name: '@deepseek-ai/dsh-tool-workspace-dependencies'
       config:
         # 用正斜杠：这份 patch 会被 YAML 解析两次，反斜杠会被当成转义吃掉
-        source: 'G:/dafeiyu/data/engine/resources/runtime/primary-runtime'
+        source: 'G:/dafeiyu_v2/data/engine/resources/runtime/primary-runtime'
 """
 
 # 公文格式插件自带 autoFormat: true，会把任何任务产出的 docx 都排一遍版。
@@ -221,16 +259,41 @@ _PATCH += """
 """
 
 
-def _rules_yaml() -> str:
+def _rules_yaml(tgt=None) -> str:
     """把 dfy-work-rules.md 包成 system-prompt.personaSuffix 的 YAML 段。
 
     用块标量 |- 内联，正文里的引号/冒号/反引号都不用转义；统一缩进到 6 空格，
-    空行保持为空，避免被 YAML 当成块结束。
+    空行保持为空，避免被 YAML 当成块结束。子代理并发提示按本地/云端替换。
     """
     try:
         text = (HERE / "dfy-work-rules.md").read_text(encoding="utf-8").strip()
     except Exception:
         return ""
+    text = text.replace("__SUBAGENT_CONCURRENCY_RULE__", _subagent_rule(tgt))
+    text = text.replace("__LOCAL_TOOL_NOTE__", _local_tool_note(tgt))
+    text = text.replace("__LOCAL_LONG_TASK_NOTE__", _local_long_task_note(tgt))
+    # 类脑二期 ACE：把确认过的「经验手册」条目拼进工作规则末尾（没条目/出错则不加）；
+    # rules_sig 对 _rules_yaml 取 sha1，playbook 变了会自动触发内核 patch 重建。
+    try:
+        import dfy_playbook as _pb_mod
+        _pb_txt = (_pb_mod.render_for_rules() or "").strip()
+        if _pb_txt:
+            text = text.rstrip() + "\n\n" + _pb_txt
+    except Exception:
+        pass
+    # 类脑四期 P1：分层滚动摘要（会话层 → 全局 digest，每晚巩固时刷新；只作线索）
+    try:
+        import dfy_consolidate as _cs_mod
+        _sum_txt = (_cs_mod.render_summaries() or "").strip()
+        if _sum_txt:
+            text = (text.rstrip() + "\n\n## 近期对话摘要（滚动摘要，每晚更新；只作线索，细节以当前对话与记忆为准）\n"
+                    + _sum_txt)
+    except Exception:
+        pass
+    # 类脑四期 P1：上下文折叠（轻量版，规则层提示；内核级协议未改）
+    text = (text.rstrip() + "\n\n## 上下文折叠（省上下文）\n"
+            "分支探索、长日志排查、多步工具的中间过程尽量在子任务内部消化，回到主任务只保留结论、改动清单与未决问题；"
+            "需要细节再回查，不要把大段原始输出反复贴回上下文。")
     body = "\n".join(("      " + ln) if ln.strip() else "" for ln in text.splitlines())
     return ("- id: system-prompt\n"
             "  config:\n"
@@ -246,6 +309,7 @@ def _sync_fork() -> None:
     """
     for src, sub, rels in ((STEER, "dfy-sdk-steer", ("package.json", "lib/index.js")),
                            (GUARD, "dfy-delete-guard", ("package.json", "lib/index.js")),
+                           (APPROVAL_GUARD, "dfy-approval-guard", ("package.json", "lib/index.js")),
                            # PDF 那侧多一个 python 脚本：仓库里在 tools/，落到插件的 lib/
                            (PDF_FORM, "dfy-pdf-form", ("package.json", "lib/index.js",
                                                        "lib/dfy_pdf_form.py")),
@@ -267,13 +331,13 @@ def _sync_fork() -> None:
 
 
 def _sync_trash() -> None:
-    """把回收站删除器装到 G:\\dafeiyu\\bin（幂等）。
+    """把回收站删除器装到 G:\\dafeiyu_v2\\bin（幂等）。
 
     内核里的 pwsh 执行 dfy-trash 靠这个目录；它不在 git 仓里的部署位置，
     所以每次建 profile 时补一份，换机/重装不用手工拷。
     """
     src = HERE / "tools" / "dfy-trash"
-    dst = pathlib.Path(os.environ.get("DFY_BIN_DIR") or r"G:\dafeiyu\bin")
+    dst = pathlib.Path(os.environ.get("DFY_BIN_DIR") or r"G:\dafeiyu_v2\bin")
     if not src.exists():
         return
     try:
@@ -297,11 +361,30 @@ def _link_shared_skills() -> str:
     try:
         if not SHARED_SKILLS.is_dir():
             return "shared-missing"
+        # 内核技能目录已经存在（可能是早先建好的实体目录/旧链接）时，
+        # 不能整个跳过：把共用目录里新增的技能逐个补建目录联接，
+        # 否则像 novel-rolecard 这类后来加的技能工作模式永远看不到。
         if DSH_SKILLS.exists():
-            return "exists"
+            added = 0
+            linked = 0
+            try:
+                for p in SHARED_SKILLS.iterdir():
+                    if not p.is_dir():
+                        continue
+                    dst = DSH_SKILLS / p.name
+                    if dst.exists():
+                        continue
+                    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(p)],
+                                       capture_output=True,
+                                       creationflags=_CREATE_NO_WINDOW)
+                    if dst.exists():
+                        linked += 1
+                return "exists+%d" % linked
+            except Exception:
+                return "exists"
         r = subprocess.run(["cmd", "/c", "mklink", "/J", str(DSH_SKILLS), str(SHARED_SKILLS)],
                            capture_output=True,
-                           creationflags=_base._CREATE_NO_WINDOW)
+                           creationflags=_CREATE_NO_WINDOW)
         if DSH_SKILLS.exists():
             return "linked"
         # mklink 的输出是 GBK，按字节收、忽略坏字符，别让解码异常冒到日志里
@@ -314,6 +397,140 @@ def _link_shared_skills() -> str:
 def _yaml_str(v) -> str:
     """JSON 字符串就是合法 YAML 双引号标量，统一走它避免转义踩坑。"""
     return json.dumps(str(v or ""), ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- 子代理配置（本地/云端分开）
+# 本地模型只有一个推理槽：活跃子代理上限 1（再并发会由内核拒绝，不是排队）；
+# 云端没有本地槽位限制：max_active_subagents=0 表示不额外设限（落成内核可接受的大值）。
+_SUBAGENT_DEFAULTS = {
+    "local": {"max_depth": 1, "max_active_subagents": 1},
+    "cloud": {"max_depth": 1, "max_active_subagents": 0},
+}
+_SUBAGENT_UNLIMITED = 99999
+
+
+def _subagent_cfg(tgt=None) -> dict:
+    """读取 data\\subagent_config.json 里 local / cloud 各自的子代理配置。"""
+    t = tgt or _target()
+    mode = "cloud" if str(t.get("provider") or "") == "cloud" else "local"
+    cfg = dict(_SUBAGENT_DEFAULTS.get(mode) or _SUBAGENT_DEFAULTS["local"])
+    try:
+        p = DATA / "subagent_config.json"
+        if p.exists():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            blk = raw.get(mode) if isinstance(raw, dict) else None
+            if isinstance(blk, dict):
+                for k in ("max_depth", "max_active_subagents"):
+                    if k in blk and blk[k] is not None:
+                        cfg[k] = int(blk[k])
+    except Exception:
+        pass
+    try:
+        cfg["max_depth"] = max(0, int(cfg.get("max_depth", 1)))
+    except Exception:
+        cfg["max_depth"] = 1
+    try:
+        v = int(cfg.get("max_active_subagents", 1))
+    except Exception:
+        v = 1
+    if mode == "local":
+        cfg["max_active_subagents"] = max(1, v)
+    else:
+        cfg["max_active_subagents"] = v if v > 0 else _SUBAGENT_UNLIMITED
+    cfg["mode"] = mode
+    return cfg
+
+
+def _subagent_config_yaml(tgt=None) -> str:
+    c = _subagent_cfg(tgt)
+    return ("- id: subagent\n"
+            "  config:\n"
+            "    maxDepth: %d\n"
+            "    maxActiveSubagents: %d\n" % (c["max_depth"], c["max_active_subagents"]))
+
+
+def _subagent_rule(tgt=None) -> str:
+    c = _subagent_cfg(tgt)
+    if c.get("mode") == "cloud":
+        return ("**云端子代理并发**：当前走云端模型，没有本地单槽限制；互不依赖的子任务可以一次并行派发多个子代理，"
+                "不必逐个等待返回，有先后依赖的仍按顺序做。只为真正独立、能省上下文或并行省时的活派子代理。")
+    return ("**本地子代理并发**：本机本地模型只有 1 个推理槽，活跃子代理上限硬性为 1，"
+            "同一轮里同时调用多次 subagent 会直接报 subagent limit reached。"
+            "每次只派 1 个子代理，等它返回结果后再派下一个；不要在同一轮并行调用多个 subagent，"
+            "也不要拿并行当提速，只为隔离上下文逐个派。")
+
+
+def _is_local_target(tgt=None) -> bool:
+    t = tgt or _target()
+    return str(t.get("provider") or "").lower() == "basalt"
+
+
+# 本地 32K 档（质量 / 无审查）：DSH 0.3.0 PTC 工具 SDK 约 3.5 万 token，超过窗口。
+# 阈值取 48K，只对 32K 档做精简；本地 128K 速度档和云端仍用完整工具集。
+_LOCAL_TRIM_MAX_CONTEXT = 49152
+
+
+def _local_compact(tgt=None) -> bool:
+    t = tgt or _target()
+    if not _is_local_target(t):
+        return False
+    ctx = int((t.get("local") or {}).get("context") or 0)
+    return 0 < ctx <= _LOCAL_TRIM_MAX_CONTEXT
+
+
+def _tool_registry_yaml(tgt=None) -> str:
+    """本地模型走原生工具调用（Qwen4 兼容 OpenAI tools），云端走 PTC。"""
+    if _is_local_target(tgt):
+        return ("- id: tool-registry-native\n  disabled: false\n"
+                "- id: tool-registry-ptc\n  disabled: true")
+    return ("- id: tool-registry-native\n  disabled: true\n"
+            "- id: tool-registry-ptc\n  disabled: false")
+
+
+def _local_tool_trim(tgt=None) -> str:
+    """本地 32K 档停掉大 schema / 与后台工作模式无关的插件，给回答和工具结果留空间。"""
+    if not _local_compact(tgt):
+        return ""
+    return "\n".join([
+        "",
+        "# [v2] 本地 32K 档工具瘦身（实测提示词由 ~3.5 万降到 ~1.6 万 token）：",
+        "# 浏览器自动化、定时任务、插件/内核检查、present、ask_user 在本地 32K 档关闭；",
+        "# 需要这些能力时切云端或本地速度档（128K）。",
+        "- id: inner-browser-use",
+        "  disabled: true",
+        "- id: tool-schedule",
+        "  disabled: true",
+        "- id: tool-plugin-manager",
+        "  disabled: true",
+        "- id: tool-cordis",
+        "  disabled: true",
+        "- id: present",
+        "  disabled: true",
+        "- id: tool-ask-user",
+        "  disabled: true",
+        "",
+    ])
+
+
+def _local_tool_note(tgt=None) -> str:
+    if not _local_compact(tgt):
+        return ""
+    return ("**本地 32K 档工具范围**：当前是本地 32K 档，浏览器自动化、定时任务、"
+            "present / ask_user / 插件管理等大提示词工具已关闭；文件、命令、子代理、"
+            "Office/PPT、PDF 表单、记忆检索和联网搜索仍可用。需要被关闭的能力时，"
+            "先说明限制并建议切到云端或本地速度档（128K）。")
+
+
+def _local_long_task_note(tgt=None) -> str:
+    """本地 32K 档的长任务补充约束：把云端那套编排协议按 32K + 原生工具收紧。"""
+    if not _local_compact(tgt):
+        return ""
+    return ("- **本地 32K 档长任务补充**：单步输出上限 8192 tokens；长任务拆成更小批次"
+            "（每批建议不超过 5 条，首批先做 1 条验证格式），`task_state.json`、每批产物和校验结果都落盘，"
+            "只把摘要和文件路径留在回复里。计数、过滤、去重、校验统一用 `pwsh` 调 Python/脚本；"
+            "本档没有 `run_code`，预计超过 90 秒的命令用后台 job 运行并轮询输出。"
+            "浏览器自动化、定时任务、present / ask_user / 插件管理在本档不可用，"
+            "需要时先说明限制并建议切云端或本地速度档（128K）；子代理一次只派 1 个。")
 
 
 def _cloud_cfg() -> dict:
@@ -390,28 +607,53 @@ def _target() -> dict:
     云端模式但云端配置缺地址/模型时退回本地 Basalt，至少不会指向不存在的路由。
     """
     cloud = _cloud_cfg()
+    info = _local_info()
+    local_model = str(info.get("model") or MODEL or "qwen4-quality")
     env_p = (os.environ.get("DFY_DSH_SDK_PROVIDER") or "").strip()
     env_m = (os.environ.get("DFY_DSH_SDK_MODEL") or "").strip()
     if env_p:
         provider = env_p
-        model = env_m or (cloud["model"] if provider == "cloud" and cloud else MODEL)
+        model = env_m or (cloud["model"] if provider == "cloud" and cloud else local_model)
     elif cloud:
         provider, model = "cloud", env_m or cloud["model"]
     else:
-        provider, model = "basalt", env_m or MODEL
+        provider, model = "basalt", env_m or local_model
     if provider == "cloud" and not cloud:
-        provider, model = "basalt", env_m or MODEL
-    return {"provider": provider, "model": model,
-            "cloud": cloud if provider == "cloud" else {}}
+        provider, model = "basalt", env_m or local_model
+    out = {"provider": provider, "model": model,
+           "cloud": cloud if provider == "cloud" else {}}
+    # 本地档位/上下文/输出上限也进指纹：启动器换了档位，内核下次提交自动重建
+    out["local"] = info
+    return out
 
 
 def _sig_of(t: dict) -> tuple:
-    """内核换挡指纹：provider / model / 端点 / 密钥变了就得重建内核进程。"""
+    """内核换挡指纹：provider / model / 端点 / 密钥 / 模型能力 / 规则变了都得重建。"""
     cl = t.get("cloud") or {}
     ds_key = _deepseek_search_key()
+    loc = t.get("local") or {}
+    cloud_models = tuple(sorted(
+        (str(m.get("id") or ""), str(m.get("context") or ""),
+         str(m.get("max_tokens") or ""), bool(m.get("vision")),
+         bool(m.get("thinking")), bool(m.get("tools")))
+        for m in (cl.get("models") or []) if isinstance(m, dict)
+    ))
+    try:
+        rules_sig = hashlib.sha1(_rules_yaml(t).encode("utf-8")).hexdigest()
+    except Exception:
+        rules_sig = ""
+    try:
+        patch_sig = hashlib.sha1(
+            (_tool_registry_yaml(t) + _local_tool_trim(t) + _subagent_config_yaml(t)
+             ).encode("utf-8")).hexdigest()
+    except Exception:
+        patch_sig = ""
     return (t.get("provider"), t.get("model"), cl.get("base_url"),
             len(str(cl.get("api_key") or "")), hash(str(cl.get("api_key") or "")),
-            hash(ds_key))
+            hash(ds_key), cloud_models,
+            tuple(sorted((str(k), str(v)) for k, v in loc.items())),
+            tuple(sorted((str(k), str(v)) for k, v in _subagent_cfg(t).items())),
+            rules_sig, patch_sig)
 
 
 def _cloud_provider_yaml(cloud: dict) -> str:
@@ -462,31 +704,122 @@ def _cloud_provider_yaml(cloud: dict) -> str:
     return "\n".join(L)
 
 
+def _local_info() -> dict:
+    """工作模式使用的本地 Basalt 档位：与主对话/设置页同一来源（api_base.local_block）。
+
+    设置页选的是本地哪一档、启动器实际拉起的是哪一档，都以当前 8090 实际加载
+    的模型和上下文为准；不再写死 qwen4-quality / 32K，否则启动器切到速度档
+    （128K）或质量档时，工作内核仍按 32K 估算输出预算，提示词一接近 32K
+    就被截成 max_tokens=1，回合直接以 max-tokens 结束。
+    """
+    try:
+        import api_base
+        c = api_base.config()
+        lb = api_base.local_block(c)
+        served = str(lb.get("served") or "").strip()
+        model = str(lb.get("model") or c.get("local_model") or MODEL or "qwen4-quality").strip()
+        models = lb.get("models") or []
+        meta = next((m for m in models
+                     if isinstance(m, dict) and str(m.get("id") or "") == model), {})
+        ctx = int(lb.get("max_context") or 0) or int(meta.get("context") or 0) or 32768
+        maxout = int(meta.get("max_tokens") or 0) or 8192
+        # 输出上限别超过窗口 1/4：16K 档给 4K，32K 档 8K，128K 档按模型配置（最高 32K；当前速度档 16K）
+        maxout = max(512, min(maxout, max(1024, ctx // 4)))
+        vision = bool(meta.get("vision")) if meta else False
+        h = api_base.local_health(c, timeout=0.8) or {}
+        if h and "images" in h:
+            vision = bool(h.get("images"))
+        name = str(meta.get("name") or "").strip() or ("Qwen4 本地 · " + model)
+        return {"model": model, "served": served, "context": ctx,
+                "max_tokens": maxout, "vision": vision, "name": name}
+    except Exception:
+        return {"model": MODEL or "qwen4-quality", "served": "", "context": 32768,
+                "max_tokens": 8192, "vision": True, "name": "Qwen4 本地"}
+
+
+def _local_provider_yaml(info: dict) -> str:
+    """生成 basalt provider 段（6 空格缩进），模型与上下文按当前实际档位动态写。"""
+    info = info or _local_info()
+    ctx = int(info.get("context") or 32768)
+    maxt = int(info.get("max_tokens") or 8192)
+    vis = bool(info.get("vision"))
+    L = [
+        "      basalt:",
+        "        displayName: " + _yaml_str("Basalt 本地"),
+        "        apiKeyEnv: BASALT_API_KEY",
+        "        api: openai-completions",
+        "        baseURL: " + _yaml_str(BASALT_BASE),
+        "        defaultContextWindow: %d" % ctx,
+        "        defaultMaxTokens: %d" % maxt,
+        "        models:",
+        "          - id: " + _yaml_str(info.get("model") or "qwen4-quality"),
+        "            name: " + _yaml_str(info.get("name") or "Qwen4 本地"),
+        "            contextWindow: %d" % ctx,
+        "            maxTokens: %d" % maxt,
+        "            input: " + ("[text, image]" if vis else "[text]"),
+        "            supportsVision: " + ("true" if vis else "false"),
+    ]
+    return "\n".join(L)
+
+
+def _read_pkg() -> dict:
+    try:
+        return json.loads(PROFILE_PKG.read_text(encoding="utf-8"))
+    except Exception:
+        return {"name": "dsh-profile-" + PROFILE, "private": True,
+                "dependencies": {}, "dsh": {"profile": {"bundles": []}}}
+
+
+def _write_pkg(pkg: dict) -> None:
+    PROFILE_PKG.parent.mkdir(parents=True, exist_ok=True)
+    PROFILE_PKG.write_text(json.dumps(pkg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _bundles(pkg: dict = None) -> list:
+    pkg = pkg if pkg is not None else _read_pkg()
+    try:
+        return list(pkg["dsh"]["profile"]["bundles"])
+    except Exception:
+        return []
+
+
+def _profile_model() -> str:
+    """从 profile 的 cordis.patch.yml 里读当前默认模型，读不到就留空。"""
+    try:
+        for line in (PROFILE_DIR / "cordis.patch.yml").read_text(encoding="utf-8").splitlines():
+            st = line.strip()
+            if st.startswith("model:"):
+                return st.split(":", 1)[1].strip().strip("'\"")
+    except Exception:
+        pass
+    return ""
+
+
 def ensure_profile() -> dict:
-    """把 dfysdk profile 建齐（幂等）。dshhome 在 .gitignore 里，重装/换机会丢。"""
+    """把 dfysdk profile 建齐（幂等），保留市场装进来的额外插件 bundles。"""
     try:
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        pkg = PROFILE_DIR / "package.json"
-        body = {"name": "dsh-profile-" + PROFILE, "private": True, "dependencies": {},
-                "dsh": {"profile": {"bundles": list(_BUNDLES)}}}
-        # 用 bundles 比较而不是只看 "dsh-sdk-app"：后加的能力包（office、browser）
-        # 也要能推进已有 profile，否则老机器上这个文件永远不更新。
-        old = None
-        if pkg.exists():
-            try:
-                old = json.loads(pkg.read_text(encoding="utf-8"))
-            except Exception:
-                old = None
-        old_bundles = (((old or {}).get("dsh") or {}).get("profile") or {}).get("bundles")
-        if not pkg.exists() or old_bundles != list(_BUNDLES):
-            pkg.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if not PROFILE_PKG.exists():
+            _write_pkg({"name": "dsh-profile-" + PROFILE, "private": True,
+                        "dependencies": {}, "dsh": {"profile": {"bundles": list(_BUNDLES)}}})
+        else:
+            pkg = _read_pkg()
+            cur = _bundles(pkg)
+            extras = [b for b in cur if b not in _BUNDLES and b != "@deepseek-ai/dsh-headless"]
+            want_b = list(_BUNDLES[:-1]) + extras + [_BUNDLES[-1]]
+            if cur != want_b:
+                pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = want_b
+                _write_pkg(pkg)
         cy = PROFILE_DIR / "cordis.yml"
         if not cy.exists():
             cy.write_text("[]\n", encoding="utf-8")
         pf = PROFILE_DIR / "cordis.patch.yml"
         tgt = _target()
-        want = (_PATCH.replace("__DFY_WORK_RULES__", _rules_yaml())
-                .replace("__BASALT_BASE__", BASALT_BASE)
+        want = (_PATCH.replace("__DFY_WORK_RULES__", _rules_yaml(tgt))
+                .replace("__SUBAGENT_CONFIG__", _subagent_config_yaml(tgt).rstrip("\n"))
+                .replace("__TOOL_REGISTRY__", _tool_registry_yaml(tgt))
+                .replace("__LOCAL_TRIM__", _local_tool_trim(tgt).rstrip("\n"))
+                .replace("__BASALT_PROVIDER__", _local_provider_yaml(tgt.get("local") or _local_info()))
                 .replace("__CLOUD_PROVIDER__", _cloud_provider_yaml(tgt.get("cloud") or {}))
                 .replace("__DEFAULT_PROVIDER__", str(tgt.get("provider") or "basalt"))
                 .replace("__DEFAULT_MODEL__", _yaml_str(tgt.get("model") or "qwen4-quality"))
@@ -496,23 +829,308 @@ def ensure_profile() -> dict:
         _sync_fork()
         _sync_trash()
         skills = _link_shared_skills()
-        # 第三方插件（图像生成/记忆/免费车道）沿用 dfyheadless 那份安装，做目录联接
-        nm = PROFILE_DIR / "node_modules"
-        peer_nm = PEER / "node_modules"
-        if not nm.exists() and peer_nm.exists():
-            try:
-                subprocess.run(["cmd", "/c", "mklink", "/J", str(nm), str(peer_nm)],
-                               capture_output=True, creationflags=_base._CREATE_NO_WINDOW)
-            except Exception:
-                pass
         return {"ok": True, "dir": str(PROFILE_DIR), "skills": skills,
                 "skills_dir": str(DSH_SKILLS), "skills_src": str(SHARED_SKILLS)}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
+
+# ---------------------------------------------------------------- 历史 / 插件管理
+# 从原 dfy_dshwork 迁入，目标 profile 固定为 dfysdk（大肥鱼唯一工作内核）。
+
+def history(limit: int = 30) -> list:
+    rows = []
+    try:
+        with HIST.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    continue
+    except Exception:
+        return []
+    return rows[-limit:][::-1]
+
+
+def open_dir() -> str:
+    return str(ROOT)
+
+
+def info() -> dict:
+    ensure_profile()
+    return {
+        "ok": True, "profile": PROFILE, "model": _profile_model(),
+        "home": str(DSH_HOME), "engine": DSH_BIN.exists(),
+        "node": NODE if pathlib.Path(NODE).exists() else "",
+        "bun": BUN if pathlib.Path(BUN).exists() else "",
+        "cwd": CWD, "runs": len(_JOBS), "dir": str(ROOT),
+        "subagents": _subagent_cfg(),
+    }
+
+
+def _pkg_dir(name: str) -> pathlib.Path:
+    return NM_DIR.joinpath(*name.split("/"))
+
+
+def _read_plugin_pkg(name: str) -> dict:
+    for cand in (_pkg_dir(name) / "package.json", NM_DIR / name / "package.json"):
+        try:
+            return json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+    return {}
+
+
+def plugins() -> dict:
+    rows = []
+    for name in _bundles():
+        if name.startswith("@deepseek-ai/"):
+            continue
+        node = _read_plugin_pkg(name)
+        rows.append({
+            "name": name, "version": node.get("version") or "",
+            "desc": (node.get("description") or "")[:120], "mounted": True,
+        })
+    extra = []
+    try:
+        for ent in NM_DIR.iterdir():
+            if not ent.is_dir() or ent.name.startswith("."):
+                continue
+            if ent.name.startswith("@"):
+                for sub in ent.iterdir():
+                    nm = ent.name + "/" + sub.name
+                    if _pkg_dir(nm).exists() and nm not in _bundles():
+                        extra.append(nm)
+            elif ent.name not in _bundles():
+                extra.append(ent.name)
+    except Exception:
+        pass
+    for name in extra:
+        node = _read_plugin_pkg(name)
+        rows.append({"name": name, "version": node.get("version") or "",
+                     "desc": (node.get("description") or "")[:120], "mounted": False})
+    return {"ok": True, "profile": PROFILE, "dir": str(NM_DIR), "rows": rows}
+
+
+def _to_recycle(path: pathlib.Path) -> bool:
+    """走 Windows 回收站，不做硬删。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _OP(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                        ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_uint16),
+                        ("fAnyOperationsAborted", wintypes.BOOL),
+                        ("hNameMappings", ctypes.c_void_p),
+                        ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+        op = _OP()
+        op.wFunc = 3
+        op.pFrom = str(path.resolve()) + "\0\0"
+        op.fFlags = 0x40 | 0x10
+        return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+    except Exception:
+        return False
+
+
+def _stage() -> pathlib.Path:
+    p = ROOT / "_stage"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _write_pkg_patch_bundle(name: str, on: bool) -> dict:
+    """只改挂载列表（不动目录）：on=True 插到内核包之前，False 摘掉。"""
+    pkg = _read_pkg()
+    bs = _bundles(pkg)
+    if on:
+        if name not in bs:
+            idx = 0
+            for i, b in enumerate(bs):
+                if b.startswith("@deepseek-ai/"):
+                    idx = i
+            bs.insert(idx, name)
+    else:
+        bs = [b for b in bs if b != name]
+    pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bs
+    _write_pkg(pkg)
+    return {"ok": True, "bundles": bs}
+
+
+def _module_imports(name: str) -> tuple:
+    code = ("import(%s).then(()=>process.exit(0),"
+            "e=>{console.error(String((e&&e.message)||e));process.exit(1)})") % json.dumps(name)
+    flags = 0x08000000 if os.name == "nt" else 0
+    try:
+        p = subprocess.run([NODE, "--input-type=module", "-e", code],
+                           cwd=str(PROFILE_DIR), capture_output=True, text=True,
+                           timeout=60, encoding="utf-8", errors="replace",
+                           creationflags=flags)
+    except Exception as exc:
+        return False, "自检没跑起来：%s" % exc
+    if p.returncode == 0:
+        return True, ""
+    return False, (((p.stderr or "") + (p.stdout or "")).strip()[:400]
+                   or "退出码 %s" % p.returncode)
+
+
+def _rollback(name: str) -> None:
+    try:
+        pkg = _read_pkg()
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = \
+            [b for b in _bundles(pkg) if b != name]
+        _write_pkg(pkg)
+    except Exception:
+        pass
+    d = _pkg_dir(name)
+    if d.exists():
+        _to_recycle(d)
+
+
+def install_dir(src: str, mount: bool = True) -> dict:
+    """把一个本地插件目录装进 dfysdk profile。"""
+    s = pathlib.Path(src)
+    if not s.exists():
+        return {"ok": False, "error": "目录不存在：%s" % src}
+    pkg_file = s / "package.json"
+    if not pkg_file.exists():
+        subs = [d for d in s.iterdir() if d.is_dir() and (d / "package.json").exists()]
+        if len(subs) == 1:
+            s = subs[0]
+            pkg_file = s / "package.json"
+        else:
+            return {"ok": False, "error": "这里没有 package.json，不像一个插件包"}
+    try:
+        meta = json.loads(pkg_file.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": "package.json 解析失败：%s" % exc}
+    name = (meta.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "package.json 缺 name"}
+    if _pkg_dir(name).exists():
+        return {"ok": False, "error": "已装过同名插件：%s（先卸载再装）" % name}
+    dst = _pkg_dir(name)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(s, dst, ignore=shutil.ignore_patterns(".git", ".github", "*.log"),
+                        dirs_exist_ok=False)
+    except Exception as exc:
+        return {"ok": False, "error": "复制失败：%s" % exc}
+    needs_mount = bool((meta.get("dsh") or {}).get("bundle"))
+    pkg = _read_pkg()
+    bundles = _bundles(pkg)
+    if needs_mount and mount and name not in bundles:
+        idx = 0
+        for i, b in enumerate(bundles):
+            if b.startswith("@deepseek-ai/"):
+                idx = i
+        bundles.insert(idx, name)
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bundles
+        _write_pkg(pkg)
+    if needs_mount and mount:
+        good, why = _module_imports(name)
+        if not good:
+            _rollback(name)
+            return {"ok": False, "name": name,
+                    "error": "插件加载自检失败，已自动回滚：%s" % why}
+    return {
+        "ok": True, "name": name, "version": meta.get("version") or "",
+        "mounted": name in _bundles(_read_pkg()), "needs_mount": needs_mount,
+        "dir": str(dst),
+        "note": "" if needs_mount else "这个包没有 dsh.bundle 声明，当依赖装好了，但不会被自动挂载",
+    }
+
+
+def install_file(path: str) -> dict:
+    p = pathlib.Path(path)
+    if not p.exists():
+        return {"ok": False, "error": "文件不存在：%s" % path}
+    work = _stage() / ("pkg-" + uuid.uuid4().hex[:8])
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        if p.suffix.lower() in (".tgz", ".tar", ".gz"):
+            import tarfile
+            with tarfile.open(p, "r:gz") as tf:
+                tf.extractall(work)
+        elif p.suffix.lower() == ".zip":
+            import zipfile
+            with zipfile.ZipFile(p) as zf:
+                zf.extractall(work)
+        else:
+            return {"ok": False, "error": "只支持 .tgz / .zip；目录请用「选文件夹」"}
+    except Exception as exc:
+        return {"ok": False, "error": "解压失败：%s" % exc}
+    cand = work / "package" if (work / "package" / "package.json").exists() else work
+    r = install_dir(str(cand))
+    r["from"] = p.name
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+    except Exception:
+        pass
+    return r
+
+
+def install_path(path: str) -> dict:
+    p = (path or "").strip().strip('"').strip("'")
+    if not p:
+        return {"ok": False, "error": "先填一个路径"}
+    q = pathlib.Path(p)
+    if q.is_dir():
+        return install_dir(p)
+    if q.is_file():
+        return install_file(p)
+    return {"ok": False, "error": "路径不存在：%s" % p}
+
+
+def uninstall(name: str) -> dict:
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "error": "没给包名"}
+    if name.startswith("@deepseek-ai/"):
+        return {"ok": False, "error": "DSH 自带的内核包不能卸"}
+    pkg = _read_pkg()
+    bundles = _bundles(pkg)
+    changed = False
+    if name in bundles:
+        bundles = [b for b in bundles if b != name]
+        pkg.setdefault("dsh", {}).setdefault("profile", {})["bundles"] = bundles
+        _write_pkg(pkg)
+        changed = True
+    d = _pkg_dir(name)
+    if not d.exists():
+        return {"ok": True, "name": name, "removed": False,
+                "note": "只在 bundles 里去掉了，目录本来就不存在" if changed else "没找到这个插件"}
+    ok = _to_recycle(d)
+    if not ok:
+        return {"ok": False, "error": "移入回收站失败：%s" % d}
+    return {"ok": True, "name": name, "removed": True, "from_bundles": changed}
+
+
 _RTS: dict[str, "_Rt"] = {}
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.RLock()
+_QUESTIONS: dict[str, dict] = {}
+_QLOCK = threading.RLock()
+
+
+def _cancel_questions_for(jid: str, session_id: str = "") -> None:
+    """任务结束/取消时，把还没回答的 user-question 统一回 cancelled，防止内核卡死。"""
+    with _QLOCK:
+        entries = list(_QUESTIONS.values())
+    for e in entries:
+        if (jid and e.get("job") == jid) or (not jid and session_id and e.get("sessionId") == session_id):
+            if e.get("state") == "open":
+                e["result"] = {"cancelled": True}
+                e["state"] = "cancelled"
+                try:
+                    e["ev"].set()
+                except Exception:
+                    pass
 
 
 def _short(v, n: int = 160) -> str:
@@ -536,12 +1154,147 @@ def _brief_args(raw) -> str:
     return _short(json.dumps(raw, ensure_ascii=False), 90)
 
 
+_RUN_CODE_TOOL_CN = {
+    "pwsh": "终端", "bash": "终端", "python": "运行Python", "run_code": "运行代码",
+    "web_search": "联网搜索", "web_fetch": "抓取网页", "read": "读取文件", "read_file": "读取文件",
+    "write": "写入文件", "write_file": "写入文件", "edit": "编辑文件", "edit_file": "编辑文件",
+    "apply_patch": "改文件", "glob": "找文件", "grep": "搜内容", "ls": "看目录", "list_dir": "看目录",
+    "subagent": "子代理", "present": "交付文件", "memory_search": "查记忆",
+    "office_read": "读Office", "office_write": "写Office", "create_document": "生成文档",
+    "load_workspace_dependencies": "加载环境", "job_output": "后台输出",
+}
+
+
+def _run_code_step(raw_args) -> dict:
+    """构造 run_code 步骤：保留模型描述，同时附上实际执行的代码和用到的工具中文名。"""
+    step = {"k": "tool", "t": _short("run_code " + _brief_args(raw_args), 160)}
+    try:
+        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+    except Exception:
+        args = {}
+    if not isinstance(args, dict):
+        return step
+    code = str(args.get("code") or "").strip()
+    if not code:
+        return step
+    step["detail"] = code[:4000] + ("\n…（代码过长，已截断）" if len(code) > 4000 else "")
+    step["detail_kind"] = "code"
+    seen = []
+    for m in re.finditer(r"tools\.([A-Za-z0-9_]+)\s*\(", code):
+        cn = _RUN_CODE_TOOL_CN.get(m.group(1), m.group(1))
+        if cn and cn not in seen:
+            seen.append(cn)
+    if seen:
+        step["hint"] = "、".join(seen[:6])
+    return step
+
+
 def _text_of(msg) -> str:
     out = []
     for b in (msg or {}).get("content") or []:
         if isinstance(b, dict) and b.get("type") == "text" and (b.get("text") or "").strip():
             out.append(b["text"])
     return "\n".join(out).strip()
+
+
+def _inbox_text(d) -> str:
+    """从 agent/inbox/spliced 事件里抽插入的文本（用于识别子代理完成通知）。"""
+    out = []
+    for it in (d or {}).get("inserted") or []:
+        if isinstance(it, str):
+            out.append(it)
+            continue
+        if not isinstance(it, dict):
+            continue
+        c = it.get("content")
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and (b.get("text") or "").strip():
+                    out.append(str(b["text"]))
+    return "\n".join(out).strip()
+
+
+# 输出上限被截断（finish_reason=max_tokens）时的自动续跑策略：
+# 单轮输出预算被长思考吃光，内核会直接 turn/end(max-tokens)；这里不马上判失败，
+# 而是向同一会话追加一条「接着干，直接调工具」的指令，最多续跑 2 次。
+MAX_TOKENS_RETRIES = 2
+MAX_TOKENS_CONTINUE_PROMPT = (
+    "上一轮输出达到长度上限被截断了。请从截断处继续完成任务，不要重复已经做过或想过的大段内容，"
+    "也不要在思考里长篇推演；直接调用需要的工具推进下一个最小步骤，或补完最终结论。"
+    "大批量数据/清单先落盘，只把关键摘要和文件路径留在回复里。"
+)
+
+# —— 长任务保护 [v2 longtask] ——
+# 实测：旧版只有 TIMEOUT=1800 一刀切，正常在推进的长任务也会被误杀；没有沉默/步数/重复调用/
+# 压缩循环的保护，空答复还会被当成「完成」。这里逐个补齐，全部可用环境变量调参。
+SILENCE_WARN = int(os.environ.get("DFY_DSH_SILENCE_WARN") or 240)    # 无任何事件多久提示
+SILENCE_ABORT = int(os.environ.get("DFY_DSH_SILENCE_ABORT") or 600)  # 无事件多久判卡死并中止
+STEP_SOFT = int(os.environ.get("DFY_DSH_STEP_SOFT") or 120)          # 工具调用步数软上限：提醒收尾
+STEP_HARD = int(os.environ.get("DFY_DSH_STEP_HARD") or 240)          # 工具调用步数硬上限：中止保留成果
+EMPTY_RETRIES = 1                 # 回合结束但答非所问/空答复时，自动追问一次
+COMPACT_LOOP_ERR = 4              # 连续压缩失败次数 → 熔断
+COMPACT_LOOP_TOTAL = 24           # 单任务压缩总次数上限 → 熔断
+LOOP_SAME = 3                     # 最近窗口内同工具同参数重复 N 次 → 提醒
+LOOP_SAME_MAX = 5                 # 重复 N 次 → 中止
+LOOP_WINDOW = 12                  # 重复检测滑动窗口（最近 N 次调用）
+TOOL_LOOP_EXCLUDE = {
+    "job_output", "job_stop", "job_list", "wait_agent", "list_agents",
+    "ask_user_question", "todo_write", "update_goal", "team_task_update",
+}
+EMPTY_CONTINUE_PROMPT = (
+    "你刚才结束了回合，但没有给用户任何文字结论（也没有交付文件）。"
+    "请立即用中文简要汇报：已经做了什么、产物/文件路径、验证结果、还没完成的部分或卡点；"
+    "如果任务尚未完成，请直接调用工具继续推进下一步，不要只调用工具就结束。"
+)
+
+
+def _norm_args(raw) -> str:
+    """工具调用参数规范化：去掉纯展示用的 description，JSON 键排序、空白折叠，用于重复检测。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return _short(raw, 400)
+    if isinstance(raw, dict):
+        d = {k: v for k, v in raw.items() if k != "description"}
+        try:
+            return json.dumps(d, ensure_ascii=False, sort_keys=True, separators=(",", ":"))[:1200]
+        except Exception:
+            return _short(raw, 400)
+    return _short(raw, 400)
+
+
+def _call_fp(name, raw_args) -> str:
+    """工具调用指纹：工具名 + 规范化参数 sha1 前 12 位。"""
+    return "%s|%s" % (name or "?", hashlib.sha1(_norm_args(raw_args).encode("utf-8")).hexdigest()[:12])
+
+
+def _kill_proc_tree(p) -> None:
+    """杀掉一个 DSH 内核及其子进程（只作用于该会话自己的进程树）。"""
+    if not p:
+        return
+    try:
+        if p.poll() is not None:
+            return
+    except Exception:
+        return
+    pid = getattr(p, "pid", 0) or 0
+    if os.name == "nt" and pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10, creationflags=_CREATE_NO_WINDOW,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        p.kill()
+    except Exception:
+        pass
 
 
 class _Rt:
@@ -589,7 +1342,7 @@ class _Rt:
         t = _target()
         self.target = t
         self._sig = _sig_of(t)
-        env = {**_base._env(), "DSH_PERMISSION_MODE": PERMISSION}
+        env = {**_env(), "DSH_PERMISSION_MODE": PERMISSION}
         cloud = t.get("cloud") or {}
         if cloud.get("api_key"):
             env[_CLOUD_ENV_KEY] = cloud["api_key"]
@@ -601,7 +1354,7 @@ class _Rt:
         if ds_key:
             env["DEEPSEEK_API_KEY"] = ds_key
         if cloud:
-            # _base._env() 为海外免费车道预设了 7897 代理；云端主模型（DeepSeek 国内）
+            # _env() 为海外免费车道预设了 7897 代理；云端主模型（DeepSeek 国内）
             # 在主程序里是直连的。这里把云端厂商域名加进 NO_PROXY，避免 node fetch
             # 被带去不一定在线的 7897（实测报 ECONNREFUSED 127.0.0.1:7897）。
             px = str(cloud.get("proxy") or "").strip()
@@ -633,7 +1386,7 @@ class _Rt:
             cwd=CWD, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
-            creationflags=_base._CREATE_NO_WINDOW,
+            creationflags=_CREATE_NO_WINDOW,
         )
         self.proc = p
         threading.Thread(target=self._read, args=(p,), daemon=True,
@@ -641,7 +1394,8 @@ class _Rt:
         threading.Thread(target=self._drain, args=(p,), daemon=True).start()
         try:
             self._call("initialize", {"cwd": CWD, "provider": t["provider"],
-                                      "model": t["model"]},
+                                      "model": t["model"],
+                                      "capabilities": {"userQuestions": True}},
                        timeout=90, bypass=True)
             try:
                 self._call("session/resume", {"sessionId": self.sid}, timeout=30, bypass=True)
@@ -654,14 +1408,20 @@ class _Rt:
 
     def _kill(self) -> None:
         p, self.proc = self.proc, None
-        if p and p.poll() is None:
-            try:
-                p.kill()
-            except Exception:
-                pass
+        _kill_proc_tree(p)
+
+    def force_stop(self) -> None:
+        """最高优先级停止：立刻杀掉本会话内核进程树，并清空该会话自己的队列。"""
+        with self.lock:
+            p, self.proc = self.proc, None
+            self.job = None
+            self.pending.clear()
+            self.turn_ready.clear()
+        _kill_proc_tree(p)
 
     def close(self) -> None:
         with self.lock:
+            _cancel_questions_for("", self.sid)
             if self.alive():
                 try:
                     self._call("shutdown", {}, timeout=8, bypass=True)
@@ -730,6 +1490,16 @@ class _Rt:
                         slot["ev"].set()
                     continue
                 meth = m.get("method")
+                if meth == "user-question/ask":
+                    try:
+                        self._on_user_question(p, m)
+                    except Exception as exc:
+                        self._reply(p, mid, error={"code": -32603, "message": str(exc)[:200]})
+                    continue
+                if mid is not None:
+                    # 其它服务端请求当前 Host 没实现，明确回错误，别让内核干等
+                    self._reply(p, mid, error={"code": -32601, "message": "method not supported: %s" % meth})
+                    continue
                 if meth == "session.event":
                     try:
                         self._on_event(m.get("params") or {})
@@ -738,6 +1508,13 @@ class _Rt:
                 elif meth == "session.status":
                     if (m.get("params") or {}).get("status") == "idle":
                         self.last = time.time()
+                elif meth == "session.query.completed":
+                    try:
+                        self._on_query_completed(m.get("params") or {})
+                    except Exception:
+                        pass
+                elif meth == "user-question.cancelled":
+                    self._cancel_question_notice(m.get("params") or {})
         except Exception as exc:
             self.err = str(exc)[:200]
         finally:
@@ -753,67 +1530,451 @@ class _Rt:
             if self.proc is p:
                 self.proc = None
 
-    # ---------------------------------------------------------------- 事件
-    def _on_event(self, params: dict) -> None:
-        if str(params.get("sessionId") or "") != self.sid:
+    # ---------------------------------------------------------------- 问答 / 命令完成
+    def _reply(self, p, mid, result=None, error=None) -> None:
+        msg = {"jsonrpc": "2.0", "id": mid}
+        if error is not None:
+            msg["error"] = error
+        else:
+            msg["result"] = result if result is not None else {}
+        with self.lock:
+            if p and p.stdin and p.poll() is None:
+                try:
+                    p.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+                    p.stdin.flush()
+                except Exception:
+                    pass
+
+    def _on_user_question(self, p, m: dict) -> None:
+        mid = m.get("id")
+        params = m.get("params") or {}
+        req_id = str(params.get("requestId") or uuid.uuid4().hex[:10])
+        sid = str(params.get("sessionId") or self.sid)
+        qs = params.get("questions") or []
+        j = self.job
+        entry = {"requestId": req_id, "sessionId": sid, "questions": qs,
+                 "job": (j or {}).get("id") or "", "key": self.key,
+                 "ev": threading.Event(), "result": None, "state": "open",
+                 "created": time.time()}
+        with _QLOCK:
+            _QUESTIONS[req_id] = entry
+        if j is not None and j.get("state") == "run":
+            brief = " / ".join(str(q.get("header") or q.get("question") or "")[:60]
+                               for q in qs if isinstance(q, dict))
+            j.setdefault("steps", []).append({"k": "ask", "t": _short("询问你：" + brief, 160)})
+        threading.Thread(target=self._await_question, args=(p, mid, entry), daemon=True,
+                         name="sdk-ask-" + req_id[:8]).start()
+
+    def _await_question(self, p, mid, entry: dict) -> None:
+        ev = entry["ev"]
+        try:
+            while not ev.wait(0.5):
+                jid = entry.get("job") or ""
+                with _LOCK:
+                    job = _JOBS.get(jid) if jid else None
+                if self.proc is None or (jid and (job is None or job.get("state") != "run")):
+                    entry["result"] = {"cancelled": True}
+                    entry["state"] = "cancelled"
+                    break
+                if time.time() - float(entry.get("created") or time.time()) > 3600:
+                    entry["result"] = {"cancelled": True}
+                    entry["state"] = "timeout"
+                    break
+            res = entry.get("result")
+            if res is None:
+                res = {"cancelled": True}
+            self._reply(p, mid, res)
+        finally:
+            entry["state"] = "done"
+            with _QLOCK:
+                _QUESTIONS.pop(entry["requestId"], None)
+
+    def _cancel_question_notice(self, params: dict) -> None:
+        rid = str(params.get("requestId") or "")
+        sid = str(params.get("sessionId") or "")
+        with _QLOCK:
+            entries = list(_QUESTIONS.values())
+        for e in entries:
+            if e.get("state") != "open":
+                continue
+            if (rid and e.get("requestId") == rid) or (not rid and sid and e.get("sessionId") == sid):
+                e["result"] = {"cancelled": True}
+                e["state"] = "cancelled"
+                try:
+                    e["ev"].set()
+                except Exception:
+                    pass
+
+    def _on_query_completed(self, params: dict) -> None:
+        sid = str(params.get("sessionId") or "")
+        if sid and sid != self.sid:
             return
+        j = self.job
+        if not j or j.get("state") != "run":
+            return
+        cid = str(params.get("commandId") or "")
+        if cid and j.get("commandId") and cid != j.get("commandId"):
+            return
+        txt = str(params.get("finalResponse") or "").strip()
+        if txt and not j.get("answer"):
+            j["answer"] = txt
+        if not j.get("answer") and j.get("commandText"):
+            j["answer"] = j.get("commandText")
+        self._settle(j)
+
+    # ---------------------------------------------------------------- 事件
+    def _child_finished(self, j: dict, cid: str, kind: str = "") -> None:
+        """子代理子会话结束：更新活跃表；若 catalog 还没来先记下，catalog 到达时补标完成。"""
+        subs = j.setdefault("subagents", {})
+        if cid in subs:
+            info = subs[cid]
+            if info.get("status") == "done":
+                return
+            info["status"] = "done"
+            info["ended"] = time.time()
+            if kind and kind != "completed":
+                info["error"] = kind
+            j.setdefault("steps", []).append({
+                "k": "sub",
+                "t": _short("子代理 %s 已结束%s" % (
+                    info.get("name") or "子代理",
+                    ("：" + kind) if kind and kind != "completed" else ""), 160),
+            })
+        else:
+            j.setdefault("child_done", set()).add(cid)
+        j["waiting"] = sum(1 for x in subs.values() if x.get("status") == "running")
+        j["sub_finished_in_turn"] = True
+
+    def _settle_after_grace(self, j: dict, turns: int, delay: float = 2.5) -> None:
+        """宽限结算：子代理在父回合内已返回、父代理也给了最终答复时，
+        再等一小会看是否还有完成通知触发续轮；没有就按当前答复结算。"""
+        def go():
+            time.sleep(delay)
+            if j.get("state") != "run" or j is not self.job:
+                return
+            if j.get("in_turn") or int(j.get("turns") or 0) != turns:
+                return
+            if j.get("resume_pending"):
+                return
+            if any(x.get("status") == "running" for x in (j.get("subagents") or {}).values()):
+                return
+            self._settle(j)
+        threading.Thread(target=go, daemon=True, name="sdk-sub-grace").start()
+
+    # ---------------------------------------------------------------- 长任务保护 [v2 longtask]
+    def _steer_async(self, j: dict, text: str) -> None:
+        """后台线程投引导：不能在 _read 线程里同步 _call（会等自己处理响应而死锁）。"""
+        def go():
+            try:
+                if j.get("state") == "run" and self.job is j:
+                    self.steer(text)
+            except Exception:
+                pass
+        threading.Thread(target=go, daemon=True, name="sdk-steer-guard").start()
+
+    def _guard_abort(self, j: dict, err: str, step_t: str = "") -> None:
+        """保护性中止：标记错误 → 后台线程 interrupt 内核（≤15s）→ 结算，保留已有 answer。"""
+        if j.get("state") != "run":
+            return
+        if step_t:
+            j.setdefault("steps", []).append({"k": "err", "t": _short(step_t, 160)})
+        if not j.get("error"):
+            j["error"] = err
+        if j.get("_aborting"):
+            return
+        j["_aborting"] = True
+
+        def go():
+            try:
+                self.interrupt()
+            except Exception:
+                pass
+            self._settle(j)
+        threading.Thread(target=go, daemon=True, name="sdk-abort-guard").start()
+
+    def _track_call(self, j: dict, name, raw_args) -> None:
+        """重复调用检测：最近 LOOP_WINDOW 次内同工具同参数 ≥LOOP_SAME 提醒，≥LOOP_SAME_MAX 中止。"""
+        name = str(name or "").strip()
+        if not name or name in TOOL_LOOP_EXCLUDE or j.get("state") != "run" or j.get("_aborting"):
+            return
+        fp = _call_fp(name, raw_args)
+        ring = j.setdefault("_calls", [])
+        ring.append((fp, name))
+        del ring[:-LOOP_WINDOW]
+        cnt = sum(1 for x in ring if x[0] == fp)
+        if cnt >= LOOP_SAME_MAX:
+            self._guard_abort(
+                j,
+                "检测到重复调用循环（%s 相同参数连续 %d 次），已自动中止并保留已有输出" % (name, cnt),
+                "检测到 %s 相同参数重复 %d 次，判定自循环，中止" % (name, cnt))
+            return
+        if cnt >= LOOP_SAME:
+            warned = j.setdefault("loop_warned", [])
+            if fp not in warned and len(warned) < 10:
+                warned.append(fp)
+                j.setdefault("steps", []).append({
+                    "k": "warn", "t": _short("重复调用 %s ×%d，已提醒模型换方法" % (name, cnt), 160)})
+                self._steer_async(
+                    j,
+                    "（系统提醒）你刚才连续 %d 次用相同参数调用 %s，再试结果也不会变。"
+                    "不要原样重试：先读上一次的结果/报错，换方法或换参数；"
+                    "如果确实推进不了，直接给出当前能确定的结论与卡点。" % (cnt, name))
+
+    def _watchdog(self, j: dict, now: float = None) -> None:
+        """工作线程每 0.25s、janitor 每 30s 调一次：步数上限、沉默看门狗、总墙钟。"""
+        if not isinstance(j, dict) or j.get("state") != "run" or j.get("_aborting"):
+            return
+        now = time.time() if now is None else now
+        n_tools = int(j.get("n_tools") or 0)
+        if n_tools >= STEP_HARD:
+            self._guard_abort(j, "步数达到上限（%d 步），已中止并保留当前成果" % n_tools,
+                              "步数达上限 %d，自动中止收尾" % n_tools)
+            return
+        if n_tools >= STEP_SOFT and not j.get("step_soft_warned"):
+            j["step_soft_warned"] = True
+            j.setdefault("steps", []).append({
+                "k": "warn", "t": _short("已执行 %d 步，提醒模型收尾交付" % n_tools, 160)})
+            self._steer_async(
+                j,
+                "（系统提醒）你已经执行了 %d 步。请优先收尾：把已验证的成果落盘，给出最终结论"
+                "（做了什么、产物路径、未完成项）；非关键项列为未完成即可，不要继续无限扩展。" % n_tools)
+        # 有挂起问答时（用户在作答）不判沉默/超时
+        if _open_question_for(j.get("id") or ""):
+            return
+        sil = now - float(j.get("last_activity") or j.get("t0") or now)
+        if sil >= SILENCE_ABORT:
+            self._guard_abort(j, "长时间没有任何新事件（%d 秒），判定卡死，已中止并保留已有输出" % int(sil),
+                              "已 %d 秒无新事件，判定卡死中止" % int(sil))
+            return
+        if sil >= SILENCE_WARN and not j.get("silence_warned"):
+            j["silence_warned"] = True
+            j.setdefault("steps", []).append({
+                "k": "warn", "t": _short("已 %d 秒没有新动静（模型可能仍在思考或请求挂住），继续等待" % int(sil), 160)})
+        elapsed = now - float(j.get("t0") or now)
+        if elapsed > TIMEOUT:
+            self._guard_abort(j, "超时（%d 秒），已中止并保留已有输出" % TIMEOUT,
+                              "总时长超过 %d 秒，自动中止" % TIMEOUT)
+
+    def _on_event(self, params: dict) -> None:
+        sid = str(params.get("sessionId") or "")
         ev = params.get("event") or {}
         t = ev.get("type") or ""
         d = ev.get("data") or {}
         j = self.job
         if not j or j.get("state") != "run":
             return
-        if t == "step/start":
+        j["last_activity"] = time.time()
+        if j.get("_aborting"):
+            return
+        # 子代理有独立 sessionId：子会话事件只用来确认子代理结束，不计入父回合
+        if sid != self.sid:
+            if t == "turn/end":
+                kind = str(((d.get("reason") or {}).get("kind")) or "")
+                self._child_finished(j, sid, kind)
+            return
+        subs = j.setdefault("subagents", {})
+        if t == "turn/start":
+            j["turns"] = int(j.get("turns") or 0) + 1
+            j["step"] = 0
+            j["in_turn"] = True
+            j["sub_finished_in_turn"] = False
+            j["phase"] = "thinking"
+            if j["turns"] >= 2:
+                # 这是子代理完成通知触发的续轮（或后续多子代理汇总轮）
+                j["resume_pending"] = False
+                if not j.get("stopped"):
+                    j["error"] = ""
+        elif t == "agent/inbox/spliced":
+            # 子代理完成通知按 target 投递：next-turn 会另起一轮，必须等；
+            # next-step 表示父代理当前这一轮下一步就能看到，不需要额外等续轮。
+            txt = _inbox_text(d)
+            target = str(d.get("target") or "")
+            if "Background subagent" in txt and "finished" in txt and target == "next-turn":
+                j["resume_pending"] = True
+        elif t == "step/start":
             j["step"] = int(d.get("step") or 0)
+            j["phase"] = "thinking"
         elif t == "tool/call":
             name = str(d.get("name") or "工具")
-            j["steps"].append({"k": "tool", "t": _short(name + " " + _brief_args(d.get("arguments")), 160)})
+            j["n_tools"] = int(j.get("n_tools") or 0) + 1
+            j["phase"] = "tool"
+            if name == "run_code":
+                j["steps"].append(_run_code_step(d.get("arguments")))
+            else:
+                j["steps"].append({"k": "tool", "t": _short(name + " " + _brief_args(d.get("arguments")), 160)})
+            self._track_call(j, name, d.get("arguments"))
+        elif t == "tool/ptc-dispatch":
+            # run_code 内部的子调用（pwsh/read/grep…）也计入重复检测，kernel 自带的
+            # repeat-tool-reminder 不统计这类子调用，长任务里最容易在这里空转。
+            nm = str(d.get("name") or "").strip()
+            if nm and nm != "run_code":
+                self._track_call(j, nm, d.get("arguments"))
         elif t == "tool/result":
             msg = d.get("message") or {}
+            j["phase"] = "thinking"
             if msg.get("isError"):
                 j["steps"].append({"k": "err", "t": _short(_text_of(msg), 160)})
+        elif t == "compaction/start":
+            j["compacts"] = int(j.get("compacts") or 0) + 1
+            j["phase"] = "compacting"
+            j["steps"].append({"k": "warn", "t": _short(
+                "上下文过长，正在压缩上下文（第 %d 次）" % j["compacts"], 160)})
+            if j["compacts"] > COMPACT_LOOP_TOTAL:
+                self._guard_abort(
+                    j, "上下文压缩次数过多（%d 次），疑似压缩失效，已中止并保留已有输出" % j["compacts"],
+                    "压缩次数超过 %d 次，熔断中止" % COMPACT_LOOP_TOTAL)
+        elif t == "compaction/end":
+            err = str(d.get("error") or "").strip()
+            if err:
+                j["compact_fail"] = int(j.get("compact_fail") or 0) + 1
+                j["compact_streak"] = int(j.get("compact_streak") or 0) + 1
+                j["steps"].append({"k": "err", "t": _short("上下文压缩失败：" + err, 160)})
+                if j["compact_streak"] >= COMPACT_LOOP_ERR:
+                    self._guard_abort(
+                        j, "上下文压缩连续失败 %d 次（%s），判定压缩循环，已中止并保留已有输出" % (
+                            j["compact_streak"], _short(err, 60)),
+                        "上下文压缩连续失败 %d 次，熔断中止" % j["compact_streak"])
+            else:
+                j["compact_streak"] = 0
         elif t == "assistant/message":
+            j["phase"] = "thinking"
             txt = _text_of(d.get("message") or {})
             if txt:
-                j["answer"] = txt
+                # max-tokens 自动续跑时，续轮文本接在已输出片段之后，避免只留最后一截
+                j["answer"] = (j.get("answer_carry") or "") + txt
+        elif t == "subagent/catalog":
+            cid = str(d.get("childId") or "").strip()
+            name = str(d.get("name") or "").strip() or (cid[:8] if cid else "子代理")
+            label = str(d.get("label") or "").strip()
+            if cid:
+                done_before = cid in j.setdefault("child_done", set())
+                if done_before:
+                    subs[cid] = {"name": name, "label": label, "status": "done",
+                                 "t0": time.time(), "ended": time.time()}
+                    j["steps"].append({"k": "sub", "t": _short(
+                        "子代理 %s 已结束%s" % (name, ("：" + label) if label else ""), 160)})
+                elif cid not in subs or subs[cid].get("status") != "done":
+                    subs[cid] = {"name": name, "label": label, "status": "running", "t0": time.time()}
+                    j["steps"].append({"k": "sub", "t": _short(
+                        "子代理 %s 已派出%s" % (name, ("：" + label) if label else ""), 160)})
+                j["waiting"] = sum(1 for x in subs.values() if x.get("status") == "running")
+        elif t == "deliverables/presented":
+            files = d.get("files") or []
+            got = j.setdefault("deliverables", [])
+            seen = {str(x.get("path") or "") for x in got if isinstance(x, dict)}
+            added = []
+            for f in files:
+                if not isinstance(f, dict):
+                    continue
+                pth = str(f.get("path") or "").strip()
+                if not pth or pth in seen:
+                    continue
+                got.append({"path": pth, "description": str(f.get("description") or "")})
+                seen.add(pth)
+                added.append(pth)
+            if added:
+                j.setdefault("steps", []).append({"k": "present", "t": _short("交付文件：" + "、".join(added), 160)})
         elif t == "turn/end":
             reason = d.get("reason") or {}
             kind = reason.get("kind") or ""
+            j["in_turn"] = False
+            active = [x for x in subs.values() if x.get("status") == "running"]
+            j["waiting"] = len(active)
+            if (active or j.get("resume_pending")) and not j.get("stopped"):
+                # 父代理先把本轮结束、等后台子代理完成通知再开下一轮：
+                # 此时任务保持 run，不能结算，否则续轮回答会被丢掉。
+                if active:
+                    names = "、".join(str(x.get("name") or "子代理") for x in active)
+                    j["steps"].append({"k": "sub", "t": _short(
+                        "等待子代理返回：" + names + (("（本轮 %s）" % kind) if kind and kind != "completed" else ""), 160)})
+                else:
+                    names = "、".join(str(x.get("name") or "子代理") for x in subs.values()
+                                      if x.get("status") == "done") or "子代理"
+                    j["steps"].append({"k": "sub", "t": _short(
+                        "等待 " + names + " 完成通知（自动续轮汇总）", 160)})
+                if kind and kind != "completed":
+                    j["steps"].append({"k": "err", "t": _short(
+                        "本轮结束：%s（子代理仍在跑或待续轮）" % kind, 160)})
+                return
             if j.get("stopped"):
                 j["error"] = j["error"] or "已停止"
             elif kind and kind != "completed":
-                detail = ""
-                err = reason.get("error")
-                if isinstance(err, dict):
-                    msg = str(err.get("message") or "")
-                    code = str(err.get("code") or "")
-                    m = re.search(r"\b([45]\d\d)\b", msg)
-                    if m:
-                        detail = "HTTP " + m.group(1)
-                    elif msg.strip():
-                        detail = _short(msg.strip().splitlines()[0], 100)
-                    elif code:
-                        detail = _short(code, 40)
-                    # 502 那页 HTML 的 Message 行比首行更有用
-                    if "Bad Gateway" in msg or "Gateway" in msg:
-                        detail = (detail + " Bad Gateway").strip() if "Gateway" not in detail else detail
-                elif isinstance(err, str) and err.strip():
-                    detail = _short(err.strip().splitlines()[0], 100)
-                j["error"] = j["error"] or (
-                    "回合结束：%s" % kind + ("（%s）" % detail if detail else ""))
+                if kind == "max-tokens" and not j.get("stopped"):
+                    used = int(j.get("limit_retries") or 0)
+                    if used < MAX_TOKENS_RETRIES:
+                        j["answer_carry"] = j.get("answer") or j.get("answer_carry") or ""
+                        j["limit_retries"] = used + 1
+                        j["continuation_pending"] = True
+                        j["continue_prompt"] = MAX_TOKENS_CONTINUE_PROMPT
+                        j["error"] = ""
+                        j["steps"].append({"k": "warn", "t": _short(
+                            "输出达到上限被截断，自动续跑（%d/%d）" % (
+                                used + 1, MAX_TOKENS_RETRIES), 160)})
+                        return
+                    j["error"] = j["error"] or (
+                        "回合结束：max-tokens（已自动续跑 %d 次仍截断）" % used)
+                else:
+                    detail = ""
+                    err = reason.get("error")
+                    if isinstance(err, dict):
+                        msg = str(err.get("message") or "")
+                        code = str(err.get("code") or "")
+                        m = re.search(r"\b([45]\d\d)\b", msg)
+                        if m:
+                            detail = "HTTP " + m.group(1)
+                        elif msg.strip():
+                            detail = _short(msg.strip().splitlines()[0], 100)
+                        elif code:
+                            detail = _short(code, 40)
+                        # 502 那页 HTML 的 Message 行比首行更有用
+                        if "Bad Gateway" in msg or "Gateway" in msg:
+                            detail = (detail + " Bad Gateway").strip() if "Gateway" not in detail else detail
+                    elif isinstance(err, str) and err.strip():
+                        detail = _short(err.strip().splitlines()[0], 100)
+                    j["error"] = j["error"] or (
+                        "回合结束：%s" % kind + ("（%s）" % detail if detail else ""))
+            # [v2 longtask] 空答复保护：干净结束但既没有文字结论也没有交付文件 →
+            # 先自动追问一次，避免界面只显示空白「完成」。
+            if (not j.get("stopped") and not j.get("error") and kind == "completed"
+                    and not (j.get("answer") or "").strip() and not j.get("deliverables")):
+                used_e = int(j.get("empty_retries") or 0)
+                if used_e < EMPTY_RETRIES:
+                    j["empty_retries"] = used_e + 1
+                    j["continuation_pending"] = True
+                    j["continue_prompt"] = EMPTY_CONTINUE_PROMPT
+                    j["steps"].append({"k": "warn", "t": _short(
+                        "模型这轮没有给出文字结论，自动追问一次", 160)})
+                    return
+            if (not j.get("stopped") and j.get("sub_finished_in_turn") and subs):
+                # 子代理在本轮内已经返回：父代理可能已经把结果写进本轮答复，
+                # 也可能马上收到完成通知再开续轮；给 2.5 秒宽限避免漏掉后者。
+                self._settle_after_grace(j, int(j.get("turns") or 0))
+                return
             self._settle(j)
 
     def _settle(self, j: dict) -> None:
         if j.get("state") != "run":
             return
+        _cancel_questions_for(j.get("id") or "")
         j["ms"] = int((time.time() - float(j.get("t0") or time.time())) * 1000)
+        # [v2 longtask] 不允许「空白完成」：没有文字结论也没有错误时，有交付文件就合成一句交付说明，
+        # 否则明确判错（前端会显示红色错误而不是空白完成卡片）。
+        if not j.get("error") and not j.get("stopped"):
+            ans0 = (j.get("answer") or "").strip()
+            dels = j.get("deliverables") or []
+            if not ans0 and dels:
+                j["answer"] = "已交付以下文件：\n" + "\n".join(
+                    "- " + str(x.get("path") or "") for x in dels[:20] if isinstance(x, dict))
+            elif not ans0:
+                j["error"] = "任务结束了，但模型没有给出任何文字结论，也没有交付文件（可能是空回复或提前收尾）"
         j["state"] = "err" if j.get("error") and not j.get("answer") else "done"
+        j["phase"] = j["state"]
         if self.job is j:
             self.job = None
         self.last = time.time()
         try:
-            _base.HIST.parent.mkdir(parents=True, exist_ok=True)
-            with _base.HIST.open("a", encoding="utf-8") as f:
+            HIST.parent.mkdir(parents=True, exist_ok=True)
+            with HIST.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({
                     "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "task": j.get("task"), "answer": (j.get("answer") or "")[:4000],
@@ -823,9 +1984,10 @@ class _Rt:
                 }, ensure_ascii=False) + "\n")
         except Exception:
             pass
-        # 任务结算后补提炼（M1）：回调由主程序注册，写入 dsh 池记忆；不阻塞本线程。
+        # 任务结算后补提炼（M1）：回调由主程序注册（大肥鱼AI: _dss._ON_SETTLE = ...），
+        # 写入 dsh 池记忆；不阻塞本线程。旧代码误用未定义的 _base._ON_SETTLE 导致回调从未触发，已修。
         try:
-            cb = getattr(_base, "_ON_SETTLE", None)
+            cb = _ON_SETTLE or globals().get("_ON_SETTLE")
             if cb:
                 cb(j)
         except Exception:
@@ -834,9 +1996,23 @@ class _Rt:
     # ---------------------------------------------------------------- 投递
     def prompt(self, j: dict, text: str) -> dict:
         self.job = j
+        blocks = [{"type": "text", "text": text}]
+        if text.lstrip().startswith("/"):
+            j["query"] = True
+            res = self._call("session/query", {"sessionId": self.sid, "contentBlocks": blocks},
+                             timeout=90)
+            if isinstance(res, dict) and res.get("kind") == "command":
+                ex = res.get("execution") or {}
+                result = ex.get("result") or {}
+                j["commandId"] = str(ex.get("commandId") or "")
+                j["commandText"] = str(result.get("text") or "")
+                if result.get("kind") == "error":
+                    j["error"] = j.get("error") or j["commandText"] or "命令执行失败"
+                    self._settle(j)
+            return res
         return self._call("session/prompt", {
             "sessionId": self.sid,
-            "contentBlocks": [{"type": "text", "text": text}],
+            "contentBlocks": blocks,
         }, timeout=90)
 
     def steer(self, text: str) -> dict:
@@ -908,9 +2084,18 @@ def submit(task: str, session_id: str = "", delivery: str = "queue") -> dict:
     with rt.lock:
         busy = rt.job is not None and rt.job.get("state") == "run"
     jid = uuid.uuid4().hex[:12]
+    _now = time.time()
     job = {"id": jid, "task": task, "sid": rt.sid, "key": key, "state": "run",
            "steps": [], "answer": "", "error": "", "think": "", "ms": 0,
-           "t0": time.time(), "step": 0}
+           "answer_carry": "",
+           "t0": _now, "step": 0, "phase": "starting",
+           "last_activity": _now, "n_tools": 0,
+           "compacts": 0, "compact_fail": 0, "compact_streak": 0,
+           "empty_retries": 0, "loop_warned": [], "_calls": [],
+           "step_soft_warned": False, "silence_warned": False,
+           "subagents": {}, "child_done": set(), "waiting": 0, "turns": 0,
+           "resume_pending": False, "in_turn": False, "sub_finished_in_turn": False,
+           "limit_retries": 0, "continuation_pending": False, "continue_prompt": ""}
     with _LOCK:
         _JOBS[jid] = job
         if len(_JOBS) > 30:
@@ -963,10 +2148,27 @@ def _worker(rt: _Rt) -> None:
             rt.turn_ready.set()
             # session/prompt 有时立刻返回、回合仍在跑：等 turn/end 结算后再投下一条
             t0 = time.time()
-            while job.get("state") == "run" and time.time() - t0 < 3600:
+            while job.get("state") == "run" and time.time() - t0 < TIMEOUT + 120:
+                if job.get("continuation_pending"):
+                    job["continuation_pending"] = False
+                    if job.get("stopped"):
+                        rt._settle(job)
+                        break
+                    cprompt = job.get("continue_prompt") or MAX_TOKENS_CONTINUE_PROMPT
+                    job["continue_prompt"] = ""
+                    job["last_activity"] = time.time()
+                    job["silence_warned"] = False
+                    try:
+                        rt.prompt(job, cprompt)
+                    except Exception as exc:
+                        job["error"] = "自动续跑失败：%s" % str(exc)[:300]
+                        rt._settle(job)
+                        break
+                rt._watchdog(job)
                 time.sleep(0.25)
         except Exception as exc:
-            job["error"] = str(exc)[:400]
+            if not job.get("stopped"):
+                job["error"] = str(exc)[:400]
             rt._settle(job)
 
 
@@ -998,35 +2200,203 @@ def poll(jid: str, since: int = 0) -> dict:
     if not job:
         return {"ok": False, "error": "没有这个任务（可能已过期）"}
     steps = job["steps"][since:]
+    question = _open_question_for(jid)
+    now = time.time()
+    running = job.get("state") == "run"
     return {
         "ok": True, "id": jid, "state": job["state"],
+        "stopped": bool(job.get("stopped")),
         "steps": steps, "cursor": since + len(steps),
         "answer": job.get("answer") or "", "error": job.get("error") or "",
         "think": job.get("think") or "", "ms": job.get("ms") or 0,
         "sid": job.get("sid") or "",
+        # [v2 longtask] 长任务进度：前端状态条显示已耗时/阶段/距上次动静
+        "elapsed_s": int(now - float(job.get("t0") or now)) if running else int((job.get("ms") or 0) / 1000),
+        "phase": job.get("phase") or ("running" if running else job.get("state")),
+        "activity_s": int(max(0.0, now - float(job.get("last_activity") or job.get("t0") or now))),
+        "compacts": int(job.get("compacts") or 0),
+        "compact_fail": int(job.get("compact_fail") or 0),
+        "step": int(job.get("step") or 0),
+        "n_tools": int(job.get("n_tools") or 0),
+        "deliverables": [dict(x) for x in (job.get("deliverables") or [])],
+        "question": question,
+        "waiting": int(job.get("waiting") or 0),
+        "subagents": [{"name": v.get("name") or "", "label": v.get("label") or "",
+                       "status": v.get("status") or ""}
+                      for v in (job.get("subagents") or {}).values() if isinstance(v, dict)],
     }
 
 
 def cancel(jid: str) -> dict:
-    job = _JOBS.get(jid)
-    if not job:
+    """单个任务停止：按任务所属窗口一并停止该会话里所有活，避免排队任务接着跑。"""
+    if not _JOBS.get(jid):
         return {"ok": False, "error": "没有这个任务"}
-    key = job.get("key") or ""
-    rt = _RTS.get(key)
-    if rt is None:
-        job["state"] = "done"
-        job["error"] = job.get("error") or "已停止"
-        return {"ok": True}
-    job["stopped"] = True
-    try:
-        rt.interrupt()
-    except Exception as exc:
-        job["error"] = job.get("error") or ("停止失败：%s" % exc)
-        rt._settle(job)
-        return {"ok": True}
-    # 内核会补一条 turn/end；兜底两秒后仍没结算就直接收掉
-    threading.Timer(2.0, lambda: rt._settle(job)).start()
-    return {"ok": True}
+    return cancel_session(jid=jid)
+
+
+def cancel_session(session_id: str = "", jid: str = "") -> dict:
+    """最高优先级停止：只停这一个会话/窗口的任务，其他会话不受影响。
+
+    - 立刻把该会话所有运行中/排队中 job 标成「已停止」，前端马上解锁；
+    - 清掉该会话排队队列和挂起的问答；
+    - 直接杀掉该会话自己的内核进程树（包括它派生的 PTC 子进程），
+      不等模型配合；下次再发任务会自动重起内核并恢复会话。
+    """
+    jid = (jid or "").strip()
+    raw = (session_id or "").strip()
+    base = raw
+    while base.startswith("sdk-"):
+        base = base[4:]
+    job0 = _JOBS.get(jid) if jid else None
+    key = (job0.get("key") or "") if job0 else ""
+    with _LOCK:
+        rt = _RTS.get(key) if key else None
+        if rt is None and (raw or base):
+            rt = _find_rt_locked(raw) or _find_rt_locked(base)
+        if rt is not None:
+            key = rt.key
+    if not key and not jid:
+        return {"ok": False, "error": "缺少要停止的会话"}
+    targets: list[dict] = []
+    seen: set[int] = set()
+
+    def _add(j) -> None:
+        if isinstance(j, dict) and id(j) not in seen:
+            seen.add(id(j))
+            targets.append(j)
+
+    if job0 is not None:
+        _add(job0)
+    if key:
+        for j in list(_JOBS.values()):
+            if isinstance(j, dict) and (j.get("key") or "") == key:
+                _add(j)
+    if rt is not None:
+        _add(rt.job)
+        with rt.lock:
+            for pair in list(rt.pending):
+                _add(pair[0] if isinstance(pair, tuple) else pair)
+    now = time.time()
+    had_work = False
+    stopped_ids: list[str] = []
+    for j in targets:
+        if j.get("state") == "run":
+            had_work = True
+        if j.get("stopped"):
+            continue
+        j["stopped"] = True
+        j["stopped_at"] = now
+        if j.get("state") == "run":
+            j["state"] = "done"
+            j["ms"] = int((now - float(j.get("t0") or now)) * 1000)
+            j["error"] = ""
+        _cancel_questions_for(j.get("id") or "")
+        sid_ = j.get("id") or ""
+        if sid_:
+            stopped_ids.append(sid_)
+    if rt is not None:
+        with rt.lock:
+            if rt.job is not None:
+                had_work = True
+                rt.job["stopped"] = True
+                if rt.job.get("state") == "run":
+                    rt.job["state"] = "done"
+                    rt.job["error"] = ""
+                    rt.job["ms"] = int((now - float(rt.job.get("t0") or now)) * 1000)
+                _cancel_questions_for(rt.job.get("id") or "")
+                rt.job = None
+            for pair in list(rt.pending):
+                pj = pair[0] if isinstance(pair, tuple) else pair
+                if isinstance(pj, dict):
+                    had_work = True
+                    pj["stopped"] = True
+                    pj["state"] = "done"
+                    pj["error"] = ""
+                    _cancel_questions_for(pj.get("id") or "")
+            rt.pending.clear()
+            rt.turn_ready.clear()
+        _cancel_questions_for("", rt.sid)
+        if had_work or rt.proc is not None:
+            rt.force_stop()
+    return {"ok": True, "stopped": len(stopped_ids), "ids": stopped_ids[:30], "key": key}
+
+
+def _open_question_for(jid: str):
+    with _QLOCK:
+        for e in _QUESTIONS.values():
+            if e.get("job") == jid and e.get("state") == "open" and not e["ev"].is_set():
+                return {"requestId": e.get("requestId"), "sessionId": e.get("sessionId"),
+                        "questions": e.get("questions") or [], "created": e.get("created")}
+    return None
+
+
+def pending_question(session_id: str = "") -> dict:
+    """取当前挂起的 user-question（前端轮询用）。"""
+    with _QLOCK:
+        entries = [e for e in _QUESTIONS.values() if e.get("state") == "open" and not e["ev"].is_set()]
+    if session_id:
+        key = (session_id or "").strip()
+        while key.startswith("sdk-"):
+            key = key[4:]
+        entries = [e for e in entries if e.get("key") == key or e.get("sessionId") == session_id]
+    if not entries:
+        return {"ok": True, "question": None}
+    e = sorted(entries, key=lambda x: x.get("created") or 0)[0]
+    return {"ok": True, "question": {"requestId": e.get("requestId"),
+                                     "sessionId": e.get("sessionId"),
+                                     "questions": e.get("questions") or [],
+                                     "created": e.get("created")}}
+
+
+def answer_question(request_id: str, answers) -> dict:
+    """回答 ask_user_question：answers=[{id, selected:[label...], custom?}]。"""
+    rid = str(request_id or "").strip()
+    if not rid:
+        return {"ok": False, "error": "缺少 requestId"}
+    if isinstance(answers, str):
+        try:
+            answers = json.loads(answers)
+        except Exception:
+            return {"ok": False, "error": "answers 不是合法 JSON"}
+    if isinstance(answers, dict) and "answers" in answers:
+        answers = answers.get("answers")
+    if not isinstance(answers, list):
+        return {"ok": False, "error": "answers 必须是数组"}
+    clean = []
+    for a in answers:
+        if not isinstance(a, dict):
+            continue
+        qid = str(a.get("id") or "")
+        if not qid:
+            continue
+        sel = a.get("selected") or []
+        if not isinstance(sel, list):
+            sel = [sel]
+        item = {"id": qid, "selected": [str(x) for x in sel if str(x)]}
+        custom = a.get("custom")
+        if isinstance(custom, str) and custom.strip():
+            item["custom"] = custom.strip()
+        clean.append(item)
+    with _QLOCK:
+        e = _QUESTIONS.get(rid)
+    if not e or e.get("state") != "open":
+        return {"ok": False, "error": "这个问题已结束或不存在"}
+    e["result"] = {"answers": clean}
+    e["state"] = "answered"
+    e["ev"].set()
+    return {"ok": True, "requestId": rid}
+
+
+def cancel_question(request_id: str) -> dict:
+    rid = str(request_id or "").strip()
+    with _QLOCK:
+        e = _QUESTIONS.get(rid)
+    if not e or e.get("state") != "open":
+        return {"ok": True, "note": "已经不在等待回答"}
+    e["result"] = {"cancelled": True}
+    e["state"] = "cancelled"
+    e["ev"].set()
+    return {"ok": True, "requestId": rid}
 
 
 def run_sync(task: str, session_id: str = "", timeout: int = 300) -> dict:
@@ -1066,18 +2436,15 @@ def _janitor() -> None:
             for k, rt in list(_RTS.items()):
                 with rt.lock:
                     j = rt.job
-                    if j and j.get("state") == "run" and now - float(j.get("t0") or now) > TIMEOUT:
-                        j["error"] = j.get("error") or "超时（%d 秒）" % TIMEOUT
-                        try:
-                            rt.interrupt()
-                        except Exception:
-                            pass
-                        rt._settle(j)
-                    if not (rt.job and rt.job.get("state") == "run") and now - rt.last > IDLE:
-                        try:
-                            rt.close()
-                        finally:
-                            _RTS.pop(k, None)
+                    idle = not (rt.job and rt.job.get("state") == "run") and now - rt.last > IDLE
+                # [v2 longtask] 守护线程兜底：步数/沉默/总墙钟统一由 _watchdog 判定（内部异步 interrupt 再结算）
+                if j and j.get("state") == "run":
+                    rt._watchdog(j, now)
+                if idle and not (rt.job and rt.job.get("state") == "run") and now - rt.last > IDLE:
+                    try:
+                        rt.close()
+                    finally:
+                        _RTS.pop(k, None)
         except Exception:
             pass
 

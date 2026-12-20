@@ -377,7 +377,7 @@ def _to_trash(path: str) -> bool:
         return True
     candidates = [
         os.environ.get("DFY_TRASH", ""),
-        r"G:\dafeiyu\bin\dfy-trash.cmd",
+        r"G:\dafeiyu_v2\bin\dfy-trash.cmd",
     ]
     for exe in candidates:
         if exe and os.path.exists(exe):

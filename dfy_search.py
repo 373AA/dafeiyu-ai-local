@@ -769,6 +769,27 @@ def search(query, n=DEFAULT_N, engines=None, timeout=9, want_debug=False):
     if not query:
         return ([], {}) if want_debug else []
 
+    # 类脑四期 P1：语义缓存（相似问法直接复用结果）——时效类只缓 15 分钟，其余 6 小时；
+    # search_config.json 写 {"semcache": false} 或环境变量 DFY_SEARCH_CACHE=0 可关。
+    try:
+        _sc_cfg = _cfg() or {}
+        _sc_on = (_sc_cfg.get("semcache", True) and os.environ.get("DFY_SEARCH_CACHE", "1") != "0"
+                  and "site:" not in query.lower())   # site: 精确检索不走语义缓存（要求域名精确，也不该被相似问法复用）
+    except Exception:
+        _sc_on = True
+    if _sc_on:
+        try:
+            import dfy_semcache as _sc
+            _hit = _sc.get(query, scope="search", threshold=0.88)
+            if _hit and isinstance(_hit.get("value"), list):
+                if want_debug:
+                    return _hit["value"][:n], {"cache": True, "cache_sim": _hit.get("sim"),
+                                               "cache_age_s": _hit.get("age_s"), "cached_q": _hit.get("q"),
+                                               "rewrite": ""}
+                return _hit["value"][:n]
+        except Exception:
+            pass
+
     rw = rewrite_query(query)
     q = rw or query
     hits, dbg = _search_once(q, n=n, engines=engines,
@@ -777,6 +798,13 @@ def search(query, n=DEFAULT_N, engines=None, timeout=9, want_debug=False):
         hits, dbg = _search_once(query, n=n, engines=engines,
                                  timeout=timeout, want_debug=True)
         dbg["fallback"] = True
+    if _sc_on and hits and engines is None:      # 指定引擎的探针调用不进缓存，免得污染真实结果
+        try:
+            import dfy_semcache as _sc
+            _sc.put(query, hits[:max(int(n), 12)], scope="search",
+                    ttl=(900 if _is_timey(query) else 21600))
+        except Exception:
+            pass
     if want_debug:
         dbg["rewrite"] = rw
         return hits[:n], dbg

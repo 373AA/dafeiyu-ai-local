@@ -103,13 +103,77 @@ def deliver(line):
     push_http(line)
 
 
+def assoc_line():
+    """资料库自主联想出口：push_pet 开且门控允许时，取一条未展示候选。
+
+    真正取用即标记 surfaced；异常静默回退到普通碎碎念，不影响桌宠。"""
+    try:
+        import dfy_assoc as A
+        c = A.cfg()
+        if not c.get("push_pet") or not c.get("enabled", True):
+            return ""
+        if A.in_quiet_hours(datetime.datetime.now().hour, c):
+            return ""
+        it = A.latest_unseen()
+        if not it:
+            return ""
+        line = A.pop_line()
+        if line:
+            A.mark_surfaced(it.get("cid"))
+        return line
+    except Exception:
+        return ""
+
+
+def _has_assoc():
+    """有没有可推给桌宠的联想候选（只看不取；真取要等显著性总线放行）。"""
+    try:
+        import dfy_assoc as A
+        c = A.cfg()
+        if not c.get("push_pet") or not c.get("enabled", True):
+            return False
+        if A.in_quiet_hours(datetime.datetime.now().hour, c):
+            return False
+        return bool(A.latest_unseen())
+    except Exception:
+        return False
+
+
+def _think_once():
+    """一轮：联想优先、否则普通碎碎念；总线在听就先提案，胜出才生成/投递。"""
+    bus = None
+    try:
+        import dfy_salience as S
+        if S.is_enabled():
+            bus = S
+    except Exception:
+        bus = None
+    if bus is None:
+        line = assoc_line() or ask_model()
+        if line:
+            deliver(line)
+        return {"sent": bool(line)}
+    src = "assoc" if _has_assoc() else "mutter"
+    p = bus.propose(src, urgency=(0.62 if src == "assoc" else 0.35), kind=src, channel="pet")
+    if not p.get("id"):
+        line = assoc_line() or ask_model()
+        if line:
+            deliver(line)
+        return {"sent": bool(line)}
+    c = bus.claim(p["id"])
+    if not c.get("accepted"):
+        return {"sent": False, "gate": c}
+    line = (assoc_line() if src == "assoc" else "") or ask_model()
+    if line:
+        deliver(line)
+    return {"sent": bool(line), "src": src}
+
+
 def main():
     time.sleep(90)  # 开机后先等 90 秒
     while True:
         try:
-            line = ask_model()
-            if line:
-                deliver(line)
+            _think_once()
         except Exception:
             pass  # 模型/代理没就绪就静默跳过，下一轮再试
         time.sleep(mutter_minutes() * 60)

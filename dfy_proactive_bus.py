@@ -24,7 +24,7 @@ def _data_dir():
         import dfy_paths
         return dfy_paths.data_dir()
     except Exception:
-        return os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu\data"
+        return os.environ.get("DFY_DATA_DIR") or r"G:\dafeiyu_v2\data"
 
 
 def _path():

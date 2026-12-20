@@ -36,11 +36,11 @@ HOST_LOG = os.path.join(HOST_DIR, "host-run.log")
 def _home_is_complete(home):
     """这个 home 能不能真的把插件跑起来：内置包（dsh-llm / dsh-credentials）能解析到即可。
 
-    以前死认 profiles/desktop，而工作区内核实际用 dfyheadless，内置包还常被提到
+    以前死认 profiles/desktop，而工作区内核现在用 dfysdk，内置包还常被提到
     home 顶层 node_modules —— 于是真实 home 被判成"不完整"，回退到不存在的
     <data>\\dsh，插件永远加载不到。
     """
-    for prof in ("dfyheadless", "desktop"):
+    for prof in ("dfysdk", "desktop"):
         nm = os.path.join(home, "profiles", prof, "node_modules", "@deepseek-ai")
         if (os.path.exists(os.path.join(nm, "dsh-llm"))
                 and os.path.exists(os.path.join(nm, "dsh-credentials"))):
@@ -80,7 +80,7 @@ def _dsh_home_path():
 
 
 def _dshwork_home():
-    """与 dfy_dshwork 用同一份 home：源码旁 dsh_web\\dshhome 才是真正在跑的那份。"""
+    """与 dfy_dshsdk 用同一份 home：源码旁 dsh_web\\dshhome 才是真正在跑的那份。"""
     v = (os.environ.get("DFY_DSH_HOME") or "").strip()
     if v:
         return v
@@ -92,7 +92,7 @@ def _dshwork_home():
 
 DSH_HOME = _dshwork_home()
 # 插件源码所在的 profile（只读引用，不往里写东西）—— 与工作区内核同一份
-PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfyheadless").strip() or "dfyheadless"
+PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfysdk").strip() or "dfysdk"
 PROFILE_DIR = os.path.join(DSH_HOME, "profiles", PROFILE)
 PLUGIN_ROOT = os.path.join(PROFILE_DIR, "node_modules")
 # 转接口自己的插件目录：市场装的新插件都落这里，不碰 DSH 的 pnpm 结构

@@ -20,6 +20,7 @@
 """
 import json
 import os
+import re
 import threading
 import time
 
@@ -68,7 +69,7 @@ TOOLS = [
     {
         "name": "run_python",
         "label": "跑代码",
-        "desc": "在这台电脑上执行一小段 Python，用来自动化处理文件、算数、批量改名这类活。用户明确要“帮我跑一下”再用。临时产物一律写 G:\\dafeiyu\\data\\.dfy-tmp（不要自己拿用户名拼 C:\\Users\\xxx）。",
+        "desc": "在这台电脑上执行一小段 Python，用来自动化处理文件、算数、批量改名这类活。用户明确要“帮我跑一下”再用。临时产物一律写 G:\\dafeiyu_v2\\data\\.dfy-tmp（不要自己拿用户名拼 C:\\Users\\xxx）。",
         "level": "exec",
         "timeout": 40,
         "params": {
@@ -90,6 +91,37 @@ TOOLS = [
                 "scope": {"type": "string", "description": "all / dsh / global / proj:<id>，默认 all；proj: 后跟项目 id（如 proj:abc123）"},
             },
             "required": ["query"],
+        },
+    },
+    {
+        "name": "library_search",
+        "label": "查资料库",
+        "desc": "检索用户放进「资料库」的文档（pdf/word/excel/ppt/文本，按内容片段+文件名+语义混合召回；必要时附带跨片段联想命中）。用户问“资料库里有没有…”“我之前放进去的那份文档怎么说的”时用它；返回片段和 rel（资料库内相对路径），要读更多用 library_read。",
+        "level": "read",
+        "timeout": 15,
+        "params": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "要找的内容，用自然语言或关键词都行，比如「差旅费报销标准」「机房碰撞检查」"},
+                "top": {"type": "integer", "description": "返回几条片段，默认 6，最多 12"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "library_read",
+        "label": "读资料库",
+        "desc": "按 library_search 返回的 rel 读资料库文档正文（支持 txt/md/代码/pdf/docx/xlsx/pptx 抽取正文）。长文档分段读，用 offset 续读。",
+        "level": "read",
+        "timeout": 15,
+        "params": {
+            "type": "object",
+            "properties": {
+                "rel": {"type": "string", "description": "资料库内相对路径（library_search 结果里的 rel，比如 差旅报销管理办法.docx）"},
+                "offset": {"type": "integer", "description": "从第几个字符开始读，默认 0"},
+                "chars": {"type": "integer", "description": "读多少字，默认 4000，范围 200–8000"},
+            },
+            "required": ["rel"],
         },
     },
     {
@@ -332,7 +364,7 @@ def _mount_browser_from_host(reason):
         unmount_host_tools()
         return 0
     try:
-        logdir = os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu\cache"
+        logdir = os.environ.get("DFY_CACHE_DIR") or r"G:\dafeiyu_v2\cache"
         with open(os.path.join(logdir, "_browser_gate.log"), "a", encoding="utf-8") as f:
             f.write("%s [%s] 挂载 %d 个宿主工具\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), reason, n))
     except Exception:
@@ -380,11 +412,166 @@ def public_list():
     return [{"name": t["name"], "label": t["label"], "level": t["level"]} for t in _all_tools()]
 
 
-# ---------------------------------------------------------------- 审批策略
-# policy: ask（非只读的才问）/ auto（全自动）/ deny（非只读的一律拒）
-# trusted: 本次会话已点过“本会话都允许”的工具名
+# ---------------------------------------------------------------- 危险操作识别
+# 需授权规则（单一真相源：主对话工具、工作模式 DSH 插件都回连这里判定）：
+#   * read 只读：不询问
+#   * write / exec：策略 ask 时要授权；策略 auto 时常规动作放行
+#   * high 高危：删除、格式化磁盘、关机重启、注册表/系统设置、卸载程序、下载执行、
+#     支付/转账、凭据修改等；只要 danger_always 开着，即使策略是 auto 也必须用户确认
+#   * deny：策略 deny 时非只读一律拒绝（不弹窗，直接失败关闭）
 
-_DATA = {"policy": "ask", "trusted": []}
+_DATA = {"policy": "ask", "trusted": [], "danger_always": True}
+_SESSION_TRUSTED = set()
+
+_DSH_READ_TOOLS = {
+    "read", "read_file", "ls", "list_dir", "glob", "grep", "web_search", "web_fetch",
+    "memory_search", "library_search", "library_read", "job_output", "job_list", "job_status", "pet_character", "pet_speak",
+    "skill", "load_workspace_dependencies", "screenshot", "take_screenshot",
+    "browser_use_tabs", "browser_use_snapshot", "browser_use_state", "browser_use_read",
+    "browser_use_screenshot", "browser_use_pdf", "browser_use_downloads", "browser_use_requests",
+    # 派发子代理本身不改文件；子代理内部的写/执行工具仍逐个走授权判定。
+    "subagent",
+}
+_DSH_EXEC_TOOLS = {
+    "run_code", "run_python", "pwsh", "bash", "shell", "terminal", "dsh_task", "skill_run",
+    "exec", "command", "job_run",
+}
+_TASK_LIKE_TOOLS = {"dsh_task", "skill_run"}
+
+# (key, label, regex, 是否高危)
+_RISK_RULES = [
+    ("delete", "删除文件/目录",
+     r"(?i)(?:^|[\s;|&(){}\[\]`\"'])(?:rm|rmdir|del|erase|remove-item|remove-itemproperty|unlink|rmtree|remove_dir|shutil\.rmtree|os\.remove|os\.unlink|os\.rmdir|fs\.rmSync|fs\.unlinkSync|fs\.rmdirSync|rd\s+/s)(?=[\s\"'$`;|&()\[\]{}]|$)", True),
+    ("format", "格式化/清空磁盘",
+     r"(?i)\b(?:format-volume|format\s+[a-z]:|diskpart|clear-disk|initialize-disk|wipefs|mkfs)\b", True),
+    ("system", "关机/重启/修改启动项",
+     r"(?i)\b(?:shutdown|restart-computer|stop-computer|reboot|poweroff|halt|bcdedit)\b", True),
+    ("registry", "修改注册表/系统策略",
+     r"(?i)\b(?:reg\s+(?:add|delete|import)|regedit|set-itemproperty|new-itemproperty|remove-itemproperty|set-executionpolicy|takeown|icacls|schtasks|sc\s+(?:delete|create|stop|config)|netsh)\b", True),
+    ("uninstall", "安装/卸载程序或停止进程",
+     r"(?i)\b(?:pip\s+uninstall|winget\s+uninstall|choco\s+uninstall|npm\s+uninstall\s+-g|npm\s+rm\s+-g|msiexec\s+/x|uninstall-package|remove-appxpackage|stop-process|taskkill|kill\s+-9|stop-service|set-service)\b", True),
+    ("execute", "下载并执行脚本/命令",
+     r"(?i)(?:invoke-expression|\|\s*iex\b|\|\s*(?:sh|bash|powershell|pwsh)\b|(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash)|msiexec\s+/i)", True),
+    ("payment", "支付/转账/下单",
+     r"(?i)(?:支付|付款|转账|汇款|提现|充值|购买|下单|paypal|alipay|wechat\s*pay|stripe|checkout|place\s*order|purchase|send\s*money|transfer\s+money)", True),
+    ("credential", "凭据/账户修改",
+     r"(?i)(?:\bnet\s+user\b|\bnet\s+localgroup\b|密码|password\s*=|api[_-]?key|secret|cookie|login\s+data|\\sam\b)", True),
+    ("overwrite", "写入/覆盖或移动文件",
+     r"(?i)(?:shutil\.(?:move|copy|copy2|copyfile)|os\.(?:rename|replace)|fs\.(?:renameSync|moveSync|copyFileSync)|(?<![A-Za-z])(?:move-item|rename-item|copy-item|set-content|add-content|out-file)(?![A-Za-z])|write_text|write_bytes|open\([^)]*['\"][wax][b+]?['\"])", False),
+    ("network", "向外部发送/上传数据",
+     r"(?i)(?:requests\.post|urllib\.request|http\.client|invoke-webrequest|invoke-restmethod|curl\s+[^\n]*-[dF]|wget\s+[^\n]*--post|send-mailmessage|smtp)", False),
+    ("run_file", "运行本地脚本/安装包",
+     r"(?i)(?:start-process|\.(?:msi|reg|bat|cmd|ps1)\b)", False),
+]
+_TASK_WORD_RE = re.compile(
+    r"(?i)(删除|清空|格式化|卸载|关机|重启|覆盖|批量替换|支付|付款|转账|汇款|提现|充值|下单|购买|确认支付|"
+    r"delete|remove|uninstall|format|shutdown|reboot|payment|purchase|transfer)")
+_HIGH_KEYS = {"delete", "format", "system", "registry", "uninstall", "execute", "payment", "credential", "danger_word"}
+
+
+def _args_text(args):
+    if args is None:
+        return ""
+    if isinstance(args, str):
+        return args
+    try:
+        return json.dumps(args, ensure_ascii=False, default=str)
+    except Exception:
+        return str(args)
+
+
+def _scan_text(args):
+    """给危险规则扫描用的纯文本：取原始字符串再拼，避免 JSON 把换行转成 \\n 后
+    让 os.remove / rm 这样的行首命令失去前面的空白边界。"""
+    if args is None:
+        return ""
+    if isinstance(args, str):
+        return args
+    if isinstance(args, dict):
+        return "\n".join(_scan_text(v) for v in args.values())
+    if isinstance(args, (list, tuple)):
+        return "\n".join(_scan_text(v) for v in args)
+    return str(args)
+
+
+def _guess_level(name, t=None):
+    if t and t.get("level"):
+        return str(t["level"])
+    n = str(name or "")
+    if n in _DSH_READ_TOOLS:
+        return "read"
+    if n in _DSH_EXEC_TOOLS:
+        return "exec"
+    if n.startswith("browser_use_") or n in (
+            "write", "write_file", "edit", "edit_file", "multi_edit", "str_replace_editor",
+            "apply_patch", "open_path", "ppt_create", "docx_format", "generate_image",
+            "create_file", "delete_file", "move_file"):
+        return "write"
+    return "write"
+
+
+def analyze(name, args=None):
+    """识别一次工具调用是不是危险操作。纯函数，前端只读结果，不改任何状态。
+
+    返回 {"level","dangerous","tags","labels","reasons","summary"}：
+      level      read / write / exec（未知工具按 write 从严）
+      dangerous  是否命中高危规则（auto 策略下也要弹授权）
+    """
+    t = by_name(name)
+    level = _guess_level(name, t)
+    n = str(name or "")
+    txt = _args_text(args)
+    scan = _scan_text(args)
+    tags, labels, reasons = [], [], []
+    if level != "read" or n in _TASK_LIKE_TOOLS or n.startswith("browser_use_"):
+        for key, label, pat, high in _RISK_RULES:
+            try:
+                if re.search(pat, scan):
+                    tags.append(key)
+                    labels.append(label)
+                    if high:
+                        reasons.append("命中高危规则：" + label)
+            except Exception:
+                continue
+        # 交给工作区/技能的自然语言任务，以及浏览器点击输入，中文里的危险词也要拦
+        if n in _TASK_LIKE_TOOLS or (n.startswith("browser_use_") and level != "read"):
+            if _TASK_WORD_RE.search(scan):
+                tags.append("danger_word")
+                labels.append("任务描述包含危险动作")
+                reasons.append("命中高危规则：任务描述包含危险动作")
+        # open_path 打开可执行文件按高危处理
+        if n == "open_path" and re.search(r"(?i)\.(?:exe|msi|bat|cmd|ps1|reg)\b", scan):
+            tags.append("execute")
+            labels.append("打开可执行文件/脚本")
+            reasons.append("命中高危规则：打开可执行文件/脚本")
+    # 去重保序
+    tags2, labels2 = [], []
+    for k, l in zip(tags, labels):
+        if k not in tags2:
+            tags2.append(k)
+            labels2.append(l)
+    dangerous = any(k in _HIGH_KEYS for k in tags2)
+    if n == "open_path" and "execute" in tags2:
+        dangerous = True
+    summary = ""
+    if isinstance(args, dict):
+        for k in ("command", "code", "script", "task", "path", "url", "query", "text"):
+            v = args.get(k)
+            if isinstance(v, str) and v.strip():
+                summary = v.strip().replace("\r", " ").replace("\n", " ")[:160]
+                break
+    if not summary:
+        summary = txt.replace("\r", " ").replace("\n", " ")[:160]
+    return {
+        "level": level, "dangerous": dangerous, "tags": tags2, "labels": labels2,
+        "reasons": reasons, "summary": summary, "label": (t or {}).get("label") or n,
+    }
+
+
+# ---------------------------------------------------------------- 审批策略
+# policy: ask（非只读的才问）/ auto（常规自动，高危仍确认）/ deny（非只读的一律拒）
+# trusted: 已持久信任的工具名；_SESSION_TRUSTED: 仅本次运行内存信任
+# danger_always: 高危操作是否无视 auto/trusted 强制弹出授权（默认开）
 
 
 def data_dir():
@@ -413,6 +600,8 @@ def load_policy():
             if isinstance(raw, dict) and raw.get("policy") in ("ask", "auto", "deny"):
                 _DATA["policy"] = raw["policy"]
             _DATA["trusted"] = [str(x) for x in ((raw.get("trusted") if isinstance(raw, dict) else None) or []) if x]
+            if isinstance(raw, dict) and "danger_always" in raw:
+                _DATA["danger_always"] = bool(raw.get("danger_always"))
         except Exception as e:
             # 文件坏了不能装作没事：保留上一次的策略（首次就是 ask），
             # 同时把原因挂出来，设置页能看见，不然表现就是「工具全被拒」还查不出为什么
@@ -421,6 +610,7 @@ def load_policy():
     # 它一改，进程内的审批状态就被隔空改掉了
     out = dict(_DATA)
     out["trusted"] = list(_DATA.get("trusted") or [])
+    out["session_trusted"] = sorted(_SESSION_TRUSTED)
     return out
 
 
@@ -450,7 +640,8 @@ def save_policy():
     try:
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"policy": _DATA["policy"], "trusted": _DATA["trusted"]},
+            json.dump({"policy": _DATA["policy"], "trusted": _DATA["trusted"],
+                       "danger_always": bool(_DATA.get("danger_always", True))},
                       f, ensure_ascii=False, indent=2)
         os.replace(tmp, p)
         try:
@@ -463,10 +654,29 @@ def save_policy():
         return False
 
 
-def set_policy(policy):
+def set_policy(policy, danger_always=None):
     if policy not in ("ask", "auto", "deny"):
         return False
     _DATA["policy"] = policy
+    if danger_always is not None:
+        _DATA["danger_always"] = bool(danger_always)
+    save_policy()
+    return True
+
+
+def session_trust(name):
+    if name:
+        _SESSION_TRUSTED.add(str(name))
+
+
+def clear_session_trust():
+    _SESSION_TRUSTED.clear()
+
+
+def clear_trusted():
+    with _LOCK:
+        _DATA["trusted"] = []
+    clear_session_trust()
     save_policy()
     return True
 
@@ -485,44 +695,37 @@ def untrust(name):
     save_policy()
 
 
-def needs_ask(name):
+def needs_ask(name, args=None):
+    """agent 循环的快速判断：这一步要不要进 ask 回调（策略拒绝也会进，由 decide 收口）。"""
     _refresh()
-    t = by_name(name)
-    if not t:
-        # 未知工具：放行到 execute 那一步报「没有这个工具」，比伪装成「用户拒绝」诚实
-        return False
-    if t["level"] == "read":
-        return False
-    if _DATA["policy"] == "auto":
-        return False
-    if _DATA["policy"] == "deny":
-        return True
-    return name not in _DATA["trusted"]
+    d = decide(name, args=args)
+    return not bool(d.get("allowed"))
 
 
-def decide(name, auto=False, allowed=None):
-    """把「这次放不放行、按哪条规则」一次说清。
+def decide(name, auto=False, allowed=None, args=None, source="agent"):
+    """把「这次放不放行、按哪条规则、要不要弹窗」一次说清。
 
-    以前只有 ask_allowed 一个布尔：真出了「这步为什么没拦」的问题，
-    只能翻 tools_policy.json 猜。这里把判定过程摊开：
-
-        auto_grant   前端显式全权（工作模式），不看策略
-        allowlist    本次会话用户点过「允许」
-        readonly     只读工具，策略不管
-        policy_auto  策略 auto：一律不问
-        trusted      策略 ask 但在 trusted 清单里
-        unknown      工具不在注册表，放行让 execute 自己报错（比伪装成「用户拒绝」诚实）
-        policy_deny  策略 deny：非只读一律拒绝
-        untrusted    策略 ask 且不在 trusted 里
+    字段：
+      allowed    最终是否放行（ask_user=True 时这只是「不弹窗时默认拒绝」）
+      ask_user   是否必须交给界面让用户确认（agent 回调据此弹窗）
+      rule       auto_grant / allowlist / readonly / policy_auto / policy_deny /
+                 trusted / session_trusted / danger_always / untrusted / unknown
+      risk       analyze() 的完整风险信息（dangerous/tags/labels/reasons/summary）
     """
     _refresh()
     pol = _DATA.get("policy") or "ask"
+    danger_always = bool(_DATA.get("danger_always", True))
     trusted = list(_DATA.get("trusted") or [])
+    session_trusted = list(_SESSION_TRUSTED)
     t = by_name(name)
-    d = {"allowed": False, "rule": "", "detail": "", "policy": pol,
-         "broken": _DATA.get("broken") or ""}
+    risk = analyze(name, args)
+    d = {"allowed": False, "ask_user": False, "rule": "", "detail": "",
+         "policy": pol, "danger_always": danger_always, "dangerous": bool(risk.get("dangerous")),
+         "risk": risk, "broken": _DATA.get("broken") or ""}
     if auto:
-        d.update(allowed=True, rule="auto_grant", detail="工作模式显式全权")
+        d.update(allowed=True, rule="auto_grant", detail="显式全权（定时任务/内部调用）")
+    elif not t and source != "dsh":
+        d.update(allowed=True, rule="unknown", detail="工具不在注册表，留给 execute 报错")
     else:
         try:
             hit = name in set(allowed or ())
@@ -530,33 +733,32 @@ def decide(name, auto=False, allowed=None):
             hit = False
         if hit:
             d.update(allowed=True, rule="allowlist", detail="本次会话点过允许")
-        elif not t:
-            d.update(allowed=True, rule="unknown", detail="工具不在注册表，留给 execute 报错")
-        elif t["level"] == "read":
+        elif risk.get("level") == "read" and not risk.get("dangerous"):
             d.update(allowed=True, rule="readonly", detail="只读工具")
-        elif pol == "auto":
-            d.update(allowed=True, rule="policy_auto", detail="策略 auto：不询问")
         elif pol == "deny":
-            d.update(allowed=False, rule="policy_deny", detail="策略 deny：非只读一律拒绝")
+            d.update(allowed=False, ask_user=False, rule="policy_deny",
+                     detail="策略 deny：非只读一律拒绝")
+        elif risk.get("dangerous") and danger_always:
+            labs = "、".join(risk.get("labels") or []) or "高危操作"
+            d.update(allowed=False, ask_user=True, rule="danger_always",
+                     detail="命中高危规则：" + labs)
+        elif pol == "auto":
+            d.update(allowed=True, rule="policy_auto", detail="策略 auto：常规操作不询问")
+        elif name in session_trusted:
+            d.update(allowed=True, rule="session_trusted", detail="本会话已信任此工具")
         elif name in trusted:
             d.update(allowed=True, rule="trusted", detail="在 trusted 清单里")
         else:
-            d.update(allowed=False, rule="untrusted", detail="策略 ask 且不在 trusted 里")
+            d.update(allowed=False, ask_user=True, rule="untrusted",
+                     detail="策略 ask 且不在 trusted 清单里")
     if d["broken"]:
         d["detail"] += "（策略文件损坏，沿用上次：%s）" % d["broken"]
     return d
 
 
-def ask_allowed(name, auto=False, allowed=None, explain=False):
-    """agent 循环的审批闸门。
-
-    默认返回布尔（老调用方不用改）；explain=True 时返回 decide() 那份说明，
-    让调用方能把「按哪条规则判的」带进事件和审计。
-
-    需要问的一律返回 False（agent 循环会发 deny 事件），不做界面弹窗——
-    界面弹窗那条路是旧 pump，不走这里。
-    """
-    d = decide(name, auto=auto, allowed=allowed)
+def ask_allowed(name, auto=False, allowed=None, explain=False, args=None):
+    """兼容旧调用方：不弹窗，只做静态策略判断。新的界面交互走主程序 _tool_gate_ask。"""
+    d = decide(name, auto=auto, allowed=allowed, args=args)
     return d if explain else bool(d["allowed"])
 
 
@@ -590,7 +792,7 @@ def _as_text(v):
         s = v
     elif isinstance(v, dict):
         # 常见的 {name, text} / {ok, content} 先挑最能读的字段
-        for k in ("text", "content", "result", "output"):
+        for k in ("text", "content", "result", "output", "summary"):
             if isinstance(v.get(k), str) and v[k].strip():
                 s = v[k]
                 break
@@ -1119,6 +1321,22 @@ def _impl_open_path(args):
     return "已用默认程序打开：%s" % path
 
 
+def _impl_library_search(a):
+    try:
+        import dfy_library as L
+        return L.search_text(str(a.get("query") or ""), a.get("top") or 6)
+    except Exception as e:
+        return "资料库检索失败：%s: %s" % (type(e).__name__, e)
+
+
+def _impl_library_read(a):
+    try:
+        import dfy_library as L
+        return L.read_text(str(a.get("rel") or ""), a.get("offset") or 0, a.get("chars") or 4000)
+    except Exception as e:
+        return "读资料库失败：%s: %s" % (type(e).__name__, e)
+
+
 def default_impls():
     return {
         "read_file": _impl_read_file,
@@ -1127,6 +1345,8 @@ def default_impls():
         "run_python": _impl_run_python,
         "take_screenshot": _impl_take_screenshot,
         "open_path": _impl_open_path,
+        "library_search": _impl_library_search,
+        "library_read": _impl_library_read,
         # dsh_task 只有宿主能真跑（要起 DSH 内核），这里只给个明确提示
         "dsh_task": lambda a: {"ok": False,
                                "error": "dsh_task 需要由主程序执行（宿主没注入实现）"},

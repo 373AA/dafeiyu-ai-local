@@ -313,10 +313,10 @@ def qq_dsh_install(name=""):
 def qq_dsh_toggle(name="", enabled=True):
     try:
         name = str(name or "").strip()
-        # 市场装的插件现在落在 DSH 工作区（dfyheadless），开关要改那边的 bundles，
+        # 市场装的插件现在落在 DSH 工作区（dfysdk），开关要改那边的 bundles，
         # 不能写进 dsh_host 名单（那套宿主在本机根本没启动）。
         try:
-            import dfy_dshwork as _dsw
+            import dfy_dshsdk as _dsw
             rows = (_dsw.plugins().get("rows") or [])
             if any((r.get("name") or "") == name for r in rows):
                 if enabled:

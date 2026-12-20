@@ -30,6 +30,24 @@ import time
 import dfy_tools as T
 
 
+class RepeatStop(Exception):
+    """类脑四期 P0：流式回调里检测到连续复读（同一段 ×3）时抛出，携带截断后的已产出文本。"""
+    def __init__(self, partial=""):
+        super().__init__("repeat_stop")
+        self.partial = partial or ""
+        self.err_name = "RepeatStop"
+        self.err_text = "检测到重复复读，已早停"
+
+
+def _repeat_check(text, tail_only=False):
+    """安全调用 dfy_repeat；异常一律当作没复读。"""
+    try:
+        import dfy_repeat as _RP
+        return _RP.check_repeat(text, times=3, max_period=24, tail_only=tail_only)
+    except Exception:
+        return {"repeat": False, "start": -1, "period": 0, "trimmed": str(text or "")}
+
+
 def _parse_calls(msg):
     """把 message.tool_calls 统一成 [{"name":str,"args":dict,"id":str}]。"""
     out = []
@@ -147,10 +165,19 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     # 兜底：调用方给的自定义 chat_stream 可能不抛 StreamBroken，那就用 on_delta 攒的。
     # 注意 acc 每轮要清空——多步工具循环里，第二轮挂掉时它不能还揣着第一轮的字。
     acc = []
+    repeat_trimmed = False
 
     def push_delta(t):
         acc.append(t)
         emit("delta", text=t)
+        # 类脑四期 P0：边收边查尾部复读（同一段 n-gram 连续 ×3），命中即抛 RepeatStop 早停省 token
+        full = "".join(acc)
+        if len(full) >= 12:
+            tail = full[-800:]
+            r = _repeat_check(tail, tail_only=True)
+            if r.get("repeat"):
+                cut = len(full) - len(tail) + r["start"]
+                raise RepeatStop(full[:max(0, cut)])
 
     llm_error = ""
     carried_text = ""
@@ -165,6 +192,12 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         acc.clear()
         try:
             raw = chat_stream(msgs, tool_schemas, push_delta)
+        except RepeatStop as e:                 # 类脑四期 P0：复读早停，保留截断后的半句
+            carried_text = e.partial or "".join(acc)
+            repeat_trimmed = True
+            stopped = "repeat_stop"
+            emit("repeat_stop", chars=len(carried_text))
+            break
         except Exception as e:                  # 云代理 502 / 超时 / 连接被拒
             # 传输层给的 partial 更权威：它是在解析循环里攒的，
             # on_delta 那一路可能因界面没就绪而少几段。
@@ -186,6 +219,12 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             stopped = "bad_reply"
             break
         reply.setdefault("role", "assistant")
+        # 兜底：若传输层把 RepeatStop 吞掉正常返回，也在最终文本上截断复读尾巴
+        _rc = _repeat_check(str(reply.get("content") or ""))
+        if _rc.get("repeat"):
+            reply["content"] = _rc["trimmed"]
+            repeat_trimmed = True
+            emit("repeat_stop", chars=len(_rc["trimmed"]))
         msgs.append(reply)
         if cancel.is_set():                 # 用户在等模型时按了停止：这段回复也算数
             stopped = "cancelled"
@@ -233,7 +272,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             allowed = True
             rule = ""
             why = ""
-            if T.needs_ask(c["name"]):
+            if T.needs_ask(c["name"], c["args"]):
                 dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
                 if isinstance(dec, dict):
                     allowed = bool(dec.get("allowed"))
@@ -261,7 +300,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
                 # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
                 # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
                 try:
-                    _d0 = T.decide(c["name"])
+                    _d0 = T.decide(c["name"], args=c["args"])
                     rule = str(_d0.get("rule") or "")
                     why = str(_d0.get("detail") or "")
                 except Exception:
@@ -286,11 +325,13 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     if stopped == "llm_error":
         # 「半句话」优先取传输层给的 partial，再退 on_delta 攒的那份。
         answer = carried_text.strip() or "".join(acc).strip()
+    elif stopped == "repeat_stop":
+        answer = carried_text.strip()
     elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
             "stopped": stopped or "unknown", "error": llm_error,
-            "budget_hit": budget_hit}
+            "budget_hit": budget_hit, "repeat_trimmed": repeat_trimmed}
 
 
 def run(messages, chat, tools=None, impls=None, max_steps=4,
@@ -313,6 +354,8 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
     budget = float(budget or 0)
     t0 = time.monotonic()
     budget_hit = False
+    retried = False
+    repeat_trimmed = False
 
     def emit(kind, **kw):
         if on_event:
@@ -338,6 +381,20 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             name = getattr(e, "err_name", type(e).__name__)
             text = getattr(e, "err_text", str(e))
             llm_error = ("%s: %s" % (name, text)).strip(": ").strip()
+            # 类脑四期 P1 Self-Refine 当次闭环：非流式失败先退避（指数+抖动）再带教训重试一次
+            if not retried and not cancel.is_set():
+                retried = True
+                emit("retry", attempt=1, error=llm_error)
+                msgs.append({"role": "user",
+                             "content": "（系统提示：上一次调用失败：%s。请基于已有上下文继续；"
+                                        "如果任务太难可拆小、换更简单的做法，或先给出当前能确定的结论。）"
+                                        % llm_error[:120]})
+                try:
+                    import dfy_backoff as _BK
+                    time.sleep(_BK.delay(0, base=0.8, cap=4.0))
+                except Exception:
+                    pass
+                continue
             emit("error", error=llm_error)
             stopped = "llm_error"
             break
@@ -349,6 +406,11 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             stopped = "bad_reply"
             break
         reply.setdefault("role", "assistant")
+        _rc = _repeat_check(str(reply.get("content") or ""))
+        if _rc.get("repeat"):
+            reply["content"] = _rc["trimmed"]
+            repeat_trimmed = True
+            emit("repeat_stop", chars=len(_rc["trimmed"]))
         msgs.append(reply)
         if cancel.is_set():                 # 用户在等模型时按了停止：这段回复也算数
             stopped = "cancelled"
@@ -396,7 +458,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             allowed = True
             rule = ""
             why = ""
-            if T.needs_ask(c["name"]):
+            if T.needs_ask(c["name"], c["args"]):
                 dec = ask(c["name"], c["args"]) if ask else {"allowed": False}
                 if isinstance(dec, dict):
                     allowed = bool(dec.get("allowed"))
@@ -424,7 +486,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
                 # 不用问的那条路（只读 / 策略 auto / trusted / 未注册）也把依据算出来：
                 # 否则卡片上只有「12 字」，事后看着像「凭什么就让它跑了」
                 try:
-                    _d0 = T.decide(c["name"])
+                    _d0 = T.decide(c["name"], args=c["args"])
                     rule = str(_d0.get("rule") or "")
                     why = str(_d0.get("detail") or "")
                 except Exception:
@@ -450,4 +512,4 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         answer = str(msgs[-1].get("content") or "")
     return {"answer": answer, "messages": msgs, "steps": steps,
             "stopped": stopped or "unknown", "error": llm_error,
-            "budget_hit": budget_hit}
+            "budget_hit": budget_hit, "retried": retried, "repeat_trimmed": repeat_trimmed}

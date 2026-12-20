@@ -44,10 +44,10 @@ NODE_DIR = (os.environ.get("DFY_NODE_DIR") or r"D:\nodejs").strip()
 def _home_is_complete(home):
     """这个 home 能不能真的把插件跑起来：内置包（dsh-llm / dsh-credentials）得能解析到。
 
-    不再死认 profiles/desktop —— 现在工作区用的是 dfyheadless，内置包还可能被
+    不再死认 profiles/desktop —— 现在工作区用的是 dfysdk，内置包还可能被
     提升到 home 顶层 node_modules。两处任一对得上就算完整。
     """
-    for prof in ("dfyheadless", "desktop"):
+    for prof in ("dfysdk", "desktop"):
         nm = os.path.join(home, "profiles", prof, "node_modules", "@deepseek-ai")
         if (os.path.exists(os.path.join(nm, "dsh-llm"))
                 and os.path.exists(os.path.join(nm, "dsh-credentials"))):
@@ -98,10 +98,10 @@ def _dsh_home_path():
 
 
 def _dshwork_home():
-    """与 dfy_dshwork 用同一份 DSH home —— 这是唯一真源。
+    """与 dfy_dshsdk 用同一份 DSH home —— 这是唯一真源。
 
     历史坑（2026-12-14 定位）：市场自己那套兜底逻辑会把 home 算成
-    <data>\\dsh（G:\\dafeiyu\\data\\dsh），而那个目录根本不存在；工作区内核
+    <data>\\dsh（G:\\dafeiyu_v2\\data\\dsh），而那个目录根本不存在；工作区内核
     实际跑的是源码旁的 dsh_web\\dshhome。于是市场把「已装/启用」记在幽灵目录，
     真实 profile 一个字节都没变，表现为「市场显示装了、工作区/DSH 里没有」。
     """
@@ -115,8 +115,8 @@ def _dshwork_home():
 
 
 DSH_HOME = _dshwork_home()
-# 工作区内核用的 profile（dfy_dshwork.PROFILE 同值）。插件装这里才算真装上。
-PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfyheadless").strip() or "dfyheadless"
+# 工作区内核用的 profile（dfy_dshsdk.PROFILE 同值）。插件装这里才算真装上。
+PROFILE = (os.environ.get("DFY_DSH_PROFILE") or "dfysdk").strip() or "dfysdk"
 PROFILE_DIR = os.path.join(DSH_HOME, "profiles", PROFILE)
 PROFILE_MODULES = os.path.join(PROFILE_DIR, "node_modules")
 PROFILE_PKG = os.path.join(PROFILE_DIR, "package.json")
@@ -627,12 +627,12 @@ def installed():
             "description": (meta.get("description") or "")[:200],
         }
 
-    # 再并上 DSH 工作区（dfyheadless profile）里的插件。
+    # 再并上 DSH 工作区（dfysdk profile）里的插件。
     # 现在安装主路径是 tarball 直落，落在工作区那份 profile 上，
     # 市场页面必须认它，否则装完还显示「未安装」。
     try:
-        import dfy_dshwork
-        for row in (dfy_dshwork.plugins().get("rows") or []):
+        import dfy_dshsdk
+        for row in (dfy_dshsdk.plugins().get("rows") or []):
             nm = row.get("name") or ""
             if not nm or nm in out:
                 continue
@@ -837,7 +837,7 @@ def _write_profile_dep(name, version, spec):
 
 
 def _write_work_dep(name, version, spec=""):
-    """把包装进工作区 profile 的 dependencies（dfy_dshwork 只写 bundles）。"""
+    """把包装进工作区 profile 的 dependencies（dfy_dshsdk 只写 bundles）。"""
     if not name:
         return False
     d = _read_json(PROFILE_PKG, {}) or {}
@@ -1204,7 +1204,7 @@ def _add_bundle(name):
 
 
 def sync_back_from_profiles(profile_list=None):
-    """把 web / dfyweb 里装好的插件补回主 profile（dfyheadless）并挂上它的技能。
+    """把 web / dfyweb 里装好的插件补回主 profile（dfysdk）并挂上它的技能。
 
     为什么要这个方向：内置 DSH 页面装插件时，写的是它自己那个 profile 的
     dependencies / dsh.profile.bundles，主 profile 和技能根都不会动 ——
@@ -1585,8 +1585,8 @@ def _install_via_tarball(spec, name_hint=""):
         if not os.path.isdir(pkg_dir):
             subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
             pkg_dir = os.path.join(work, subs[0]) if len(subs) == 1 else work
-        import dfy_dshwork
-        r = dfy_dshwork.install_dir(pkg_dir)
+        import dfy_dshsdk
+        r = dfy_dshsdk.install_dir(pkg_dir)
     except Exception as exc:
         r = {"ok": False, "error": "解包/落地失败：%s" % exc}
     finally:
@@ -1600,7 +1600,7 @@ def _install_via_tarball(spec, name_hint=""):
         r["engine"] = "tarball"
         r["from"] = "%s@%s" % (name, ver)
         r["bytes"] = size
-        # dfy_dshwork.install_dir 只写 bundles，不写 dependencies；顺手补上，
+        # dfy_dshsdk.install_dir 只写 bundles，不写 dependencies；顺手补上，
         # 让 profile 的 package.json 与实际安装一致（市场页/DSH 插件页都读它）
         try:
             _write_work_dep(r.get("name") or name, r.get("version") or ver, spec)
@@ -1666,8 +1666,8 @@ def _install_via_github(spec, name_hint=""):
                 tf.extractall(work)
             subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
             pkg_dir = os.path.join(work, subs[0]) if len(subs) == 1 else work
-            import dfy_dshwork
-            r = dfy_dshwork.install_dir(pkg_dir)
+            import dfy_dshsdk
+            r = dfy_dshsdk.install_dir(pkg_dir)
             if r.get("ok"):
                 r["engine"] = "github-tarball"
                 r["from"] = "github:%s/%s@%s" % (owner, repo, rf)
@@ -1914,15 +1914,15 @@ def uninstall(name):
     if not name or not re.match(r"^(@[a-z0-9-._~]+/)?[a-z0-9-._~]+$", name, re.I):
         return {"ok": False, "error": "包名不合法"}
 
-    # 先看 DSH 工作区（dfyheadless）里有没有它 —— 市场安装的主路径就落在那里
+    # 先看 DSH 工作区（dfysdk）里有没有它 —— 市场安装的主路径就落在那里
     try:
-        import dfy_dshwork
-        rows = (dfy_dshwork.plugins().get("rows") or [])
+        import dfy_dshsdk
+        rows = (dfy_dshsdk.plugins().get("rows") or [])
         if any((r.get("name") or "") == name for r in rows):
-            r = dfy_dshwork.uninstall(name)
+            r = dfy_dshsdk.uninstall(name)
             if r.get("ok"):
                 r["note"] = "已从 DSH 工作区卸载"
-                # dfy_dshwork 只摘 bundles，不摘 dependencies，这里补齐
+                # dfy_dshsdk 只摘 bundles，不摘 dependencies，这里补齐
                 try:
                     d = _read_json(PROFILE_PKG, {}) or {}
                     deps = dict(d.get("dependencies") or {})

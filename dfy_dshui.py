@@ -43,7 +43,7 @@ def _pick_node():
     """
     cands = [
         os.environ.get("DFY_NODE") or "",
-        r"G:\dafeiyu\node\node.exe",
+        r"G:\dafeiyu_v2\node\node.exe",
         r"C:\Program Files\nodejs\node.exe",
     ]
     for c in cands:
@@ -303,7 +303,7 @@ def _start_once():
     okv, ver = _node_ok(NODE)
     if not okv:
         return {"ok": False, "error": "Node 版本太低（%s），DSH 需要 >= %d.%d；"
-                                      "放一份 24.x 到 G:\\dafeiyu\\node 或设 DFY_NODE" % (ver, MIN_NODE[0], MIN_NODE[1])}
+                                      "放一份 24.x 到 G:\\dafeiyu_v2\\node 或设 DFY_NODE" % (ver, MIN_NODE[0], MIN_NODE[1])}
 
     os.makedirs(CACHE, exist_ok=True)
     try:

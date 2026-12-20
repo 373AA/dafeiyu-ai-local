@@ -133,15 +133,23 @@ def save_config(c):
     如果直接写进去就会把已存的 Key 抹掉，下次请求报 401 更难查。
     """
     old = config()
+    explicit_mode = str(c.get("mode") or "").strip().lower() in ("cloud", "local")
+    explicit_enabled = "enabled" in c
     for k in DEFAULTS:
         if k in c:
             if k == "api_key" and not str(c[k] or "").strip():
                 continue
             old[k] = c[k]
-    # mode 落盘后同步旧 enabled，兼容只读 enabled 的旧链路
-    m = str(old.get("mode") or "").strip().lower()
-    if m in ("cloud", "local"):
-        old["enabled"] = (m == "cloud")
+    # 双向同步：显式 mode 优先；只传 enabled（例如「回到本地」快捷切换）时反推 mode；
+    # 两者都没传才沿用旧配置里的 mode 同步 enabled，兼容只读 enabled 的旧链路。
+    if explicit_mode:
+        old["enabled"] = (str(old.get("mode") or "").strip().lower() == "cloud")
+    elif explicit_enabled:
+        old["mode"] = "cloud" if old.get("enabled") else "local"
+    else:
+        m = str(old.get("mode") or "").strip().lower()
+        if m in ("cloud", "local"):
+            old["enabled"] = (m == "cloud")
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(old, f, ensure_ascii=False, indent=2)
     return old
@@ -383,11 +391,24 @@ def local_block(c=None):
     model = str(c.get("local_model") or "").strip()
     if not model and locals_:
         model = locals_[0]["id"]
+    h = local_health(c, timeout=0.8) if local_backend(c) == "llamacpp" else None
+    h = h or {}
+    served = str(h.get("model") or "").strip()
+    # 界面和主对话都以 8090 实际加载的档位为准：配置里可能还记着上一次选的档位，
+    # 直接发错名字虽然后端会兜底，但设置页下拉、上下文上限和测试连接都会对不上。
+    if served:
+        model = served
     return {
         "endpoint": llamacpp_url(c),
         "model": model,
         "key": str(c.get("local_key") or "sk-basalt-local").strip(),
         "models": locals_,
+        "served": served,
+        "alive": bool(h),
+        "loaded": bool(h.get("loaded")),
+        "loading": bool(h.get("loading")),
+        "percent": h.get("percent"),
+        "max_context": int(h.get("max_context") or 0) if h else 0,
     }
 
 
@@ -587,6 +608,60 @@ def served_model(c=None, timeout=2.0):
         mid = ""
     _SERVED.update(t=now, id=mid)
     return mid
+
+
+_HEALTH = {"t": 0.0, "d": None}
+
+
+def _engine_root(c=None):
+    u = llamacpp_url(c).rstrip("/")
+    for suf in ("/v1/chat/completions", "/chat/completions", "/v1", "/api/chat"):
+        if u.endswith(suf):
+            u = u[:-len(suf)]
+            break
+    return u.rstrip("/")
+
+
+def local_health(c=None, timeout=1.5):
+    """问本机 Basalt `/health`（1 秒缓存）。
+
+    返回 {loaded, loading, model, max_context, percent, ...}；服务没起/读不到返回 None。
+    配置页显示实际档位、测试连接给出人话错误、发请求前按真实上下文裁剪都要用这一份。
+    """
+    now = time.time()
+    if now - _HEALTH["t"] < 1.0:
+        return _HEALTH["d"]
+    d = None
+    try:
+        req = urllib.request.Request(_engine_root(c) + "/health")
+        with _LOCAL_OPENER.open(req, timeout=timeout) as r:
+            obj = json.loads(r.read().decode("utf-8", "ignore"))
+        if isinstance(obj, dict):
+            d = obj
+    except Exception:
+        d = None
+    _HEALTH.update(t=now, d=d)
+    return d
+
+
+def local_context(c=None, default=16384):
+    """本机 Basalt 当前真正可用的上下文长度。优先 `/health.max_context`，服务没起再退回配置预设。"""
+    h = local_health(c, timeout=0.8) or {}
+    try:
+        n = int(h.get("max_context") or 0)
+    except Exception:
+        n = 0
+    if n > 0:
+        return n
+    c = c if c is not None else config()
+    mid = str(c.get("local_model") or "").strip()
+    try:
+        for m in (c.get("models") or []):
+            if isinstance(m, dict) and str(m.get("id") or "") == mid:
+                return int(m.get("context") or default)
+    except Exception:
+        pass
+    return default
 
 
 def normalize_model(model=None, c=None):

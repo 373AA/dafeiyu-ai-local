@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LISTEN = ("127.0.0.1", int(os.environ.get("DFY_MEM_API_PORT") or 11439))
 
 _SAFE_LITERALS = ("all", "dsh", "global")
-_HANDLER_REF = {"search": None, "add": None, "mood": None}
+_HANDLER_REF = {"search": None, "add": None, "mood": None, "chat_ctx": None, "chat_push": None, "chat_persona": None, "tool_ask": None}
 
 
 def _safe_scope(scope):
@@ -45,14 +45,22 @@ def _safe_scope(scope):
     return "all"
 
 
-def ensure(search_fn=None, add_fn=None, mood_fn=None):
-    """注入检索/写入/情绪函数并起服务（幂等）。已在监听返回 False，新起返回 True。"""
+def ensure(search_fn=None, add_fn=None, mood_fn=None, chat_ctx_fn=None, chat_push_fn=None, chat_persona_fn=None, tool_ask_fn=None):
+    """注入检索/写入/情绪/对话/授权桥函数并起服务（幂等）。已在监听返回 False，新起返回 True。"""
     if search_fn is not None:
         _HANDLER_REF["search"] = search_fn
     if add_fn is not None:
         _HANDLER_REF["add"] = add_fn
     if mood_fn is not None:
         _HANDLER_REF["mood"] = mood_fn
+    if chat_ctx_fn is not None:
+        _HANDLER_REF["chat_ctx"] = chat_ctx_fn
+    if chat_push_fn is not None:
+        _HANDLER_REF["chat_push"] = chat_push_fn
+    if chat_persona_fn is not None:
+        _HANDLER_REF["chat_persona"] = chat_persona_fn
+    if tool_ask_fn is not None:
+        _HANDLER_REF["tool_ask"] = tool_ask_fn
     if port_up():
         return False
     srv = ThreadingHTTPServer(LISTEN, _Handler)
@@ -128,6 +136,49 @@ def _run_mood(payload):
         return {"ok": False, "error": str(e)}
 
 
+def _run_chat_ctx(limit, chat_id=None):
+    fn = _HANDLER_REF.get("chat_ctx")
+    if fn is None:
+        return {"ok": False, "error": "chat_ctx handler not injected"}
+    try:
+        return fn(limit, chat_id)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _run_chat_persona(text, history):
+    fn = _HANDLER_REF.get("chat_persona")
+    if fn is None:
+        return {"ok": False, "active": False, "error": "chat_persona handler not injected"}
+    try:
+        return fn(text, history)
+    except Exception as e:
+        return {"ok": False, "active": False, "error": str(e)}
+
+
+def _run_chat_push(payload):
+    fn = _HANDLER_REF.get("chat_push")
+    if fn is None:
+        return {"ok": False, "error": "chat_push handler not injected"}
+    try:
+        return fn(payload)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _run_tool_ask(payload):
+    fn = _HANDLER_REF.get("tool_ask")
+    if fn is None:
+        return {"ok": False, "decision": "deny", "reason": "tool_ask handler not injected"}
+    if not isinstance(payload, dict):
+        return {"ok": False, "decision": "deny", "reason": "body 需为 JSON 对象"}
+    try:
+        return fn(payload)
+    except Exception as e:
+        # 授权链路异常一律失败关闭
+        return {"ok": False, "decision": "deny", "reason": str(e)}
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "dfy-mem-api"
@@ -151,10 +202,20 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             parsed = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/api/chat/context":
+                limit = q.get("limit", ["12"])[0]
+                chat_id = q.get("chat_id", [None])[0]
+                self._send(200, _run_chat_ctx(limit, chat_id))
+                return
+            if parsed.path == "/api/chat/persona":
+                text = (q.get("text", [""])[0] or "").strip()
+                history = (q.get("history", [""])[0] or "").strip()
+                self._send(200, _run_chat_persona(text, history))
+                return
             if parsed.path != "/api/memory/search":
                 self._send(404, {"ok": False, "error": "路径不存在"})
                 return
-            q = urllib.parse.parse_qs(parsed.query)
             query = (q.get("query", [""])[0] or "").strip()
             scope = (q.get("scope", ["all"])[0] or "all").strip()
             top_k = q.get("topK", ["8"])[0]
@@ -180,6 +241,13 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/mood/extras":
                 self._send(200, _run_mood(payload))
+                return
+            if parsed.path == "/api/chat/push":
+                self._send(200, _run_chat_push(payload))
+                return
+            if parsed.path == "/api/tool/ask":
+                # DSH 工作内核在每次非只读工具执行前回连这里，由主界面统一弹授权
+                self._send(200, _run_tool_ask(payload))
                 return
             self._send(405, {"ok": False, "error": "该路径不支持 POST"})
         except json.JSONDecodeError:

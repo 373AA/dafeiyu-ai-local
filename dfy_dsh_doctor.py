@@ -49,7 +49,7 @@ WS_YAML = os.path.join(PROFILE, "pnpm-workspace.yaml")
 NPMRC = os.path.join(PROFILE, ".npmrc")
 LOCK = os.path.join(PROFILE, "pnpm-lock.yaml")
 
-STORE = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu\pnpm-store").strip()
+STORE = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu_v2\pnpm-store").strip()
 SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
 # 运行时目录里有中文（本地部署大肥鱼环境），而 .cmd 内容必须全 ASCII：
 # cmd.exe 按 OEM 代码页解码批处理正文，UTF-8 写的中文路径会变成乱码 →
