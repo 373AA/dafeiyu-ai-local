@@ -40,7 +40,129 @@ try:
 except Exception:          # 循环守卫是旁路：没装或坏了都照旧跑（seen 去重仍在）
     _LG = None
 
+try:
+    import dfy_runtime as _RT
+except Exception:          # 阶段 3：统一运行时记录是旁路；关掉/坏了/写不进去都不能影响主流程
+    _RT = None
+
 _LOOP_STOP_ANSWER = "（检测到工具调用重复陷入循环，已自动停止这一轮。可以换个说法或缩小范围再试。）"
+
+
+def _rt_event(rid, kind, _flush=True, **kw):
+    if not (rid and _RT is not None):
+        return None
+    try:
+        return _RT.event(rid, kind, _flush=_flush, **kw)
+    except Exception:
+        return None
+
+
+def _rt_title(messages, title=""):
+    t = str(title or "").strip()
+    if t:
+        return t[:200]
+    try:
+        for m in reversed(list(messages or [])):
+            if isinstance(m, dict) and str(m.get("role") or "") == "user":
+                c = m.get("content")
+                if isinstance(c, list):
+                    c = "".join(str((p or {}).get("text") or "") for p in c if isinstance(p, dict))
+                s = str(c or "").strip().replace("\n", " ")
+                if s:
+                    return s[:80]
+    except Exception:
+        pass
+    return ""
+
+
+def _rt_start(kind, title, model, conversation_id, parent_id, runtime_meta, messages=None,
+              max_steps=4):
+    if _RT is None:
+        return ""
+    try:
+        return _RT.new_run(kind=kind or "agent", title=_rt_title(messages, title),
+                           model=model or "", conversation_id=conversation_id or "",
+                           parent_id=parent_id or "", meta=runtime_meta or {},
+                           prefix="A")
+    except Exception:
+        return ""
+
+
+def _rt_pick_tokens(src):
+    """从一个 usage / meta 字典里取 prompt/completion token。"""
+    p = c = t = 0
+    if not isinstance(src, dict):
+        return p, c, t
+    usage = src.get("usage") if isinstance(src.get("usage"), dict) else src
+    for k in ("prompt_tokens", "prompt_eval_count", "input_tokens", "prompt"):
+        try:
+            if usage.get(k) is not None:
+                p = max(p, int(usage.get(k) or 0))
+        except Exception:
+            pass
+    for k in ("completion_tokens", "eval_count", "output_tokens", "completion"):
+        try:
+            if usage.get(k) is not None:
+                c = max(c, int(usage.get(k) or 0))
+        except Exception:
+            pass
+    for k in ("total_tokens", "total"):
+        try:
+            if usage.get(k) is not None:
+                t = max(t, int(usage.get(k) or 0))
+        except Exception:
+            pass
+    if t and not (p or c):
+        p = t
+    return p, c, t
+
+
+def _rt_record_reply_tokens(rid, raw, usage_sink=None):
+    if not rid or _RT is None:
+        return None
+    p = c = t = 0
+    used_sink = False
+    if usage_sink is not None:
+        try:
+            while usage_sink:
+                item = usage_sink.pop(0) if isinstance(usage_sink, list) else usage_sink.pop()
+                x, y, z = _rt_pick_tokens(item)
+                if x or y or z:
+                    p += x
+                    c += y
+                    t += z or (x + y)
+                    used_sink = True
+        except Exception:
+            pass
+    if not used_sink:
+        x, y, z = _rt_pick_tokens(raw)
+        if x or y or z:
+            p, c, t = x, y, z or (x + y)
+    if not (p or c or t):
+        return None
+    try:
+        return _RT.record_tokens(rid, prompt=p, completion=c, total=t or (p + c))
+    except Exception:
+        return None
+
+
+def _rt_checkpoint(rid, msgs, step=None):
+    if not (rid and _RT is not None):
+        return ""
+    try:
+        return _RT.save_checkpoint(rid, msgs, step=step)
+    except Exception:
+        return ""
+
+
+def _rt_finish(rid, status, error="", answer="", steps=None):
+    if not (rid and _RT is not None):
+        return None
+    try:
+        return _RT.finish(rid, status=status or "unknown", error=error or "",
+                          answer=answer or "", steps=steps)
+    except Exception:
+        return None
 
 
 def legacy_loop_enabled():
@@ -440,7 +562,9 @@ def _run_call_batch(calls, *, msgs, steps, emit, ask, cancel, impls, seen,
 
 
 def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
-               on_event=None, cancel=None, ask=None, budget=0):
+               on_event=None, cancel=None, ask=None, budget=0,
+               run_kind="agent", run_title="", model="", conversation_id="",
+               parent_id="", runtime_meta=None, usage_sink=None):
     """带流式的版本：每轮边收边把字吐给 on_event("delta")，工具照旧后端执行。
 
     chat_stream(msgs, tools, on_delta) -> 最终 message dict
@@ -466,8 +590,19 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
     budget = float(budget or 0)
     t0 = time.monotonic()
     budget_hit = False
+    rt = {"id": "", "tried": False}
+
+    def ensure_rt():
+        # 延迟到「确认没被取消」的第一轮再建运行记录：给取消/暂停让路，不增加启动延迟
+        if not rt["tried"]:
+            rt["tried"] = True
+            rt["id"] = _rt_start(run_kind, run_title, model, conversation_id, parent_id,
+                                 runtime_meta, messages, max_steps) or ""
+        return rt["id"]
 
     def emit(kind, **kw):
+        if kind != "delta":
+            _rt_event(rt["id"], kind, _flush=False, **kw)
         if on_event:
             try:
                 on_event(kind, kw)
@@ -501,13 +636,16 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         if cancel.is_set():
             stopped = "cancelled"
             break
+        ensure_rt()
         # 预算到了：这一轮之后不再动工具，但允许模型拿已有结果把话说完
         if budget and not budget_hit and (time.monotonic() - t0) > budget:
             budget_hit = True
             emit("budget", used_ms=int((time.monotonic() - t0) * 1000), budget=budget)
         acc.clear()
+        _rt_event(rt["id"], "request", _flush=False, step=i, messages=len(msgs))
         try:
             raw = chat_stream(_prep(msgs), tool_schemas, push_delta)
+            _rt_record_reply_tokens(rt["id"], raw, usage_sink)
         except RepeatStop as e:                 # 类脑四期 P0：复读早停，保留截断后的半句
             carried_text = e.partial or "".join(acc)
             repeat_trimmed = True
@@ -546,6 +684,8 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
             stopped = "cancelled"
             break
         calls = _parse_calls(reply)
+        _rt_event(rt["id"], "step", _flush=False, step=i, chars=len(str(reply.get("content") or "")),
+                  tool_calls=len(calls))
         if not calls:
             stopped = "done"
             break
@@ -557,6 +697,7 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
                                 impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
                                 result_cap=2000, guard=guard)
+        _rt_checkpoint(rt["id"], msgs, step=i)
         budget_hit = _st["budget_hit"]
         if _canc == "loop_stop":
             stopped = "loop_stop"
@@ -576,13 +717,20 @@ def run_stream(messages, chat_stream, tools=None, impls=None, max_steps=4,
         answer = _loop_answer(msgs)
     elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
+    if not rt["tried"]:
+        ensure_rt()
+    _rt_checkpoint(rt["id"], msgs)
+    _rt_finish(rt["id"], stopped or "unknown", error=llm_error, answer=answer, steps=steps)
     return {"answer": answer, "messages": msgs, "steps": steps,
             "stopped": stopped or "unknown", "error": llm_error,
-            "budget_hit": budget_hit, "repeat_trimmed": repeat_trimmed}
+            "budget_hit": budget_hit, "repeat_trimmed": repeat_trimmed,
+            "run_id": rt["id"]}
 
 
 def run(messages, chat, tools=None, impls=None, max_steps=4,
-        on_event=None, cancel=None, ask=None, budget=0):
+        on_event=None, cancel=None, ask=None, budget=0,
+        run_kind="agent", run_title="", model="", conversation_id="",
+        parent_id="", runtime_meta=None):
     """跑一轮完整对话（可能包含多次工具调用）。
 
     budget 同 run_stream：工具阶段总时长上限（秒），0 = 不限。
@@ -609,8 +757,18 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
     budget_hit = False
     retried = False
     repeat_trimmed = False
+    rt = {"id": "", "tried": False}
+
+    def ensure_rt():
+        if not rt["tried"]:
+            rt["tried"] = True
+            rt["id"] = _rt_start(run_kind, run_title, model, conversation_id, parent_id,
+                                 runtime_meta, messages, max_steps) or ""
+        return rt["id"]
 
     def emit(kind, **kw):
+        if kind != "delta":
+            _rt_event(rt["id"], kind, _flush=False, **kw)
         if on_event:
             try:
                 on_event(kind, kw)
@@ -621,6 +779,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         if cancel.is_set():
             stopped = "cancelled"
             break
+        ensure_rt()
         # 预算到了：这一轮之后不再动工具，但允许模型拿已有结果把话说完
         if budget and not budget_hit and (time.monotonic() - t0) > budget:
             budget_hit = True
@@ -628,6 +787,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         emit("request", step=i, messages=len(msgs))
         try:
             raw = chat(_prep(msgs), tool_schemas)
+            _rt_record_reply_tokens(rt["id"], raw)
         except Exception as e:
             # 非流式没有 partial，但调用方给的 chat 也可能抛 StreamBroken——
             # 同样按「错误名 + 原文」拼，别把类名换掉。
@@ -669,6 +829,8 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
             stopped = "cancelled"
             break
         calls = _parse_calls(reply)
+        _rt_event(rt["id"], "step", _flush=False, step=i, chars=len(str(reply.get("content") or "")),
+                  tool_calls=len(calls))
         if not calls:
             stopped = "done"
             break
@@ -680,6 +842,7 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         _canc = _run_call_batch(calls, msgs=msgs, steps=steps, emit=emit, ask=ask, cancel=cancel,
                                 impls=impls, seen=seen, budget=budget, t0=t0, st=_st,
                                 result_cap=400, guard=guard)
+        _rt_checkpoint(rt["id"], msgs, step=i)
         budget_hit = _st["budget_hit"]
         if _canc == "loop_stop":
             stopped = "loop_stop"
@@ -694,6 +857,11 @@ def run(messages, chat, tools=None, impls=None, max_steps=4,
         answer = _loop_answer(msgs)
     elif msgs and msgs[-1].get("role") == "assistant":
         answer = str(msgs[-1].get("content") or "")
+    if not rt["tried"]:
+        ensure_rt()
+    _rt_checkpoint(rt["id"], msgs)
+    _rt_finish(rt["id"], stopped or "unknown", error=llm_error, answer=answer, steps=steps)
     return {"answer": answer, "messages": msgs, "steps": steps,
             "stopped": stopped or "unknown", "error": llm_error,
-            "budget_hit": budget_hit, "retried": retried, "repeat_trimmed": repeat_trimmed}
+            "budget_hit": budget_hit, "retried": retried, "repeat_trimmed": repeat_trimmed,
+            "run_id": rt["id"]}

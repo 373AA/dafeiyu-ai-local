@@ -3570,6 +3570,10 @@ async function send(){
           if(_hasThink&&typeof _body.think==='boolean')_aopts.think=_body.think;
           _agArgs={messages:_body.messages,model:MODEL,maxSteps:4,tools:[],opts:_aopts};
         }
+        try{
+          const _cid=(typeof currentId!=='undefined'&&currentId!==null&&currentId!=='')?currentId:((typeof _vc!=='undefined'&&_vc&&_vc.chatId!=null)?_vc.chatId:'');
+          if(_cid!==''&&_agArgs&&_agArgs.opts)_agArgs.opts.chat_id=String(_cid);
+        }catch(e){}
         _r=await window.pywebview.api.agent_send(_agArgs.messages,_agArgs.model,_agArgs.maxSteps,false,_agArgs.tools,_agArgs.opts);
       }catch(e){ai.content=(ai.content||'')+'⚠️ 错误：'+((e&&e.message)||e)}
       _agCur=null;window.__DFY_AGENT_ON=false;

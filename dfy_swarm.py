@@ -39,6 +39,38 @@ try:
 except Exception as _e:          # pragma: no cover
     A = None
 
+try:
+    import dfy_runtime as _RT
+except Exception:                # 阶段 3：统一运行时记录是旁路，坏了不影响蜂群
+    _RT = None
+
+
+def _rt_event(rid, kind, _flush=True, **kw):
+    if not (rid and _RT is not None):
+        return None
+    try:
+        return _RT.event(rid, kind, _flush=_flush, **kw)
+    except Exception:
+        return None
+
+
+def _rt_update(rid, **kw):
+    if not (rid and _RT is not None):
+        return None
+    try:
+        return _RT.update(rid, **kw)
+    except Exception:
+        return None
+
+
+def _rt_finish(rid, status, error="", answer=""):
+    if not (rid and _RT is not None):
+        return None
+    try:
+        return _RT.finish(rid, status=status, error=error, answer=answer)
+    except Exception:
+        return None
+
 DEFAULTS = {
     "max_subtasks": 6,      # Planner 最多拆几件
     "max_workers": 3,       # 同波并发子代理上限
@@ -651,6 +683,17 @@ class Swarm:
         self.run_dir = base
         self.sub_dir = os.path.join(base, "subtasks")
         self.manifest_path = os.path.join(base, "manifest.json")
+        # 阶段 3：同一 run_id 在 data\runs\<run_id> 下建立统一运行时记录；旧 swarm 目录与索引原样保留
+        self.runtime_id = ""
+        if _RT is not None:
+            try:
+                self.runtime_id = _RT.new_run(kind="swarm", title=self.goal,
+                                              model=self.opts.get("model") or "",
+                                              run_id=self.run_id,
+                                              meta={"legacy_dir": self.run_dir},
+                                              prefix="S") or ""
+            except Exception:
+                self.runtime_id = ""
         self.thread = None
 
     # ---------- 基础
@@ -733,6 +776,10 @@ class Swarm:
             self.timeline.append(rec)
             if len(self.timeline) > 240:
                 self.timeline = self.timeline[-200:]
+        try:
+            _rt_event(self.runtime_id, kind, _flush=False, **kw)
+        except Exception:
+            pass
         self._emit(kind, rec)
 
     def _sub_emit(self, sid, force=False):
@@ -781,6 +828,11 @@ class Swarm:
             self.status = s
         self._log("status", status=s)
         self._save()
+        try:
+            _rt_update(self.runtime_id, status=self.status, elapsed_ms=self.elapsed_ms,
+                       stats=dict(self.stats), n_subtasks=len(self.order))
+        except Exception:
+            pass
 
     # ---------- 主流程
     def start(self):
@@ -880,6 +932,14 @@ class Swarm:
             pass
         self._log("done_event", status=status, elapsed_ms=self.elapsed_ms, final_chars=len(self.final or ""))
         self._save()
+        try:
+            _rt_update(self.runtime_id, status=status, elapsed_ms=self.elapsed_ms,
+                       stats=dict(self.stats), n_subtasks=len(self.order))
+            if _RT is not None and self.runtime_id:
+                _RT.artifact(self.runtime_id, "final.md", self.final or "")
+            _rt_finish(self.runtime_id, status, error=self.error or "", answer=self.final or "")
+        except Exception:
+            pass
         try:
             _index_upsert(self._manifest())
         except Exception:
@@ -1118,7 +1178,12 @@ class Swarm:
             with self._lock:
                 self.stats["subtask_runs"] += 1
             r = A.run(msgs, cb, tools=strict, impls=self.impls, max_steps=int(self.opts["max_steps"]),
-                      on_event=on_ev, cancel=ev, ask=ask_cb, budget=float(self.opts["tool_budget"]))
+                      on_event=on_ev, cancel=ev, ask=ask_cb, budget=float(self.opts["tool_budget"]),
+                      run_kind="swarm_worker",
+                      run_title="%s %s" % (sid, sub.get("title") or ""),
+                      model=self.opts.get("model") or "", conversation_id=self.run_id,
+                      parent_id=self.runtime_id or self.run_id,
+                      runtime_meta={"sid": sid, "attempt": attempt})
             out = {"ok": False, "answer": str(r.get("answer") or "").strip(),
                    "steps": list(r.get("steps") or []), "stopped": str(r.get("stopped") or ""),
                    "error": str(r.get("error") or ""), "ms": int((time.monotonic() - t0) * 1000)}
@@ -1318,7 +1383,11 @@ class Swarm:
 
         try:
             r = A.run(msgs, cb, tools=have, impls=self.impls, max_steps=int(self.opts["audit_max_steps"]),
-                      on_event=on_ev, cancel=self.cancel_ev, ask=deny, budget=float(self.opts["audit_timeout"]))
+                      on_event=on_ev, cancel=self.cancel_ev, ask=deny, budget=float(self.opts["audit_timeout"]),
+                      run_kind="swarm_audit", run_title="audit: " + self.goal[:80],
+                      model=self.opts.get("model") or "", conversation_id=self.run_id,
+                      parent_id=self.runtime_id or self.run_id,
+                      runtime_meta={"role": "audit"})
             raw = parse_json_block(r.get("answer") or "")
             if isinstance(raw, dict):
                 verdict = str(raw.get("verdict") or "").strip().lower()

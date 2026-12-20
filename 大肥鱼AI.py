@@ -4217,10 +4217,11 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
         r = _dfy_agent.run(msgs_in, chat,
                            tools=schemas, impls=_agent_impls(),
                            max_steps=int(max_steps or 4), cancel=ev, ask=ask,
-                           budget=_agent_budget())
+                           budget=_agent_budget(),
+                           run_kind=("subagent" if nested else "agent"), model=mdl)
         return {"ok": True, "answer": r["answer"], "steps": r["steps"],
                 "stopped": r["stopped"], "messages": r["messages"],
-                "error": r.get("error") or ""}
+                "error": r.get("error") or "", "run_id": r.get("run_id") or ""}
     except Exception as e:
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
@@ -4958,10 +4959,14 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
     mdl = api_base.normalize_model(mdl) or mdl
     allowed = set(allow or [])
     o = dict(opts or {}) if isinstance(opts, dict) else {}
+    # 阶段 3：对话 id 从 opts 取出来（不传给模型）；写进统一运行时记录 meta.conversation_id
+    _cid = str(o.pop("chat_id", "") or o.pop("conversation_id", "") or o.pop("chatId", "") or "")[:120]
     _np = int(o.pop("num_predict", 1200) or 1200)
     _temp = o.pop("temperature", None)
     _think = o.pop("think", None)
     _extra = {k: v for k, v in o.items() if k in ("num_ctx", "top_p", "repeat_penalty")}
+    # 阶段 3：流式用量由 _meta 收进来，run_stream 每次请求后 drain 写入 dfy_runtime
+    _agent_usage = []
 
     def chat_stream(msgs, tools, on_delta):
         body = llm_params.payload(mdl, msgs, stream=True, num_predict=_np,
@@ -4973,6 +4978,10 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
 
         def _meta(m):
             m["ms"] = int((time.time() - t0) * 1000)
+            try:
+                _agent_usage.append(dict(m))
+            except Exception:
+                pass
             _agent_push("meta", m)
 
         # HTTP 与协议解析都在 dfy_llm 里；这里只管参数和事件推送。
@@ -5016,9 +5025,11 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
                                   tools=tool_schemas(), impls=_agent_impls(),
                                   max_steps=int(max_steps or 4),
                                   on_event=on_event, cancel=_AGENT_CANCEL, ask=ask,
-                                  budget=_agent_budget())
+                                  budget=_agent_budget(),
+                                  run_kind="chat", model=mdl, conversation_id=_cid,
+                                  usage_sink=_agent_usage)
         out = {"ok": True, "answer": r["answer"], "steps": r["steps"],
-               "stopped": r["stopped"]}
+               "stopped": r["stopped"], "run_id": r.get("run_id") or ""}
         # 完整 messages（含 role:"tool" 与 tool_call_id）一起回给界面。
         # 走 public_messages 复制裁剪：既保住结构，又不让一条大工具输出把整轮响应拖慢。
         try:
