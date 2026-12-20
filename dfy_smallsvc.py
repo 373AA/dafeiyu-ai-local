@@ -294,6 +294,24 @@ def status():
     return [{"name": s["name"], "port": s["port"], "up": _port_up(s["port"])} for s in SERVICES]
 
 
+def _trim_log(path, limit=32 * 1024 * 1024, keep=2 * 1024 * 1024):
+    """llama-server 日志按请求刷屏、只增不减（曾累积到 157MB 的 small_embed.log）。
+    拉起前若超过 limit，就只保留末尾 keep 字节（留最近现场），避免 cache 目录无限膨胀。"""
+    try:
+        sz = os.path.getsize(path)
+        if sz <= limit:
+            return 0
+        with open(path, "rb") as f:
+            f.seek(sz - keep)
+            tail = f.read()
+        with open(path, "wb") as f:
+            f.write(("...[trimmed %d -> %d bytes]...\n" % (sz, keep)).encode("ascii"))
+            f.write(tail)
+        return sz
+    except Exception:
+        return 0
+
+
 def ensure(log_dir=None, wait=0.0):
     """把没起来的服务拉起来；返回本次新起的名字列表。失败全静默。
 
@@ -326,7 +344,9 @@ def ensure(log_dir=None, wait=0.0):
             if log_dir:
                 try:
                     os.makedirs(log_dir, exist_ok=True)
-                    f = open(os.path.join(log_dir, "small_%s.log" % s["name"]), "ab")
+                    _lp = os.path.join(log_dir, "small_%s.log" % s["name"])
+                    _trim_log(_lp)
+                    f = open(_lp, "ab")
                     kw["stdout"] = f
                     kw["stderr"] = f
                 except Exception:
@@ -432,6 +452,17 @@ def _selftest():
         finally:
             globals()["_STATE"] = old_state
             _OWNED.clear()
+        # 9) 日志裁剪：未超限不动；超限只留末尾 keep 字节并带裁剪标记
+        lp = os.path.join(tmp, "small_x.log")
+        with open(lp, "wb") as f:
+            f.write(b"a" * 1000 + b"TAIL")
+        ck("trim_log_under_limit_untouched", _trim_log(lp, limit=5000, keep=100) == 0
+           and os.path.getsize(lp) == 1004, os.path.getsize(lp))
+        old_sz = _trim_log(lp, limit=500, keep=100)
+        with open(lp, "rb") as f:
+            body = f.read()
+        ck("trim_log_trims_to_tail", old_sz == 1004 and body.endswith(b"TAIL") and len(body) < 300,
+           (old_sz, len(body)))
     except Exception as e:
         failed += 1
         print("FAIL  selftest_exception  %r" % (e,))

@@ -6934,6 +6934,11 @@ except Exception as _e:
 def _boot_buddy():
     try:
         import dfy_buddy
+        # DeepBuddy 是外部程序（默认 D:\DeepBuddy\deepbuddy.py，DFY_BUDDY_DIR 可改）；
+        # 本机没装就安静跳过——别再每次启动都报「找不到」还去尝试加载模块。
+        if not os.path.isfile(dfy_buddy.BUDDY_PY):
+            print("[DeepBuddy] 未安装（%s 不存在），跳过" % dfy_buddy.BUDDY_PY)
+            return
         r = dfy_buddy.launch()
         print("[DeepBuddy] %s" % r)
         dfy_buddy.module()
@@ -7286,8 +7291,8 @@ except Exception:
 # 托盘：点关闭不退出，缩到系统托盘；真要退从托盘菜单选「退出」
 try:
     import dfy_tray
-    dfy_tray.install(window, icon_path)
-    print("[托盘] 已挂载")
+    _tray_t = dfy_tray.install(window, icon_path)
+    print("[托盘] 已挂载" if _tray_t is not None else "[托盘] 未挂载（pystray 不可用，关闭窗口会直接退出）")
 except Exception as _e:
     print("[托盘] 挂载失败：%r" % _e)
 
