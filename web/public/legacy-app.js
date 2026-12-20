@@ -1122,10 +1122,21 @@ function toggleSearch(){
     setTimeout(()=>{bar.classList.remove('show');txt.classList.remove('show');bar.style.width='0'},700);
   },900);
 }
+function _legacyLoopOn(){
+  try{
+    if(window.__DFY_LEGACY_LOOP===true)return true;
+    if(window.__DFY_LEGACY_LOOP===false)return false;
+    return localStorage.getItem('dfy_legacy_loop')==='1';
+  }catch(e){return false}
+}
 function toggleWb(){
   // 工作模式 = 任务内核跑进消息流（第 157 块）；开关交给 work 模块管
   const W=window.__dfyWork;
   if(W&&W.toggle){W.toggle();return}
+  if(!_legacyLoopOn()){
+    addSysMsg('旧工作台循环已停用：默认统一走新循环；如确需旧看屏循环，设置 DFY_LEGACY_LOOP=1 后重启。');
+    return;
+  }
   wbOn=!wbOn;
   const M=window.__dfySettings;
   const p=(M&&!M.legacyOn())?M.wbPlan(wbOn):null;
@@ -1283,6 +1294,10 @@ async function toggleDeepThink(){
   }catch(e){addSysMsg(onMod?M.failTipE(e):('⚠️ 切换失败：'+e))}
 }
 async function agentLoop(task){
+  if(!_legacyLoopOn()){
+    addSysMsg('旧工作台循环已停用：默认统一走新循环；如确需旧看屏循环，设置 DFY_LEGACY_LOOP=1 后重启。');
+    busy=false;toggleBtn();return;
+  }
   const M=window.__dfyAgentLoop;
   const onMod=!!(M&&!M.legacyOn());
   let history='';
@@ -3638,14 +3653,17 @@ async function send(){
 // ================= 后端 agent 循环（Python 侧）的事件入口 =================
 // 为什么搬到 Python：这里的 pump 挂在页面上，页面重载 / WebView2 还原 / 渲染抛错
 // 都会让它断在半路，留下一个永远 pending 的气泡。放到 Python 里，前端只负责画。
-// 单一路径，不同时跑两套：出问题就把 localStorage.dfy_legacy_pump 设成 '1'
-// （或打开控制台执行 window.__DFY_LEGACY_PUMP=1）退回前端 pump，不用改代码。
+// 单一路径，不同时跑两套：默认只走 Python 侧 agent_send(dfy_agent.run_stream)；
+// 只有 DFY_LEGACY_LOOP=1 才退回旧前端 chatOnce + __dfyPump。
 let _agCur=null,_agSeq=0,_agRenderT=0,_agQueue=[];
+// 阶段 2c 执行单路径：默认一律走 Python 侧 agent_send（dfy_agent.run_stream），
+// 旧路径 chatOnce + 前端 __dfyPump 只在 DFY_LEGACY_LOOP=1（后端注入
+// window.__DFY_LEGACY_LOOP=true）时启用；localStorage 的 dfy_legacy_pump 不再能绕过。
 function _agentModeOn(){
   try{
-    if(window.__DFY_LEGACY_PUMP)return false;
-    if(localStorage.getItem('dfy_legacy_pump')==='1')return false;
-    return !!(window.pywebview&&window.pywebview.api&&window.pywebview.api.agent_send);
+    const has=!!(window.pywebview&&window.pywebview.api&&window.pywebview.api.agent_send);
+    if(_legacyLoopOn())return false;
+    return has;
   }catch(e){return false}
 }
 function _agRender(){

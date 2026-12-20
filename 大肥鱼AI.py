@@ -1290,8 +1290,20 @@ def _parse_action(content):
         return None
 
 
+def _legacy_loop_enabled():
+    """阶段 2c：DFY_LEGACY_LOOP=1 时允许旧工作台循环，默认关闭（统一走 dfy_agent.run_stream）。"""
+    try:
+        if _dfy_agent and hasattr(_dfy_agent, "legacy_loop_enabled"):
+            return bool(_dfy_agent.legacy_loop_enabled())
+    except Exception:
+        pass
+    return str(os.environ.get("DFY_LEGACY_LOOP") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _wb_chat_stream(sys_p, user_msg, img_b64, json_mode, deadline):
     """流式调用视觉模型，逐段检查取消标志与单步超时；返回拼接文本。"""
+    if not _legacy_loop_enabled():
+        raise RuntimeError("旧工作台循环已停用（默认统一走 dfy_agent.run_stream；设 DFY_LEGACY_LOOP=1 可启用）")
     body = llm_params.payload(
         "qwen3-vl:2b",
         [{"role": "system", "content": sys_p},
@@ -1337,7 +1349,12 @@ def _wb_chat_stream(sys_p, user_msg, img_b64, json_mode, deadline):
 
 def agent_decide(task, history="", step=0):
     """截图 -> 视觉模型看屏幕 -> 输出下一步动作 JSON。
-    可中断（wb_cancel）、JSON 强约束、解析失败重试、环境注入、危险动作标记。"""
+    可中断（wb_cancel）、JSON 强约束、解析失败重试、环境注入、危险动作标记。
+    阶段 2c：默认停用旧工作台循环，只有 DFY_LEGACY_LOOP=1 才放行。"""
+    if not _legacy_loop_enabled():
+        return {"action": "done",
+                "reason": "旧工作台循环已停用（默认统一走 dfy_agent.run_stream；设 DFY_LEGACY_LOOP=1 可启用）",
+                "_legacy_disabled": True}
     try:
         if _WB_CANCEL.is_set():
             return {"action": "done", "reason": "已停止", "_cancelled": True}
@@ -2869,6 +2886,20 @@ try:
             pass
 
     window.events.loaded += _install_dfy_file_bridge
+except Exception:
+    pass
+
+
+# 阶段 2c：把 DFY_LEGACY_LOOP 开关告诉前端；默认 false -> 统一走 agent_send(dfy_agent.run_stream)
+def _install_legacy_loop_flag(*_a):
+    try:
+        _ui_push("boot", "window.__DFY_LEGACY_LOOP=%s;" % ("true" if _legacy_loop_enabled() else "false"))
+    except Exception:
+        pass
+
+
+try:
+    window.events.loaded += _install_legacy_loop_flag
 except Exception:
     pass
 

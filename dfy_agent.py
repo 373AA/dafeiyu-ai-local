@@ -24,6 +24,7 @@
   不给 ask 就等于“一律拒绝”，避免无人值守时偷偷跑代码。
 """
 import json
+import os
 import threading
 import time
 
@@ -40,6 +41,15 @@ except Exception:          # 循环守卫是旁路：没装或坏了都照旧跑
     _LG = None
 
 _LOOP_STOP_ANSWER = "（检测到工具调用重复陷入循环，已自动停止这一轮。可以换个说法或缩小范围再试。）"
+
+
+def legacy_loop_enabled():
+    """阶段 2c：旧工作台循环（agent_decide/_wb_chat_stream + 前端 chatOnce/__dfyPump）开关。
+
+    默认关闭：普通聊天与任务统一走 dfy_agent.run_stream（后端流式循环）。
+    设 DFY_LEGACY_LOOP=1 可临时切回旧路径，观察一周无回归后再删旧代码。
+    """
+    return str(os.environ.get("DFY_LEGACY_LOOP") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _loop_answer(msgs):
