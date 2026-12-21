@@ -303,6 +303,11 @@ try:
     ck("C5 agent_send remains unified stream entry",
        "agent_send(_agArgs.messages" in _legacy_js and "_dfy_agent.run_stream(" in agent_src)
 
+    # ================= G1. 主程序行数红线（AGENTS.md / README 约定） =================
+    main_lines = len(main_src.splitlines())
+    ck("G1 大肥鱼AI.py < 3000 lines", main_lines < 3000, main_lines)
+    ck("G1 主程序红线文档存在（AGENTS.md）", os.path.isfile(os.path.join(SRC, "AGENTS.md")))
+
     # ================= D. 行为回归（照原样） =================
     ck("D1 cache_dir points to temp DFY_CACHE_DIR",
        os.path.abspath(T.cache_dir) == os.path.abspath(os.environ["DFY_CACHE_DIR"]), T.cache_dir)
