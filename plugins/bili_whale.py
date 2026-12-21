@@ -212,6 +212,9 @@ def _score(c):
     if _cfg.get("ownerUid") and uid == str(_cfg["ownerUid"]):
         score += 60
         reasons.append("主人")
+    if c.get("_from_at"):
+        score += 60
+        reasons.append("@ 了我")
     if len(text.strip()) >= 12:
         score += 20
         reasons.append("有话说")
@@ -252,6 +255,41 @@ def _as_items(r, keys=("items", "comments", "list")):
     if isinstance(r, list):
         return [x for x in r if isinstance(x, dict)]
     return []
+
+
+def _parse_obj(r):
+    if isinstance(r, str):
+        try:
+            return json.loads(r)
+        except Exception:
+            return {}
+    return r if isinstance(r, dict) else {}
+
+
+def _bridge_error(r):
+    """桥接工具把失败放在 JSON 的 ok/error 字段里时，取出错误文案。"""
+    d = _parse_obj(r)
+    if isinstance(d, dict) and d.get("ok") is False:
+        return str(d.get("error") or r)[:200]
+    return ""
+
+
+def _guard_items(r):
+    """guard_scan 的评论 + @ 提及统一成可打分的候选列表。"""
+    d = _parse_obj(r)
+    out = []
+    if isinstance(d, dict):
+        for c in d.get("comments") or []:
+            if isinstance(c, dict):
+                out.append(c)
+        for a in d.get("at") or []:
+            if isinstance(a, dict):
+                x = dict(a)
+                x["_from_at"] = True
+                if not x.get("content") and x.get("text"):
+                    x["content"] = x.get("text")
+                out.append(x)
+    return out
 
 
 # ------------------------------------------------------------------ 私信遥控
@@ -336,34 +374,42 @@ def _poll_once(manual=False):
     # ---- 私信 ----
     dm_done = []
     if _cfg.get("listenDm"):
+        owner_uid = str(_cfg.get("ownerUid") or "").strip()
         ok, r = guard.can_read()
         if not ok:
             note.append("私信读不了：%s" % r)
+        elif not owner_uid:
+            note.append("私信读不了：未配置主人 UID（ownerUid）")
         else:
             guard.spend_read()
-            ok, r = b.call("bili_dm_inbox", {"limit": 10}, timeout=150)
+            ok, r = b.call("bili_dm_inbox", {"uid": int(owner_uid), "limit": 10}, timeout=150)
             if ok:
-                items = _as_items(r, ("items", "list"))
+                err = _bridge_error(r)
+                if err:
+                    note.append("私信读不了：%s" % err)
+                    items = []
+                else:
+                    items = _as_items(r, ("items", "list"))
                 for it in items or []:
+                    if str(it.get("dir") or "") == "out":
+                        continue
                     text = str(it.get("content") or it.get("text") or "")
-                    uid = it.get("uid") or it.get("user_id") or it.get("mid")
                     if not text.startswith("#"):
                         continue
-                    ans = _handle_cmd(text, uid)
-                    if _cfg.get("ownerUid") and uid:
-                        ok2, why = guard.can_dm()
-                        if ok2:
-                            ok3, rr = b.call("bili_send_message",
-                                             {"receiver_uid": int(uid), "text": ans}, timeout=120)
-                            if ok3:
-                                guard.spend_dm()
-                                dm_done.append({"cmd": text[:40], "reply": ans})
-                            else:
-                                note.append("发私信失败：%s" % str(rr)[:60])
+                    ans = _handle_cmd(text, owner_uid)
+                    ok2, why = guard.can_dm()
+                    if ok2:
+                        ok3, rr = b.call("bili_send_message",
+                                         {"receiver_uid": int(owner_uid), "text": ans}, timeout=120)
+                        if ok3:
+                            guard.spend_dm()
+                            dm_done.append({"cmd": text[:40], "reply": ans})
                         else:
-                            note.append(why)
+                            note.append("发私信失败：%s" % str(rr)[:60])
                     else:
-                        dm_done.append({"cmd": text[:40], "reply": ans})
+                        note.append(why)
+            else:
+                note.append("私信读不了：%s" % str(r)[:80])
 
     # ---- 评论 ----
     scanned, replied = [], []
@@ -375,7 +421,10 @@ def _poll_once(manual=False):
             guard.spend_read()
             ok, r = b.call("bili_guard_scan", {"max_pages": 3}, timeout=180)
             if ok:
-                items = _as_items(r, ("comments", "items", "list"))
+                err = _bridge_error(r)
+                if err:
+                    note.append("评论读不了：%s" % err)
+                items = _guard_items(r)
                 scored = []
                 for c in items or []:
                     s, why = _score(c)
@@ -512,10 +561,16 @@ def whale_stop():
 
 
 def whale_dm(limit=10):
-    """收件箱里最近的私信。"""
-    ok, r = C.bridge().call("bili_dm_inbox", {"limit": int(limit or 10)}, timeout=150)
+    """收件箱里最近的私信（只读主人 ↔ 本号的会话）。"""
+    owner_uid = str(_cfg.get("ownerUid") or "").strip()
+    if not owner_uid:
+        return {"ok": False, "error": "未配置主人 UID（ownerUid），无法读取与主人的私信"}
+    ok, r = C.bridge().call("bili_dm_inbox", {"uid": int(owner_uid), "limit": int(limit or 10)}, timeout=150)
     if not ok:
         return {"ok": False, "error": str(r)[:200]}
+    err = _bridge_error(r)
+    if err:
+        return {"ok": False, "error": err}
     items = _as_items(r, ("items", "list"))
     return {"ok": True, "items": items}
 
@@ -544,7 +599,10 @@ def whale_scan():
     ok, r = C.bridge().call("bili_guard_scan", {"max_pages": 3}, timeout=180)
     if not ok:
         return {"ok": False, "error": str(r)[:200]}
-    items = _as_items(r, ("comments", "items", "list"))
+    err = _bridge_error(r)
+    if err:
+        return {"ok": False, "error": err}
+    items = _guard_items(r)
     out = []
     for c in items or []:
         s, why = _score(c)
