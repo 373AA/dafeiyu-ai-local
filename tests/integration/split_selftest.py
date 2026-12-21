@@ -85,6 +85,14 @@ STAGE2B_GROUPS = {
         "_strip_code_fence", "plugin_forge_prompt", "plugin_forge_generate",
         "_forge_check", "plugin_forge_save",
     ],
+    "dfy_library_api": [
+        "assoc_status", "assoc_tick", "assoc_set", "open_kb", "_lib",
+        "lib_info", "lib_search", "lib_read", "lib_open", "lib_add",
+        "lib_index_status", "lib_reindex", "lib_debug_overview", "lib_graph_view", "lib_debug_search",
+        "lib_import_dialog", "lib_add_many", "lib_delete", "lib_sources", "lib_sync_sources",
+        "lib_confidence", "lib_whitelist_scan", "lib_whitelist_apply",
+        "assoc_candidates_list", "assoc_feedback", "lib_search_text", "lib_read_text",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -167,10 +175,14 @@ try:
     ck("C4 moved stage2b symbols no longer defined in 大肥鱼AI.py", not still_2b, still_2b)
     for token in ("_market_api._ui_push = _ui_push",
                   "_market_api._ollama_chat_once = _ollama_chat_once",
-                  "_market_api.PLUGIN_MANIFEST = PLUGIN_MANIFEST"):
-        ck("C4 market runtime hook present: " + token, token in main_src)
+                  "_market_api.PLUGIN_MANIFEST = PLUGIN_MANIFEST",
+                  "_library_api.KB_DIR = kb_dir",
+                  "_library_api.WINDOW = window",
+                  "_library_api.RECENT_USER_TEXT = _recent_user_text"):
+        ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
-                                  "check_update", "market_install", "plugin_forge_generate")
+                                  "check_update", "market_install", "plugin_forge_generate",
+                                  "lib_info", "assoc_status")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
