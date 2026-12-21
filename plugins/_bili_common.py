@@ -310,7 +310,8 @@ class RiskGuard(object):
 
     DEFAULTS = {
         "minGapMs": 1500, "readHourly": 600, "readDaily": 3000,
-        "writeHourly": 12, "writeDaily": 30, "writeGapSec": 120, "dmGapSec": 60,
+        "writeHourly": 12, "writeDaily": 30, "writeGapSec": 120,
+        "dmGapSec": 60, "dmHourly": 10, "dmDaily": 20,
     }
     BACKOFF = [300, 600, 1200, 1800]     # 5 / 10 / 20 / 30 分钟
 
@@ -416,6 +417,13 @@ class RiskGuard(object):
         blocked, left = self.is_blocked()
         if blocked:
             return False, "风控退避中，还有 %d 秒" % left
+        b = self._hour_bucket()
+        if self.st.get("dmHourBucket") != b:
+            self.st["dmHour"] = 0
+        if int(self.st.get("dmHour") or 0) >= int(self.cfg.get("dmHourly")):
+            return False, "这一小时私信预算用完"
+        if int(self.st.get("dmDaily") or 0) >= int(self.cfg.get("dmDaily")):
+            return False, "今天私信预算用完"
         gap = float(self.cfg.get("dmGapSec") or 0)
         last = float(self.st.get("lastDmAt") or 0)
         if gap and time.time() - last < gap:
@@ -424,7 +432,7 @@ class RiskGuard(object):
 
     def spend_dm(self, n=1):
         self.st["lastDmAt"] = time.time()
-        self._save()
+        self._bump("dm", n)
 
     def status(self):
         blocked, left = self.is_blocked()
@@ -440,6 +448,10 @@ class RiskGuard(object):
                       "daily": int(self.st.get("writeDaily") or 0),
                       "hourMax": self.cfg.get("writeHourly"),
                       "dailyMax": self.cfg.get("writeDaily")},
+            "dm": {"hour": int(self.st.get("dmHour") or 0),
+                   "daily": int(self.st.get("dmDaily") or 0),
+                   "hourMax": self.cfg.get("dmHourly"),
+                   "dailyMax": self.cfg.get("dmDaily")},
         }
 
 

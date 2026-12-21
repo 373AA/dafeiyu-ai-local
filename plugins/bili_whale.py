@@ -104,6 +104,21 @@ def _replied():
     return d
 
 
+def _dm_seen_path():
+    return _ctx.plugin_data(PLUGIN_ID, "dm_seen.json") if _ctx else C.home("dfy_dm_seen.json")
+
+
+def _dm_seen_load():
+    d = C._read_json(_dm_seen_path(), None) or {}
+    keys = d.get("keys") if isinstance(d, dict) else []
+    return {"initialized": bool(d.get("initialized")) if isinstance(d, dict) else False,
+            "keys": list(keys or [])[-200:]}
+
+
+def _dm_seen_save(state):
+    C._write_json(_dm_seen_path(), state)
+
+
 def _mark_replied(rpid):
     d = _replied()
     if rpid and rpid not in d["rpid"]:
@@ -267,9 +282,9 @@ def _parse_obj(r):
 
 
 def _bridge_error(r):
-    """桥接工具把失败放在 JSON 的 ok/error 字段里时，取出错误文案。"""
+    """桥接工具把失败放在 JSON 的 ok/success 字段里时，取出错误文案。"""
     d = _parse_obj(r)
-    if isinstance(d, dict) and d.get("ok") is False:
+    if isinstance(d, dict) and (d.get("ok") is False or d.get("success") is False):
         return str(d.get("error") or r)[:200]
     return ""
 
@@ -390,10 +405,23 @@ def _poll_once(manual=False):
                     items = []
                 else:
                     items = _as_items(r, ("items", "list"))
-                for it in items or []:
+                seen = _dm_seen_load()
+                seen_keys = set(seen["keys"])
+                first_run = not seen.get("initialized")
+                changed = False
+                for it in sorted(items or [], key=lambda x: int(x.get("ts") or 0)):
                     if str(it.get("dir") or "") == "out":
                         continue
                     text = str(it.get("content") or it.get("text") or "")
+                    ts = int(it.get("ts") or 0)
+                    key = str(it.get("key") or ("%s|%s" % (ts, text)))
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    changed = True
+                    # 首次启用只认最近 1 小时内的指令，不把旧聊天翻出来补跑
+                    if first_run and ts and time.time() - ts > 3600:
+                        continue
                     if not text.startswith("#"):
                         continue
                     ans = _handle_cmd(text, owner_uid)
@@ -401,13 +429,18 @@ def _poll_once(manual=False):
                     if ok2:
                         ok3, rr = b.call("bili_send_message",
                                          {"receiver_uid": int(owner_uid), "text": ans}, timeout=120)
-                        if ok3:
+                        err3 = _bridge_error(rr) if ok3 else ""
+                        if ok3 and not err3:
                             guard.spend_dm()
                             dm_done.append({"cmd": text[:40], "reply": ans})
                         else:
-                            note.append("发私信失败：%s" % str(rr)[:60])
+                            note.append("发私信失败：%s" % (err3 or str(rr)[:60]))
                     else:
                         note.append(why)
+                seen["initialized"] = True
+                seen["keys"] = list(seen_keys)[-200:]
+                if changed or first_run:
+                    _dm_seen_save(seen)
             else:
                 note.append("私信读不了：%s" % str(r)[:80])
 
@@ -458,12 +491,13 @@ def _poll_once(manual=False):
                     ok3, rr = b.call("bili_reply", {
                         "bvid": c.get("bvid"), "text": ans,
                         "rpid": int(c.get("rpid") or c.get("id") or 0)}, timeout=150)
-                    if ok3:
+                    err3 = _bridge_error(rr) if ok3 else ""
+                    if ok3 and not err3:
                         guard.spend_write()
                         _mark_replied(c.get("rpid") or c.get("id"))
                         replied.append({"rpid": c.get("rpid"), "text": ans})
                     else:
-                        note.append("写回复失败：%s" % str(rr)[:60])
+                        note.append("写回复失败：%s" % (err3 or str(rr)[:60]))
 
     _last["lastPollAt"] = time.strftime("%H:%M")
     _last["lastPollNote"] = "；".join(note) or ("处理了 %d 条指令：%s" % (
@@ -633,6 +667,9 @@ def whale_reply(bvid, rpid, text=None):
                                            "rpid": int(rpid or 0)}, timeout=150)
     if not ok:
         return {"ok": False, "error": str(r)[:200]}
+    err = _bridge_error(r)
+    if err:
+        return {"ok": False, "error": err}
     guard.spend_write()
     _mark_replied(rpid)
     return {"ok": True, "text": text}
