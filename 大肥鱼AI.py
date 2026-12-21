@@ -1592,9 +1592,7 @@ _qq_mod.bind(load_setting=load_setting, save_setting=save_setting,
 # DeepBuddy 是本地的一套 Agent（工具集 + 危险命令确认门 + 后台进程），
 # 这里把它接进来：开大肥鱼AI 时一起拉起，QQ 里也能让它真动手。
 
-# ---------------- DSH 插件转接口 ----------------
-# 让 DSH 生态的插件（人设/记忆/心情/贴纸…）对本地大肥鱼生效。
-# 底层是 dsh_host 那个兼容宿主，这里只做代理，方便前端调用。
+# DSH 插件转接口（旧兼容宿主 dsh_host 已整体移除，仅保留占位注释）
 
 # ---------------- DSH 插件市场（独立弹窗） ----------------
 
@@ -4159,26 +4157,6 @@ def _skill_autoroute_answer(ar, messages):
             "error": "", "autoroute": {"id": sid, "why": ar.get("why")}}
 
 
-def _browser_gate_turn(messages):
-    """宿主浏览器工具按需挂载：只有这句话命中触发词，才把这 24 个工具挂进本轮。
-
-    和技能卡是两回事——技能卡是「告诉模型有什么」，这里是「真把工具给它」。
-    不命中就摘掉，下一轮 baseline 仍是 10 个工具。
-    """
-    try:
-        if not (_dfy_tools and hasattr(_dfy_tools, "apply_turn_gate")):
-            return {"mounted": 0}
-        txt = ""
-        for m in reversed(messages or []):
-            if isinstance(m, dict) and m.get("role") == "user":
-                c = m.get("content")
-                txt = c if isinstance(c, str) else json.dumps(c, ensure_ascii=False)
-                break
-        return _dfy_tools.apply_turn_gate(txt)
-    except Exception as _e:
-        return {"mounted": 0, "reason": "gate 失败：%r" % (_e,)}
-
-
 def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
               nested=False, cancel=None, tool_names=None):
     """后端跑一轮带工具的对话。
@@ -4206,8 +4184,6 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
         _policy_round_start()
         _SKILL_ROUND["open"] = ""      # 每轮重置：上一轮开过技能不该挡住这一轮
         _SKILL_ROUND["ran"] = False
-        # 宿主浏览器工具按需挂载（不命中自动摘掉，不进上下文）
-        _browser_gate_turn(messages)
         # L0 直派：有明确文件 + 明确动手说法时，程序直接交给技能执行器，模型不参与
         _ar = _skill_autoroute(messages)
         if _ar:
@@ -4995,8 +4971,6 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
     _policy_round_start()
     _SKILL_ROUND["open"] = ""      # 每轮重置：上一轮开过技能不该挡住这一轮
     _SKILL_ROUND["ran"] = False
-    # 宿主浏览器工具按需挂载（流式口也要挂，界面正常对话走这里）
-    _browser_gate_turn(messages)
     # L0 直派（流式口）：界面走的是 agent_send，闸门必须两个入口都挂
     _ar = _skill_autoroute(messages)
     if _ar:
@@ -5671,25 +5645,7 @@ try:
 except Exception:
     pass
 
-# DSH 插件兼容宿主：默认关闭（减少常驻兼容层），需要时用 DFY_DSH_HOST_ENABLED=1
-# 或设置里 dsh_host_enabled=true 显式开启；离线探测仍由市场按需拉起 host.mjs。
-def _boot_dsh_host():
-    try:
-        import dfy_dsh
-        if not dfy_dsh.enabled():
-            print("[DSH] 兼容宿主默认关闭（DFY_DSH_HOST_ENABLED=1 可开）")
-            return
-        r = dfy_dsh.ensure()
-        print("[DSH] 宿主：%s" % r)
-    except Exception as _e:
-        print("[DSH] 启动失败：%r" % _e)
-
-
-try:
-    threading.Thread(target=_boot_dsh_host, daemon=True, name="dsh-host").start()
-except Exception:
-    pass
-
+# 兼容宿主 dsh_host 已整体移除；插件走官方 DSH CLI 与 dfysdk 工作内核。
 # 定时任务：后台 tick 线程，到点把 prompt 丢给 agent 跑（数据在 <DATA>/cron_jobs.json）
 try:
     threading.Thread(target=_boot_cron, daemon=True, name="cron-boot").start()

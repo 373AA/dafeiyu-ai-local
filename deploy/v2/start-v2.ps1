@@ -2,7 +2,7 @@
   [switch]$SkipConflictCheck
 )
 # 大肥鱼 v2（G:\dafeiyu_v2）整体启动脚本：只起 v2 副本，不碰 v1。
-# 约定：v1 与 v2 共用端口（11435/11437/11439/1933/6811/6812），不能同时运行（6800 兼容宿主默认停用）；
+# 约定：v1 与 v2 共用端口（11435/11437/11439/1933/6811/6812），不能同时运行；
 #       模型服务（Basalt 8090、小车 8081-8083）继续用 v1 的，本脚本只检测不启停。
 $ErrorActionPreference = 'Stop'
 $V2   = Split-Path -Parent $MyInvocation.MyCommand.Path

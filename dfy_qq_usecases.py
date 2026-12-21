@@ -270,42 +270,31 @@ def qq_buddy_tools():
 
 
 def qq_dsh_status():
-    try:
-        import dfy_dsh
-        return dfy_dsh.status()
-    except Exception as e:
-        return {"ok": False, "online": False, "error": str(e)}
+    # 旧兼容宿主 dsh_host 已整体移除；状态改为报告“不可用”，避免 QQ 侧再拉起兼容层。
+    return {"ok": False, "online": False, "error": "兼容宿主 dsh_host 已移除，插件请走官方 DSH / 工作区内核"}
 
 
 def qq_dsh_start():
-    try:
-        import dfy_dsh
-        return dfy_dsh.start()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": "兼容宿主 dsh_host 已移除，请用 DSH 原生入口"}
 
 
 def qq_dsh_restart():
-    try:
-        import dfy_dsh
-        return dfy_dsh.restart_host()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": "兼容宿主 dsh_host 已移除，无需重启兼容宿主"}
 
 
 def qq_dsh_search(q=""):
     try:
-        import dfy_dsh
-        return {"ok": True, "items": dfy_dsh.market_search(q)}
+        import dfy_market
+        return {"ok": True, "items": (dfy_market.search(q).get("rows") or [])}
     except Exception as e:
         return {"ok": False, "error": str(e), "items": []}
 
 
 def qq_dsh_install(name=""):
-    """装插件：落点与 DSH 一致（profile/node_modules + package.json）。"""
+    """装插件：统一走市场官方 DSH CLI / tarball 回退链路。"""
     try:
-        import dfy_dsh
-        return dfy_dsh.market_install(name)
+        import dfy_market
+        return dfy_market.install(name)
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -313,8 +302,7 @@ def qq_dsh_install(name=""):
 def qq_dsh_toggle(name="", enabled=True):
     try:
         name = str(name or "").strip()
-        # 市场装的插件现在落在 DSH 工作区（dfysdk），开关要改那边的 bundles，
-        # 不能写进 dsh_host 名单（那套宿主在本机根本没启动）。
+        # 市场装的插件现在落在 DSH 工作区（dfysdk），开关要改那边的 bundles
         try:
             import dfy_dshsdk as _dsw
             rows = (_dsw.plugins().get("rows") or [])
@@ -328,19 +316,16 @@ def qq_dsh_toggle(name="", enabled=True):
                 return {"ok": True, "note": "已从 DSH 工作区挂载列表移除（包还在）"}
         except Exception as _e:
             _log_api_err(lambda: None, _e)
-        import dfy_dsh
-        return dfy_dsh.toggle_plugin(name, bool(enabled))
+        import dfy_market
+        r = dfy_market.set_enabled(name, on=bool(enabled))
+        return r if isinstance(r, dict) else {"ok": bool(r), "name": name, "on": bool(enabled)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
 
 def qq_dsh_context():
-    try:
-        import dfy_dsh
-        return {"ok": True, "parts": dfy_dsh.context_parts(force=True),
-                "text": dfy_dsh.context_text(True)[:8000]}
-    except Exception as e:
-        return {"ok": False, "error": str(e), "parts": [], "text": ""}
+    # 兼容宿主已移除，不再有宿主侧插件提示词注入（插件能力由 dfysdk 工作内核提供）
+    return {"ok": True, "parts": [], "text": ""}
 
 
 def qq_market_open():

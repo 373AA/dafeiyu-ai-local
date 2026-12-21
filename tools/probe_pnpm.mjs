@@ -7,9 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 
-const HOST_DIR = dirname(fileURLToPath(import.meta.url));
+const TOOLS_DIR = dirname(fileURLToPath(import.meta.url));
 const CLI = process.env.DSH_CLI_JS
-  || join(HOST_DIR, '..', 'dsh_web', 'dshhome', 'profiles', 'dfysdk', 'node_modules', 'dshmarket', 'lib', 'dsh-cli.js');
+  || join(TOOLS_DIR, '..', 'dsh_web', 'dshhome', 'profiles', 'dfysdk', 'node_modules', 'dshmarket', 'lib', 'dsh-cli.js');
 
 let ok = false, failure = null, err = null;
 try {

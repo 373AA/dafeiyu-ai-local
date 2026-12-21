@@ -12,7 +12,7 @@
     3 store     storeDir 三处一致（workspace yaml / .npmrc / .modules.yaml）
     4 allowBuilds  lockfile 里每个 git 包 commit 都要在白名单里
     5 modules   14 个业务插件目录齐全（缺了优先从 .ignored 移回）
-    6 ports     6800 归 host.mjs、6811 归 dfyweb，防止串台
+    6 ports     6811 归 dfyweb，防止串台
 """
 import json
 import os
@@ -25,15 +25,12 @@ import time
 BASE = os.path.dirname(os.path.abspath(__file__))
 # 内置 DSH 的固定 home（dfy_dshui / 6811 用这套），按源码树里的 dsh_web\dshhome 解析
 DEFAULT_DSH_HOME = os.path.join(BASE, "dsh_web", "dshhome")
-# 真正在跑的那套：host.mjs 读的是环境变量 DSH_HOME。
-# 本机实测 env DSH_HOME=E:\DSH-home，两套 home 的插件清单并不一致 ——
-# 只看 D 盘那套会漏掉实际加载的插件（dsh-ops 悬空链接就是这么漏的）。
+# 环境里若仍设了 DSH_HOME 也一起扫描（兼容旧配置；正式运行时统一用 DEFAULT_DSH_HOME）。
 LIVE_DSH_HOME = os.path.normpath(os.environ.get("DSH_HOME") or DEFAULT_DSH_HOME)
 HOMES = sorted({DEFAULT_DSH_HOME, LIVE_DSH_HOME})
 # 体检的「配置类」检查（pnpm/store/allowBuilds/dfyweb）锚定内置 home：
 # dfy_dshui / 6811 用的就是这套，dfyweb profile 只存在于这里。
-# 插件目录检查则两套 home 都扫（见 check_modules）——正在跑的 host.mjs 读的是
-# 环境变量 DSH_HOME，实测指向 E:\DSH-home，只看一套必然漏。
+# 插件目录检查则两套 home 都扫（见 check_modules）。
 DSH_HOME = DEFAULT_DSH_HOME
 RUNTIME = os.path.join(DSH_HOME, "dsh-runtimes", "dsh-primary-runtime")
 NODE = os.path.join(RUNTIME, "dependencies", "node", "bin", "node.exe")
@@ -50,7 +47,7 @@ NPMRC = os.path.join(PROFILE, ".npmrc")
 LOCK = os.path.join(PROFILE, "pnpm-lock.yaml")
 
 STORE = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu_v2\pnpm-store").strip()
-SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
+SHIM_DIR = os.path.join(DSH_HOME, "bin")
 # v2 的运行路径本身就是纯 ASCII（G:\dafeiyu_v2\...），不再需要 D:\dfy-rt 目录联接。
 # 垫片直接指向 v2 运行时，避免误用 v1 的 E 盘路径。
 CLASH_EXE = r"C:\Program Files\Clash Verge\clash-verge.exe"
@@ -75,7 +72,7 @@ _LIB_PKGS = {
     "@deepseek-ai/cosmokit",
 }
 
-PROBE_JS = os.path.join(BASE, "dsh_host", "probe_pnpm.mjs")
+PROBE_JS = os.path.join(BASE, "tools", "probe_pnpm.mjs")
 
 # 测试注入点：doctor_gate 需要在临时目录里模拟破损的 node_modules，
 # 而不动真实环境。这两个钩子让「多 home」逻辑仍然可测。
@@ -170,17 +167,19 @@ def fix_proxy():
 
 # ---------- 2 pnpm ----------
 
-def _write_shims():
-    """在 dsh_host\\bin 生成 pnpm 垫片，直指 v2 运行时 node + pnpm.cjs。
+def _write_shims(target_dir=None):
+    """在 DSH_HOME\\bin 生成 pnpm 垫片，直指 v2 运行时 node + pnpm.cjs。
 
     v2 运行时路径纯 ASCII，不再通过 D:\\dfy-rt 联接；正文保持纯 ASCII（cmd.exe
     按 OEM 代码页解码批处理，含中文路径会乱码）。
+    target_dir 可显式指定（市场/测试按自己的 DSH_HOME 落盘），默认 SHIM_DIR。
     """
-    os.makedirs(SHIM_DIR, exist_ok=True)
+    shim_dir = target_dir or SHIM_DIR
+    os.makedirs(shim_dir, exist_ok=True)
     if not (_is_ascii_str(NODE) and _is_ascii_str(PNPM_CJS)):
         return False
-    cmd_path = _shim_exe("pnpm")
-    ps1_path = os.path.join(SHIM_DIR, "pnpm.ps1")
+    cmd_path = os.path.join(shim_dir, "pnpm.cmd")
+    ps1_path = os.path.join(shim_dir, "pnpm.ps1")
     _write(cmd_path, '@echo off\r\n"%s" "%s" %%*\r\n' % (NODE, PNPM_CJS))
     _write(ps1_path, '& "%s" "%s" @args\r\n' % (NODE, PNPM_CJS))
     return True
@@ -205,7 +204,7 @@ def check_pnpm():
     problems = []
     shim = _shim_exe("pnpm")
     if not os.path.isfile(shim):
-        problems.append("缺少 dsh_host\\bin\\pnpm.cmd 垫片")
+        problems.append("缺少 DSH_HOME\\bin\\pnpm.cmd 垫片")
     elif not _is_ascii(shim):
         # 关键：含非 ASCII 的 .cmd 在 cmd.exe 里会被读坏，市场探针必失败
         problems.append("垫片正文含非 ASCII 路径（cmd 会解码失败）")
@@ -706,13 +705,6 @@ def _port_owner_cmdline(port):
 
 def check_ports():
     issues, notes = [], []
-    c6800 = _port_owner_cmdline(6800)
-    if not c6800:
-        notes.append("6800 未监听（兼容宿主默认停用）")
-    elif "host.mjs" in c6800.lower():
-        notes.append("旧兼容宿主仍在运行（默认已停用，可手动停）")
-    elif "dafeiyu" in c6800.lower():
-        issues.append("6800 被非兼容宿主进程占用")
     c6811 = _port_owner_cmdline(6811)
     if c6811 and "dfyweb" not in c6811.lower():
         issues.append("6811 被非 dfyweb 进程占用")
@@ -724,33 +716,30 @@ def check_ports():
         "id": "ports", "name": "端口归属",
         "ok": not issues, "fixable": False,
         "detail": detail,
-        "extra": {"p6800": bool(c6800), "p6811": bool(c6811),
+        "extra": {"p6811": bool(c6811),
                   "dsh_running": bool(c6811)},
     }
 
 
 def check_builtin():
-    """官方 DSH 入口与离线探测宿主是否齐全。
+    """官方 DSH 入口与运行时 node 是否齐全。
 
     现行 DSH 页面走 dsh_web 里的官方 @deepseek-ai/dsh CLI + dfyweb profile；
-    旧的 dsh_host/dfy-dsh/dist 已废弃，不再检查。host.mjs 仅保留作市场离线探测。
+    旧的 dsh_host/dfy-dsh/dist 兼容宿主已整体移除，不再检查或依赖。
     """
     cli = os.path.join(BASE, "dsh_web", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
     prof = os.path.join(DSH_HOME, "profiles", "dfyweb", "package.json")
-    host = os.path.join(BASE, "dsh_host", "host.mjs")
     missing = []
     if not os.path.isfile(cli):
         missing.append("dsh_web/@deepseek-ai/dsh CLI")
     if not os.path.isfile(prof):
         missing.append("profiles/dfyweb/package.json")
-    if not os.path.isfile(host):
-        missing.append("host.mjs（市场离线探测）")
     if not os.path.isfile(NODE):
         missing.append("node.exe")
     return {
-        "id": "builtin", "name": "DSH 入口与探测宿主",
+        "id": "builtin", "name": "DSH 入口与运行时",
         "ok": not missing, "fixable": False,
-        "detail": "官方 DSH 入口与离线探测宿主完整" if not missing
+        "detail": "官方 DSH 入口与运行时完整" if not missing
                   else "缺 %d 项: %s" % (len(missing), ", ".join(missing)),
         "extra": {"missing": missing},
     }

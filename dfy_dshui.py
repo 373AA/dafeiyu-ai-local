@@ -87,7 +87,7 @@ except Exception:
 # doctor 生成的 pnpm 垫片目录：必须前置到 PATH，否则 DSH 子进程会抓到
 # 别处的 pnpm（例如 12.x），主版本一漂 node_modules 就会被重写。
 # 这是给 DSH 的**外部环境**，不改 DSH 本身。
-SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
+SHIM_DIR = os.path.join(DSH_HOME, "bin")
 
 _lock = threading.Lock()
 _proc = None
@@ -483,10 +483,4 @@ def _sync_back():
     except Exception:
         return []
 
-    try:
-        import dfy_market as m
-        if hasattr(m, "sync_host_manifest"):
-            m.sync_host_manifest()
-    except Exception:
-        pass
     return added

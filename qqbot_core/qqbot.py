@@ -475,56 +475,12 @@ class Brain:
         self._img_lock = threading.Lock()
         self.mem = qq_memory
         self._mem_boot()
-        # DSH 插件转接口：插件往提示词里注入的内容（人设/记忆/心情/贴纸提示）
-        # 和它们注册的工具，都由 D:/大肥鱼AI/dsh_host 那个兼容宿主提供
+        # 旧兼容宿主 dsh_host 已整体移除：QQ 侧不再接 DSH 插件转接口。
         self.dsh = None
-        try:
-            import sys as _sys
-            if APP_ROOT not in _sys.path:
-                _sys.path.append(APP_ROOT)
-            import dfy_dsh as _dsh
-            self.dsh = _dsh
-            log("DSH 转接口：%s" % ("在线" if _dsh.online() else "离线（未启动）"))
-        except Exception as e:
-            log("DSH 转接口不可用：%r" % e, "WARN")
 
-    # -------- DSH 插件注入的内容 --------
+    # -------- DSH 插件注入的内容（兼容宿主已移除，固定返回空）--------
     def _dsh_text(self):
-        if not self.dsh:
-            return ""
-        try:
-            if not self.dsh.enabled():
-                return ""
-            parts = self.dsh.context_parts()
-            skip_persona = str(self.cfg.get("dsh_skip_persona", "1")).lower() in ("1", "true", "on")
-            max_chars = int(self.cfg.get("dsh_max_chars", 1500) or 1500)
-            # 插件注入的段落：跳过和自带人设重复的部分，其余按长度预算收进来
-            rows, used = [], 0
-            for p in parts:
-                name = str(p.get("name") or "")
-                body = str(p.get("text") or "").strip()
-                if not body:
-                    continue
-                if skip_persona and "persona" in name.lower():
-                    continue
-                if used + len(body) > max_chars:
-                    body = body[:max(0, max_chars - used)]
-                if not body:
-                    break
-                rows.append(body)
-                used += len(body)
-                if used >= max_chars:
-                    break
-            out = []
-            if rows:
-                out.append("【来自你的插件（人设/长期记忆，是你本来就有的东西）】\n" + "\n".join(rows))
-            line = self.dsh.mood_line()
-            if line:
-                out.append("【你此刻的状态】" + line)
-            return "\n".join(out)
-        except Exception as e:
-            log("读取 DSH 注入失败：%r" % e, "WARN")
-            return ""
+        return ""
 
     # -------- 记忆后台：到点写日记、每月衰减 --------
     def _mem_boot(self):

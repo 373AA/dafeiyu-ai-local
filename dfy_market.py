@@ -33,9 +33,9 @@ import dfy_paths as _paths
 # ---------------------------------------------------------------- 路径
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-HOST_DIR = os.path.normpath(os.environ.get("DFY_DSH_HOST") or os.path.join(_THIS_DIR, "dsh_host"))
 CACHE_DIR = os.path.join(os.environ.get("DFY_CACHE_DIR") or os.path.join(_THIS_DIR, "cache"), "dsh_market")
-STAGE_DIR = os.path.join(HOST_DIR, "pkgstage")
+# 暂存目录放缓存区（兼容宿主 dsh_host 已整体移除，不再借用它的 pkgstage）
+STAGE_DIR = os.path.join(CACHE_DIR, "pkgstage")
 # 部署根（数据目录的上一级）：skills / pnpm-store 这些同级目录都挂在这儿
 _DEPLOY_ROOT = os.path.dirname(_paths.data_dir())
 NODE_DIR = (os.environ.get("DFY_NODE_DIR") or r"D:\nodejs").strip()
@@ -136,14 +136,8 @@ SKILLS_HOME = (os.environ.get("DFY_SKILLS_DIR")
 # git / github 类条目必须走系统代理，直连 GitHub 基本没速度（见用户环境约定）
 GIT_PROXY = (os.environ.get("DFY_PROXY") or "http://127.0.0.1:7897").strip()
 
-# 兼容宿主真正用来决定"加载哪些插件"的名单。
-# 市场原先只写 profile/package.json + cordis.patch.yml，而 dsh_host/host.mjs
-# 读的是 host-plugins.json —— 这个文件没人维护，结果就是插件装进了
-# node_modules、profile 也记了账，但宿主启动时压根不看它，等于装了不生效。
-HOST_MANIFEST = os.path.join(HOST_DIR, "host-plugins.json")
-# 宿主解析插件时的第一优先级目录（自带/本地小包放这儿），第二优先级才是
-# profile 的 node_modules（见 host.mjs 的 PLUGIN_ROOTS）。
-HOST_PLUGIN_MODULES = os.path.join(HOST_DIR, "plugins", "node_modules")
+# 兼容宿主 dsh_host 与其 host-plugins.json 已移除；插件是否启用统一看
+# PROFILE 的 package.json: dsh.profile.bundles。
 
 CATALOG_URL = "https://awesome-dsh-plugin.com/plugins.json"
 # 默认走国内镜像；镜像没收录的小包（如 @slyr/dsh-grill-me）可用 DFY_NPM_REGISTRY 临时切官方源。
@@ -180,10 +174,6 @@ def _find_npm():
         return [node_exe, npm_js]
     # 4) 兜底：交给系统 PATH（可能失败，但保留原行为）
     return ["npm"]
-
-
-# 探测宿主用的 node（不走 npm，直接跑 host.mjs）
-HOST_ENTRY_MJS = os.path.join(HOST_DIR, "host.mjs")
 
 
 def _node_candidates():
@@ -457,76 +447,6 @@ def _patch_names():
     return names
 
 
-def host_manifest():
-    """读宿主的加载名单。宿主、市场和界面共用这一份，避免三处各说各话。"""
-    d = _read_json(HOST_MANIFEST, None)
-    if not isinstance(d, dict):
-        d = {}
-    lst = d.get("plugins")
-    if not isinstance(lst, list):
-        d["plugins"] = []
-    d.setdefault("entryOverrides", {})
-    return d
-
-
-def host_enable(name, on=True):
-    """把插件加入/移出宿主的加载名单 —— 这一步才真正决定它跑不跑。"""
-    name = (name or "").strip()
-    if not name:
-        return False
-    d = host_manifest()
-    lst = [x for x in (d.get("plugins") or []) if isinstance(x, str)]
-    if on:
-        if name not in lst:
-            lst.append(name)
-    else:
-        lst = [x for x in lst if x != name]
-        ov = d.get("entryOverrides") or {}
-        if isinstance(ov, dict):
-            ov.pop(name, None)
-    d["plugins"] = lst
-    try:
-        _write_json(HOST_MANIFEST, d)
-    except Exception as e:
-        log("写宿主名单失败：%r" % e, "WARN")
-        return False
-    log("宿主名单%s：%s" % ("加入" if on else "移除", name))
-    return (name in lst) if on else (name not in lst)
-
-
-def host_loaded(ttl=5):
-    """宿主自报的加载结果（ok / error），用来区分「名单里有但加载失败」和「压根没登记」。"""
-    now = time.time()
-    if now - _LIVE_CACHE["t"] < ttl:
-        return _LIVE_CACHE["d"]
-    d = {}
-    try:
-        import urllib.request as _u
-        with _u.urlopen("http://127.0.0.1:%d/health" % _host_port(), timeout=1.5) as r:
-            j = json.loads(r.read().decode("utf-8", "replace"))
-        p = j.get("plugins")
-        if isinstance(p, dict):
-            d = p
-    except Exception:
-        d = {}
-    _LIVE_CACHE["t"], _LIVE_CACHE["d"] = now, d
-    return d
-
-
-def _host_port():
-    port = 6800
-    try:
-        p = os.path.join(os.environ.get("APPDATA") or "", "大肥鱼AI", "settings.json")
-        with open(p, encoding="utf-8") as f:
-            port = int((json.load(f) or {}).get("dsh_host_port") or 6800)
-    except Exception:
-        pass
-    return port
-
-
-_LIVE_CACHE = {"t": 0.0, "d": {}}
-
-
 def _profile_bundles():
     """profile 的 dsh.profile.bundles —— S3 之后这是宿主加载名单的唯一真源。"""
     d = _read_json(PROFILE_PKG, {}) or {}
@@ -537,100 +457,33 @@ def _profile_bundles():
     return [x for x in b if isinstance(x, str) and x.strip()]
 
 
-def sync_host_manifest(enable_all=True):
-    """只做一致性校验，**不再写宿主名单**。
-
-    历史上它会往 host-plugins.json 里补插件，那时名单是唯一真源，没问题。
-    S3 之后 host.mjs 的 loadManifest 以 profile 的 dsh.profile.bundles 为准，
-    界面上的"禁用"只是把名字从 bundles 里删掉。如果这里还往 JSON 里塞，
-    就会出现「界面显示已禁用、宿主照旧加载」——显示与行为相反，比不加载更糟。
-
-    所以这里退回只读校验，返回值字段保持不变以兼容调用方：
-    - loaded        ：bundles 里、在盘上、没被 disabled 的（宿主真的会加载）
-    - disabledInUi  ：bundles 里但同时进了 disabled（矛盾态，宿主不加载，界面却还显示启用）
-    - missing       ：bundles 里但 node_modules 里没有（装完目录被删/搬进 .ignored）
-    - added         ：恒为空（不再写）
-    """
-    bundles = _profile_bundles()
-    manifest = host_manifest()
-    disabled = set(manifest.get("disabled") or []) if isinstance(manifest.get("disabled"), list) else set()
-
-    # host-plugins.json 的 plugins 只是镜像名单（真源是 bundles），但它同样会被
-    # host.mjs 读：pnpm 装/卸插件时会顺手删掉 package.json 里没声明的包，留下一个
-    # 空目录或整包消失，名单里那条就会在每次启动时报
-    # 「Cannot find module …/index.js」。这里把**两个解析根都没有 package.json**
-    # 的镜像条目清掉（实测 dsh-fish-memory 就死在这一条上）。
-    # 注意必须两处都看：插件大多落在 profile 的 node_modules，只有少数（hindsight）
-    # 落在 dsh_host/plugins/node_modules，只看前者会把 15 条正常插件全误删。
-    pruned = []
-    mirror = list(manifest.get("plugins") or [])
-    for name in mirror:
-        pj = None
-        for root in (HOST_PLUGIN_MODULES, PROFILE_MODULES):
-            p = os.path.join(root, *str(name).split("/"), "package.json")
-            if os.path.isfile(p):
-                pj = p
-                break
-        if not pj:
-            pruned.append(name)
-    if pruned:
-        mirror = [n for n in mirror if n not in pruned]
-        ov = dict(manifest.get("entryOverrides") or {})
-        for n in pruned:
-            ov.pop(n, None)
-        newm = dict(manifest)
-        newm["plugins"] = mirror
-        newm["entryOverrides"] = ov
-        try:
-            _write_json(HOST_MANIFEST, newm)
-        except Exception:
-            pass
-
-    loaded, off_in_ui, missing = [], [], []
-    for name in bundles:
-        if not name.startswith(("dsh", "@")):
-            continue
-        # @deepseek-ai/* 是框架自带 bundle（base / web-app / 实验特性），
-        # 不落在 profile 的 node_modules 里，也不算"业务插件"，不参与校验。
-        if name.startswith("@deepseek-ai/"):
-            continue
-        if not os.path.isdir(os.path.join(PROFILE_MODULES, *name.split("/"))):
-            missing.append(name)
-            continue
-        if name in disabled:
-            off_in_ui.append(name)
-            continue
-        loaded.append(name)
-
-    return {"ok": True, "added": [], "loaded": loaded, "disabledInUi": off_in_ui,
-            "missing": missing, "bundles": bundles,
-            "plugins": mirror, "pruned": pruned}
-
-
 def installed():
-    """已装插件：以 profile 的 package.json 为准（DSH 也看这个）。"""
+    """已装插件：以 profile 的 package.json 为准（DSH 也看这个）。
+
+    兼容宿主已移除：enabled / host_enabled / loaded 现在反映 profile 的
+    dsh.profile.bundles 声明与磁盘存在性，不代表 6800 常驻进程的实时加载结果。
+    """
     deps = _profile_deps()
     patch = _patch_names()
-    host = set(host_manifest().get("plugins") or [])
-    live = host_loaded()
+    bundles = set(_profile_bundles())
     out = {}
     for name, spec in deps.items():
         if not name.startswith(("dsh", "@")):
             continue
         path = os.path.join(PROFILE_MODULES, *name.split("/"))
         meta = _read_json(os.path.join(path, "package.json"), {}) or {}
-        st = live.get(name) or {}
+        present = os.path.isdir(path)
+        declared = name in bundles
         out[name] = {
             "name": name,
             "version": meta.get("version") or "",
             "spec": spec,
-            "present": os.path.isdir(path),
-            "enabled": name in patch,
+            "present": present,
+            "enabled": (name in patch) or declared,
             "patch_id": patch.get(name, ""),
-            # 这三个字段是这次补的：装完到底有没有真被宿主加载起来
-            "host_enabled": name in host,
-            "loaded": bool(st.get("ok")),
-            "load_error": (st.get("error") or "")[:300] if st else "",
+            "host_enabled": declared,
+            "loaded": bool(present and declared),
+            "load_error": "",
             "description": (meta.get("description") or "")[:200],
         }
 
@@ -1316,53 +1169,34 @@ def _remove_stage_pkg(name):
 
 
 def probe_plugin(main_name):
-    """在独立临时宿主里把插件真加载一次，不碰真实 profile。
+    """静态校验一个插件包是否完整（不再拉起 dsh_host/host.mjs 临时宿主）。
 
-    这是市场安装前的自测：以前装完不检查，要等重启真实宿主才发现
-    （比如 dsh-ops 的 inject 依赖）。现在让一个临时 host 只加载它，
-    结果写进 JSON 文件，进程退出后读回来判定。
+    市场主路径是官方 DSH CLI（自带 dsh.bundle/依赖校验）；仅在最后的 npm 暂存
+    回退里用本函数检查 package.json、入口文件是否基本齐全，不声称做过运行时加载。
     """
-    import tempfile
-    import subprocess as _sp
     if not main_name:
-        return {"ok": False, "error": "没有插件名，无法探测"}
-    fd, result_path = tempfile.mkstemp(suffix=".json", prefix="dfyprobe_", dir=CACHE_DIR)
-    os.close(fd)
-    env = dict(os.environ)
-    try:
-        import api_base
-        env["DFY_OLLAMA"] = api_base.base()
-    except Exception:
-        pass
-    env.update({
-        "DFY_PROBE": "1",
-        "DFY_PROBE_PLUGIN": main_name,
-        "DFY_PROBE_ROOT": os.path.join(STAGE_DIR, "node_modules"),
-        "DFY_PROBE_RESULT": result_path,
-    })
-    try:
-        r = _sp.run([_find_node(), HOST_ENTRY_MJS], env=env,
-                    capture_output=True, text=True, timeout=60,
-                    cwd=HOST_DIR, encoding="utf-8", errors="replace")
-    except Exception as e:
-        try:
-            os.remove(result_path)
-        except Exception:
-            pass
-        return {"ok": False, "error": "探测进程没跑起来：%s" % e}
-    d = _read_json(result_path, None)
-    try:
-        os.remove(result_path)
-    except Exception:
-        pass
-    if not isinstance(d, dict):
-        tail = ((r.stderr or "") + (r.stdout or "")).strip().splitlines()
-        return {"ok": False, "error": "探测没有返回结果（退出码 %d）：%s"
-                % (r.returncode, tail[-1] if tail else "未知")}
-    if not d.get("ok"):
+        return {"ok": False, "error": "没有插件名，无法校验"}
+    pkg_dir = None
+    for root in (os.path.join(STAGE_DIR, "node_modules"), PROFILE_MODULES):
+        cand = os.path.join(root, *main_name.split("/"))
+        if os.path.isfile(os.path.join(cand, "package.json")):
+            pkg_dir = cand
+            break
+    if not pkg_dir:
         return {"ok": False, "incompatible": True,
-                "error": (d.get("error") or "插件加载失败").splitlines()[0][:200]}
-    return {"ok": True, "main": d.get("main") or ""}
+                "error": "找不到包目录或 package.json：%s" % main_name}
+    meta = _read_json(os.path.join(pkg_dir, "package.json"), {}) or {}
+    if not meta.get("name"):
+        return {"ok": False, "incompatible": True, "error": "package.json 缺少 name 字段"}
+    main = meta.get("main") or ""
+    if main:
+        entry = os.path.join(pkg_dir, main)
+        candidates = [entry, entry + ".js", entry + ".cjs", entry + ".mjs",
+                      os.path.join(entry, "index.js")]
+        if not any(os.path.isfile(x) for x in candidates):
+            return {"ok": False, "incompatible": True,
+                    "error": "入口文件不存在：%s" % main}
+    return {"ok": True, "main": main or "index.js", "static": True}
 
 
 # ---------------------------------------------------------------- 内置引擎
@@ -1480,12 +1314,12 @@ def _install_via_engine(cli, spec, name_hint=""):
     is_js = cli.lower().endswith((".js", ".mjs", ".cjs"))
     node = _find_node() if is_js else ""
     # 官方 CLI 的 `plugin` 子命令会去 PATH 找 `pnpm`；运行时目录没有 pnpm.cmd，
-    # 需要先用 doctor 的垫片生成（直指 v2 runtime 的 node + pnpm.cjs）。
-    shim_dir = os.path.join(_THIS_DIR, "dsh_host", "bin")
+    # 需要先用 doctor 的垫片生成（直指 v2 runtime 的 node + pnpm.cjs），落在 DSH_HOME\bin。
+    shim_dir = os.path.join(DSH_HOME, "bin")
     if is_js and not os.path.isfile(os.path.join(shim_dir, "pnpm.cmd")):
         try:
             import dfy_dsh_doctor as _d
-            _d._write_shims()
+            _d._write_shims(shim_dir)
         except Exception as _e:
             log("生成 pnpm 垫片失败（继续尝试已有 PATH）：%r" % _e, "WARN")
     prepend = [shim_dir]
@@ -1837,34 +1671,16 @@ def install(spec, name_hint=""):
             except Exception as _e:
                 log("装后回收内置包失败（不致命）：%r" % _e, "WARN")
             patched = _register_patch(name)
-            # 兼容宿主（轻量常驻层）也要记账，否则重启后不加载
-            host_on = host_enable(name, True)
             r["patch"] = patched
-            r["host_enabled"] = host_on
+            # 兼容宿主已移除：启用状态看 profile 的 dsh.profile.bundles（官方 CLI 会写入）
+            r["host_enabled"] = name in set(_profile_bundles())
             r["need_restart"] = True
+            r["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
             # 同步到 web / dfyweb，DSH 原生 web 页面才看得到、加载得到
             try:
                 r["mirrored"] = _mirror_to_profiles(name, version, spec)
             except Exception as _e3:
                 log("镜像到其它 profile 失败（不致命）：%r" % _e3, "WARN")
-            # 宿主是长驻进程：名单改了不重启就等于没装。装完顺手重启一次，
-            # 用户切回对话时已经生效；重启失败不致命，交给前端提示手动重开。
-            try:
-                import dfy_dsh
-                if dfy_dsh.ping():
-                    t1 = time.time()
-                    dfy_dsh.restart_host()
-                    st = dfy_dsh.status()
-                    r["host_restarted"] = True
-                    r["host_restart_seconds"] = round(time.time() - t1, 1)
-                    r["host_loaded_count"] = sum(
-                        1 for v in (st.get("plugins") or {}).values() if v)
-                    r["host_errors"] = dict(st.get("plugin_errors") or {})
-                    r["need_restart"] = False
-                    log("装后已重启宿主：%d 个插件在线，错误 %d 个"
-                        % (r["host_loaded_count"], len(r["host_errors"])))
-            except Exception as _e2:
-                log("装后重启宿主失败（不致命，可手动重启）：%r" % _e2, "WARN")
             return r
         log("引擎安装未成功，回退 tarball 直落：%s" % str(r.get("error"))[:200], "WARN")
 
@@ -1931,26 +1747,28 @@ def install(spec, name_hint=""):
     meta = _read_json(os.path.join(stage_modules, *main_name.split("/"), "package.json"), {}) or {}
     version = meta.get("version") or ""
 
-    # 安装前自测：临时宿主只加载这一个，过了才允许进真实 profile。
-    # 不通过就清理 stage 并中止，真实名单和真实 profile 一个字都不会写。
+    # 安装前静态校验：已不再拉起兼容宿主；只查包结构，不通过就清理 stage 并中止。
     probe = probe_plugin(main_name)
     if not probe.get("ok"):
         try:
             _remove_stage_pkg(main_name)
         except Exception:
             pass
-        log("安装被自测拦下 %s：%s" % (main_name, probe.get("error")), "WARN")
+        log("安装被静态校验拦下 %s：%s" % (main_name, probe.get("error")), "WARN")
         return {"ok": False, "incompatible": bool(probe.get("incompatible")),
                 "name": main_name, "spec": spec,
-                "error": "插件没通过加载自测：" + probe.get("error", "")}
+                "error": "插件没通过静态校验：" + probe.get("error", "")}
 
     link_names = added | {main_name}
     linked, skipped, failed = _link_into_profile(stage_modules, link_names)
     _write_profile_dep(main_name, version, spec)
     patched = _register_patch(main_name)
-    # 关键一步：写进宿主的加载名单，否则 node_modules 里有、profile 也记了账，
-    # 但 dsh_host 启动时不会加载它，等于白装。
-    host_on = host_enable(main_name, True)
+    # 兼容宿主已移除：bundle 插件必须写进 profile 的 dsh.profile.bundles 才会被 DSH 加载
+    try:
+        _add_bundle(main_name)
+    except Exception as _e_b:
+        log("写 profile bundles 失败（不致命）：%r" % _e_b, "WARN")
+    host_on = main_name in set(_profile_bundles())
 
     log("安装完成 %s v%s（挂载 %d，跳过 %d，%.1fs）"
         % (main_name, version, len(linked), len(skipped), time.time() - t0))
@@ -2045,8 +1863,6 @@ def uninstall(name):
     except Exception:
         pass
 
-    # 从宿主加载名单里摘掉，否则重启后它会继续加载一个已经被删的目录
-    host_enable(name, False)
     try:
         _unmirror_from_profiles(name)
     except Exception as _e3:
@@ -2101,7 +1917,7 @@ def _open_window_legacy():
     exe = os.path.join(os.path.dirname(sys.executable), "python.exe")
     if not os.path.isfile(exe):
         exe = sys.executable
-    ui = os.path.join(HOST_DIR, "..", "dfy_market_ui.py")
+    ui = os.path.join(_THIS_DIR, "dfy_market_ui.py")
     ui = os.path.normpath(ui)
     if not os.path.isfile(ui):
         return {"ok": False, "error": "找不到市场窗口脚本：%s" % ui}
@@ -2250,7 +2066,7 @@ if __name__ == "__main__":
             r = install(_args[1])
             print(json.dumps({k: r.get(k) for k in
                               ("ok", "name", "version", "restart", "need_restart",
-                               "host_restarted", "skills", "error", "note") if k in r},
+                               "skills", "error", "note") if k in r},
                              ensure_ascii=False, indent=1))
         elif _cmd == "--uninstall":
             if len(_args) < 2:

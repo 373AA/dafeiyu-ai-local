@@ -159,36 +159,12 @@ chk("文档含多标签小节", "7.4.3 多标签" in doc, True)
 chk("文档不再把键盘列为未做", "键盘输入、拖拽选中、右键菜单、hover 预判、多标签切换仍在抽屉外" not in doc, True)
 chk("文档已删掉“只读不转发”旧结论", "只读，不转发点击/键盘" not in doc, True)
 
-# §7.4.3：插件注册表要有 pointer / tabs，宿主要有 tabs 路由与 pointer/tab 两种 kind
-_plug = os.path.join(SRC, "dsh_web", "dshhome", "profiles", "dfyheadless", "node_modules",
-                     "dsh-browser-use-automation", "src")
-_tools_js = open(os.path.join(_plug, "tools.js"), encoding="utf-8").read()
-_pa_js = open(os.path.join(_plug, "page-actions.js"), encoding="utf-8").read()
-_host_js = open(os.path.join(SRC, "dsh_host", "host.mjs"), encoding="utf-8").read()
-chk("插件注册 browser_use_pointer", "browser_use_pointer" in _tools_js, True)
-chk("page-actions 有 pointerAction", "pointerAction" in _pa_js, True)
-chk("宿主有 /browser/tabs 路由", "'/browser/tabs'" in _host_js, True)
-chk("宿主 input 认 pointer/tab", ("kind === 'pointer'" in _host_js) and ("kind === 'tab'" in _host_js), True)
-chk("宿主帧头带 X-Page-Viewport", "X-Page-Viewport" in _host_js, True)
-chk("宿主 text/key 支持焦点回填", "body.at" in _host_js, True)
-_prev = open(os.path.join(SRC, "..", "..", "web", "public", "browser-preview.js"), encoding="utf-8").read() \
-    if os.path.exists(os.path.join(SRC, "..", "..", "web", "public", "browser-preview.js")) else ""
-chk("前端有标签胶囊与侧输入条", ("tabChips" in _prev) and ("textBar" in _prev or "toggleTextBar" in _prev), True)
-
-# §7.3 宿主工具按需挂载：baseline → 命中挂 27 个（viewport / click_at / pointer）→ 下一轮摘回
-try:
-    dfy_tools.apply_turn_gate("今天几号")
-    n0 = len(dfy_tools.schemas())
-    r1 = dfy_tools.apply_turn_gate("用浏览器打开 example.com 看看")
-    n1 = len(dfy_tools.schemas())
-    dfy_tools.apply_turn_gate("今天几号")
-    n2 = len(dfy_tools.schemas())
-    chk("宿主工具 baseline", n0, 10)
-    chk("浏览器轮挂载数", r1.get("mounted"), 27)
-    chk("挂载后工具数", n1, n0 + 27)
-    chk("下一轮自动摘除", n2, n0)
-except Exception as _e:
-    chk("宿主工具按需挂载", "err:%r" % (_e,), "ok")
+# §7.4.3：旧 dsh_host 兼容宿主与浏览器预览已整体移除，不再做宿主侧断言
+chk("旧兼容宿主 host.mjs 已移除", not os.path.exists(os.path.join(SRC, "dsh_host", "host.mjs")), True)
+chk("旧浏览器预览脚本已移除",
+    not os.path.exists(os.path.join(SRC, "..", "..", "web", "public", "browser-preview.js")), True)
+# §7.3：宿主按需挂载接口已随兼容宿主移除
+chk("旧宿主工具挂载接口已移除", not hasattr(dfy_tools, "apply_turn_gate"), True)
 
 print(f"{'检查项':<30}{'实测':>12}{'文档/预期':>12}  结果")
 for n, g, w, r in rows:
