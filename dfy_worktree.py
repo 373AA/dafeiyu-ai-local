@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """阶段 4 可选增强：git worktree 工具 + 多文件 apply_patch。
 
-默认关闭，只有显式开关 `DFY_WORK_MODE=1`（或 `DFY_DSH_WORK_MODE=1`）时才由
-dfy_tools 暴露给模型；普通对话的工具清单里不会出现。纯标准库。
+场景自动开关：普通聊天默认不暴露；agent_run/agent_send 每轮按用户任务判定为编码/改文件
+场景时临时开启（scene_scope），非编码轮次自动关闭。仍可用显式环境变量覆盖：
+`DFY_WORK_MODE=1`（或 DFY_DSH_WORK_MODE=1）强制开；`DFY_WORK_MODE=0` 强制关。纯标准库。
 
 工具：
   worktree_util(action=create|list|remove, repo=..., name=..., branch=..., path=...)
@@ -19,19 +20,144 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 
 _TRUTHY = ("1", "true", "yes", "on")
+_FALSY = ("0", "false", "no", "off")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$")
 _BRANCH_BAD = re.compile(r"(\.\.|[\s~^:?*\[\\]|@\{|^-|/$|\.lock$|//)")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_SCENE = threading.local()
+
+# 场景自动开关：只在“编码/改文件”任务轮次把两个工具临时并入工具清单；
+# 普通聊天、问答、生活/工程咨询等场景保持关闭。显式环境变量优先级最高。
+_STRONG_RE = re.compile(
+    r"(worktree|apply_patch|工作树|打补丁|统一\s*diff|代码补丁|"
+    r"git\s*(commit|push|pull|branch|checkout|merge|rebase|status|diff|worktree)|"
+    r"提交代码|开分支|新建分支|重构|改代码|修改代码|修代码|修复\s*bug|改\s*bug|"
+    r"写代码|写个?脚本|改脚本|编程|开发|"
+    r"实现.{0,12}(功能|模块|接口|函数|组件)|加.{0,6}功能|"
+    r"新增.{0,8}(文件|函数|接口|模块|功能|脚本))", re.I)
+_EDIT_RE = re.compile(
+    r"(修改|改动|改一下|改成|改正|修复|修一下|重构|重写|实现|新增|添加|删除|删掉|"
+    r"重命名|替换|调整|优化|生成|创建|新建|写入|编辑|更新|整理|"
+    r"打补丁|回滚|revert|合并|merge|\b改\b|\b写\b|编写|加上|补上)", re.I)
+_CODE_RE = re.compile(
+    r"(代码|源码|文件|脚本|函数|方法|模块|接口|组件|配置|"
+    r"\.(py|ts|tsx|js|jsx|json|ya?ml|md|ps1|cs|html|css|toml|ini)\b|"
+    r"python|typescript|javascript|powershell|测试|自检|单元测试|bug|报错|编译|构建|依赖|仓库|repo|git)", re.I)
+_CONT_RE = re.compile(r"^[\s，,。.、!！?？~～]*(继续|好|好的|可以|行|嗯|对|往下|接着|下一步|开始|干吧|做吧|执行)[\s，,。.、!！?？~～]*$")
+
+
+def _explicit_switch():
+    """显式开关：True/False，未设置返回 None（大小写不敏感，DFY_WORK_MODE 优先）。"""
+    for k in ("DFY_WORK_MODE", "DFY_DSH_WORK_MODE"):
+        v = str(os.environ.get(k, "") or "").strip().lower()
+        if v in _TRUTHY:
+            return True
+        if v in _FALSY:
+            return False
+    return None
 
 
 def enabled():
-    for k in ("DFY_WORK_MODE", "DFY_DSH_WORK_MODE"):
-        if str(os.environ.get(k, "")).strip().lower() in _TRUTHY:
-            return True
-    return False
+    """是否向模型暴露 worktree_util / apply_patch。
+
+    优先级：显式环境变量（DFY_WORK_MODE / DFY_DSH_WORK_MODE，可 1/0）>
+    当前线程场景（detect_scene 的 coding 判定；由 agent_run/agent_send 每轮设置）> 关闭。
+    """
+    ex = _explicit_switch()
+    if ex is not None:
+        return ex
+    return bool(get_scene().get("active"))
+
+
+def _msg_text(m):
+    if not isinstance(m, dict):
+        return ""
+    c = m.get("content")
+    if isinstance(c, list):
+        c = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict))
+    return str(c or "")
+
+
+def detect_scene(messages, opts=None):
+    """根据本轮消息/显式 opts 判定是否属于编码场景，返回 {active, scene, reason, source}。"""
+    ex = _explicit_switch()
+    if isinstance(opts, dict):
+        sc = opts.get("scene", opts.get("work_scene", opts.get("mode")))
+        if sc is None and opts.get("work_mode") is True:
+            sc = "coding"
+        if isinstance(sc, str) and sc.strip():
+            s = sc.strip().lower()
+            if s in ("coding", "code", "dev", "work", "worktree", "agent", "code_task"):
+                return {"active": True, "scene": "coding", "reason": "opts.scene=%s" % s, "source": "opts"}
+            if s in ("chat", "daily", "life", "qa", "none", "off"):
+                return {"active": False, "scene": "chat", "reason": "opts.scene=%s" % s, "source": "opts"}
+    if ex is not None:
+        return {"active": bool(ex), "scene": "coding" if ex else "chat",
+                "reason": "env 显式开关", "source": "env"}
+
+    users = []
+    if isinstance(messages, list):
+        for m in reversed(messages):
+            if isinstance(m, dict) and m.get("role") == "user":
+                t = _msg_text(m).strip()
+                if t:
+                    users.append(t)
+                if len(users) >= 4:
+                    break
+    if not users:
+        return {"active": False, "scene": "other", "reason": "无用户消息", "source": "auto"}
+    primary = users[0]
+    text = primary
+    # 短追问（“继续/好/可以”）沿用最近几轮用户消息的场景
+    if len(primary) <= 16 and _CONT_RE.match(primary) and len(users) > 1:
+        text = "\n".join(users[1:4])
+    m1 = _STRONG_RE.search(text)
+    if m1:
+        return {"active": True, "scene": "coding", "reason": "命中：" + m1.group(0)[:24], "source": "auto"}
+    m2 = _EDIT_RE.search(text)
+    m3 = _CODE_RE.search(text)
+    if m2 and m3:
+        return {"active": True, "scene": "coding",
+                "reason": "编码动作：%s + %s" % (m2.group(0)[:12], m3.group(0)[:12]), "source": "auto"}
+    return {"active": False, "scene": "chat", "reason": "非编码场景", "source": "auto"}
+
+
+def get_scene():
+    """当前线程场景状态（给诊断/提示词用）。"""
+    v = getattr(_SCENE, "value", None)
+    if isinstance(v, dict):
+        return dict(v)
+    return {"active": False, "scene": "other", "reason": "未进入任务场景", "source": "default"}
+
+
+class scene_scope(object):
+    """线程内临时设置场景；退出时恢复进入前的值（不污染其他请求/线程）。"""
+
+    def __init__(self, scene):
+        self.scene = dict(scene) if isinstance(scene, dict) else {
+            "active": bool(scene), "scene": "coding" if scene else "chat", "source": "manual"}
+        self._had = False
+        self._prev = None
+
+    def __enter__(self):
+        self._had = hasattr(_SCENE, "value")
+        self._prev = getattr(_SCENE, "value", None)
+        _SCENE.value = self.scene
+        return self.scene
+
+    def __exit__(self, *exc):
+        if self._had:
+            _SCENE.value = self._prev
+        else:
+            try:
+                delattr(_SCENE, "value")
+            except Exception:
+                pass
+        return False
 
 
 def default_base():
@@ -485,8 +611,10 @@ def context_hint():
     """开启时给 system 补的一小段说明；关闭返回空串。"""
     if not enabled():
         return ""
+    st = get_scene()
+    why = st.get("reason") or ("显式开关" if _explicit_switch() is not None else "场景自动")
     return (
-        "[工作模式工具 · 已开启]\n"
+        "[工作模式工具 · 本轮已开启（%s）]\n"
         "本轮可用 worktree_util 与 apply_patch。改代码前优先用 worktree_util(create) 开独立副本，"
-        "再在其路径下用 apply_patch 提交统一 diff；默认工作目录：%s。" % default_base()
+        "再在其路径下用 apply_patch 提交统一 diff；默认工作目录：%s。" % (why, default_base())
     )

@@ -281,7 +281,7 @@ TOOLS = [
 ]
 
 def _work_tools():
-    """阶段 4 可选工具（worktree_util / apply_patch）：默认关，DFY_WORK_MODE=1 才并入。"""
+    """阶段 4 可选工具（worktree_util / apply_patch）：按当前场景自动开/关（编码场景开），环境变量可强制覆盖。"""
     try:
         import dfy_worktree
         if dfy_worktree.enabled():
@@ -1138,7 +1138,7 @@ def default_impls():
         # dsh_task 只有宿主能真跑（要起 DSH 内核），这里只给个明确提示
         "dsh_task": lambda a: {"ok": False,
                                "error": "dsh_task 需要由主程序执行（宿主没注入实现）"},
-        # 阶段 4 可选工具：只有 DFY_WORK_MODE=1 时才会出现在 by_name/schemas 里
+        # 阶段 4 可选工具：编码场景自动并入（scene_scope 设置），显式 DFY_WORK_MODE=1 可强制开启
         "worktree_util": lambda a: _impl_worktree_util(a),
         "apply_patch": lambda a: _impl_apply_patch(a),
     }

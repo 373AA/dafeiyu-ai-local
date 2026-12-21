@@ -3,6 +3,7 @@
 
 主程序保留同名兼容导入；运行期注入 UI_PUSH 与 SHOT_FOR_MODEL。
 """
+import contextlib
 import json
 import os
 import threading
@@ -153,7 +154,24 @@ def _agent_budget():
 
 
 
+def _scene_of(messages, opts=None):
+    """按本轮场景临时开关 worktree_util/apply_patch（线程内生效，退出自动恢复）。"""
+    try:
+        import dfy_worktree as _wt
+        return _wt.scene_scope(_wt.detect_scene(messages, opts=opts))
+    except Exception:
+        return contextlib.nullcontext()
+
+
 def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
+              nested=False, cancel=None, tool_names=None):
+    with _scene_of(messages, {"nested": bool(nested)}):
+        return _agent_run_impl(messages, model=model, max_steps=max_steps, auto=auto,
+                               allow=allow, nested=nested, cancel=cancel,
+                               tool_names=tool_names)
+
+
+def _agent_run_impl(messages, model=None, max_steps=4, auto=False, allow=None,
               nested=False, cancel=None, tool_names=None):
     """后端跑一轮带工具的对话。
 
@@ -224,6 +242,12 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
 
 
 def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=None):
+    with _scene_of(messages, opts=opts):
+        return _agent_send_impl(messages, model=model, max_steps=max_steps, auto=auto,
+                                allow=allow, opts=opts)
+
+
+def _agent_send_impl(messages, model=None, max_steps=4, auto=False, allow=None, opts=None):
     """流式版 agent：边生成边把字推给界面，工具照样在 Python 侧执行。
 
     界面只要挂一个 window.__dfyOnAgent(kind, data) 就能收到全部事件：

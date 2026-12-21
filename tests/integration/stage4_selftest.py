@@ -285,6 +285,41 @@ chk("主程序 _agent_impls 条件注入 worktree/apply_patch",
 chk("dfy_tools 通过 _work_tools 接入可选工具",
     "def _work_tools(" in read_text(os.path.join(SRC, "dfy_tools.py")))
 
+# ---------------------------------------------------------------- F. 场景自动开关
+os.environ.pop("DFY_WORK_MODE", None)
+os.environ.pop("DFY_DSH_WORK_MODE", None)
+chk("场景缺省：无场景无 env 关闭", WT.enabled() is False)
+chk("场景识别：普通聊天不开", WT.detect_scene([{"role": "user", "content": "今天天气怎么样"}]).get("active") is False)
+chk("场景识别：纯代码问答不开",
+    WT.detect_scene([{"role": "user", "content": "这段代码是什么意思，解释一下"}]).get("active") is False)
+sc_code = WT.detect_scene([{"role": "user", "content": "帮我修改代码，修复这个 bug 并提交"}])
+chk("场景识别：改代码/修 bug -> coding", sc_code.get("active") is True and sc_code.get("scene") == "coding", sc_code)
+sc_cont = WT.detect_scene([{"role": "user", "content": "帮我重构 dfy_worktree.py 代码"},
+                           {"role": "assistant", "content": "好"},
+                           {"role": "user", "content": "继续"}])
+chk("场景识别：短追问沿用上一轮编码场景", sc_cont.get("active") is True, sc_cont)
+chk("场景识别：opts.scene 可显式覆盖",
+    WT.detect_scene([{"role": "user", "content": "改代码"}], {"scene": "chat"}).get("active") is False
+    and WT.detect_scene([{"role": "user", "content": "你好"}], {"scene": "coding"}).get("active") is True)
+with WT.scene_scope(sc_code):
+    names_sc = [(t.get("function") or {}).get("name") for t in T.schemas()]
+    chk("编码场景内自动暴露两个工具", WT.enabled() is True
+        and "worktree_util" in names_sc and "apply_patch" in names_sc, names_sc)
+    chk("编码场景提示词带开启原因", "本轮已开启" in WT.context_hint())
+    chk("agent_api._agent_impls 场景内注入执行器",
+        "worktree_util" in __import__("dfy_agent_api")._agent_impls())
+    os.environ["DFY_WORK_MODE"] = "0"
+    chk("显式 DFY_WORK_MODE=0 可强制关", WT.enabled() is False)
+    os.environ.pop("DFY_WORK_MODE", None)
+names_sc2 = [(t.get("function") or {}).get("name") for t in T.schemas()]
+chk("退出场景后自动关闭", WT.enabled() is False
+    and "worktree_util" not in names_sc2 and "apply_patch" not in names_sc2, names_sc2)
+os.environ["DFY_WORK_MODE"] = "1"
+chk("显式 DFY_WORK_MODE=1 仍可强制开", WT.enabled() is True)
+os.environ.pop("DFY_WORK_MODE", None)
+chk("agent_api 两个入口都套 _scene_of",
+    read_text(os.path.join(SRC, "dfy_agent_api.py")).count("with _scene_of(messages") >= 2)
+
 passed = sum(1 for _, ok in checks if ok)
 print("\nSTAGE4_SELFTEST %d/%d" % (passed, len(checks)))
 shutil.rmtree(TMP, ignore_errors=True)
