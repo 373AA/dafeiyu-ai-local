@@ -1420,7 +1420,16 @@ def extract_url(url):
         if not url.startswith("http"):
             url = "https://" + url
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as r:
+        # Windows 系统证书库可能缺部分公共根证书（实测 example.com 报 unable to get
+        # local issuer certificate）；统一用 certifi 的 CA 包，缺失时退回系统默认。
+        _ssl_ctx = None
+        try:
+            import ssl as _ssl
+            import certifi as _certifi
+            _ssl_ctx = _ssl.create_default_context(cafile=_certifi.where())
+        except Exception:
+            _ssl_ctx = None
+        with urllib.request.urlopen(req, timeout=15, context=_ssl_ctx) as r:
             html = r.read().decode("utf-8", errors="ignore")
         # Remove scripts, styles, tags
         html = re.sub(r'<script[^>]*>[\s\S]*?</script>', '', html, flags=re.I)
