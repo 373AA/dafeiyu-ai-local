@@ -50,17 +50,24 @@ export function runFailText(r: any): string {
 }
 
 export function qrFailHtml(r: any, esc: (s: any) => string): string {
-  return '<div class="pg-note">拿不到二维码：' + esc((r && (r.__err || r.error)) || '未知') + '</div>';
+  return (
+    '<div class="pg-note">拿不到二维码：' +
+    esc((r && (r.__err || r.error)) || '未知') +
+    '</div><div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBLogin()">重试 / 刷新二维码</button></div>'
+  );
 }
 
-/** 拿到图的那一段：图不转义（老代码也没转），其余是固定文案 */
+/** 拿到图的那一段：图不转义（老代码也没转），其余是固定文案；可随时点「刷新二维码」 */
 export function qrOkHtml(r: any): string {
   return (
     '<img src="' +
     r.qrcode_image +
     '" style="width:180px;border-radius:10px;background:#fff">' +
-    '<div class="pg-note" style="margin-top:6px">用 B 站 App 扫码，扫完会自动检查</div>' +
-    '<div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBCheck()">我扫完了</button></div>' +
+    '<div class="pg-note" style="margin-top:6px">用 B 站 App 扫码，扫完会自动检查（180 秒有效，过期点刷新）</div>' +
+    '<div class="pg-row" style="justify-content:center">' +
+    '<button class="opt" onclick="hubBCheck()">我扫完了</button>' +
+    '<button class="opt" onclick="hubBLogin()">刷新二维码</button>' +
+    '</div>' +
     '<div class="pg-note" id="bQmsg" style="margin-top:4px"></div>'
   );
 }
@@ -76,9 +83,9 @@ export type CheckPlan = { kind: 'done' | 'timeout' | 'tooMany' | 'wait'; text: s
 export function checkPlan(r: any, count: number): CheckPlan {
   const st = (r && (r.status || '')) || '';
   if (st === 'done') return { kind: 'done', text: '✅ 登录成功', count: 0 };
-  if (st === 'timeout') return { kind: 'timeout', text: '二维码过期了，重新点扫码登录', count: 0 };
+  if (st === 'timeout') return { kind: 'timeout', text: '二维码过期了，点「刷新二维码」重新生成', count: 0 };
   const n = count + 1;
-  if (n > 60) return { kind: 'tooMany', text: '等太久了，重开一次二维码', count: 0 };
+  if (n > 60) return { kind: 'tooMany', text: '等太久了，点「刷新二维码」重来一次', count: 0 };
   return { kind: 'wait', text: '还没确认（第 ' + n + ' 次检查）', count: n };
 }
 

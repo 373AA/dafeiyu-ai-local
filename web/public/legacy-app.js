@@ -4995,7 +4995,7 @@ _hubViews.bili_pond={
     if(s.running)hubBWatch();
   }
 };
-let _bTimer=null,_bKind='report',_bQr=0;
+let _bTimer=null,_bKind='report',_bQr=0,_bQrGen=0,_bPollTimer=null;
 function hubBWatch(){
   clearInterval(_bTimer);pgShow('bProg',true);
   const M=window.__dfyHubBiliAct, useM=!!(M&&!M.legacyOn());
@@ -5030,33 +5030,41 @@ async function hubBRun(){
 async function hubBLogin(){
   const box=document.getElementById('bQr');
   const M=window.__dfyHubBiliAct, useM=!!(M&&!M.legacyOn());
-  if(box){box.style.display='block';box.innerHTML='<div class="pg-note">正在向 B 站要二维码…（约 10 秒）</div>'}
+  const gen=++_bQrGen;
+  _bQr=0;
+  if(_bPollTimer){clearTimeout(_bPollTimer);_bPollTimer=null}
+  if(box){box.style.display='block';box.innerHTML='<div class="pg-note">正在向 B 站要新二维码…（约 10 秒）</div>'}
   const r=await pgCall('bili_login_qr');
+  if(gen!==_bQrGen)return;
   if(!r||r.__err||r.ok===false){
-    if(box)box.innerHTML=useM?M.qrFailHtml(r,pgEsc):('<div class="pg-note">拿不到二维码：'+pgEsc((r&&(r.__err||r.error))||'未知')+'</div>');
+    if(box)box.innerHTML=useM?M.qrFailHtml(r,pgEsc):('<div class="pg-note">拿不到二维码：'+pgEsc((r&&(r.__err||r.error))||'未知')+'</div><div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBLogin()">重试 / 刷新二维码</button></div>');
     return;
   }
   if(r.qrcode_image){
     box.innerHTML=useM?M.qrOkHtml(r)
       :('<img src="'+r.qrcode_image+'" style="width:180px;border-radius:10px;background:#fff">'
-      +'<div class="pg-note" style="margin-top:6px">用 B 站 App 扫码，扫完会自动检查</div>'
-      +'<div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBCheck()">我扫完了</button></div>'
+      +'<div class="pg-note" style="margin-top:6px">用 B 站 App 扫码，扫完会自动检查（180 秒有效，过期点刷新）</div>'
+      +'<div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBCheck()">我扫完了</button><button class="opt" onclick="hubBLogin()">刷新二维码</button></div>'
       +'<div class="pg-note" id="bQmsg" style="margin-top:4px"></div>');
-    setTimeout(hubBCheck,16000);
+    _bPollTimer=setTimeout(function(){hubBCheck(gen)},16000);
   }else{
     box.innerHTML=useM?M.qrNoImgHtml(r,pgEsc)
-      :('<div class="pg-note">没拿到二维码图片：'+pgEsc((r.text||JSON.stringify(r)).slice(0,240))+'</div>');
+      :('<div class="pg-note">没拿到二维码图片：'+pgEsc((r.text||JSON.stringify(r)).slice(0,240))+'</div><div class="pg-row" style="justify-content:center"><button class="opt" onclick="hubBLogin()">刷新二维码</button></div>');
   }
 }
-async function hubBCheck(){
+async function hubBCheck(gen){
+  if(gen===undefined)gen=_bQrGen;
+  if(gen!==_bQrGen)return;
   const r=await pgCall('bili_login_check');
+  if(gen!==_bQrGen)return;
   const M=window.__dfyHubBiliAct;
   const el=document.getElementById('bQmsg');
   const p=M.checkPlan(r,_bQr);
   _bQr=p.count;
   if(el)el.textContent=p.text;
-  if(p.kind==='done'){pgToast('登录成功');pgShow('bQr',false);hubRefresh();return}
-  if(p.kind==='wait')setTimeout(hubBCheck,5000);
+  if(p.kind==='done'){if(_bPollTimer){clearTimeout(_bPollTimer);_bPollTimer=null}pgToast('登录成功');pgShow('bQr',false);hubRefresh();return}
+  if(p.kind==='wait'){if(_bPollTimer)clearTimeout(_bPollTimer);_bPollTimer=setTimeout(function(){hubBCheck(gen)},5000)}
+  else if(_bPollTimer){clearTimeout(_bPollTimer);_bPollTimer=null}
   return;
 }
 async function hubBView(k,btn){
