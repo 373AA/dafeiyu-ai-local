@@ -47,6 +47,10 @@ DEFAULTS = {
     "whitelist": "",
     "tone": "",
     "ownerUid": "",
+    "topicFilterEnabled": True,
+    "topicBlacklist": "",
+    "requireConfirm": True,
+    "pendingTtlHours": 24,
 }
 
 # 水评 / 广告：这些用规则挡掉，不花 token
@@ -55,6 +59,17 @@ _SPAM_RE = re.compile(r"(加微|加v|威信|微信[:：\s]*[a-zA-Z0-9_-]{5,}|代
 # 纯表情/纯标点/纯数字，没有信息量
 _NOISE_RE = re.compile(r"^[\s\W_\d]+$")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+# 主题黑名单：宁可少回，不碰争议/高风险话题
+_TOPIC_PATTERNS = (
+    ("政治时政", re.compile(r"政治|时政|中共|政府|党|选举|主席|总统|首相|市长|外交|制裁|战争|台独|港独|疆独|藏独|新疆|香港|台湾|西藏|维权|游行|抗议|信访|反腐|领导", re.I)),
+    ("医疗药品", re.compile(r"医院|医生|诊断|处方|吃药|药物|剂量|治疗|癌症|肿瘤|抑郁|焦虑|自杀|疫苗|手术|偏方|疾病|症状", re.I)),
+    ("金融理财", re.compile(r"股票|股市|基金|期货|币圈|虚拟币|比特币|贷款|网贷|信用卡|理财|投资|涨停|跌停|楼市|房价|赚钱|副业", re.I)),
+    ("赌博诈骗", re.compile(r"赌博|博彩|下注|彩票|返利|刷单|代练|代写|引流|加微|加v|微信|qq|二维码", re.I)),
+    ("色情低俗", re.compile(r"色情|约炮|裸聊|黄片|成人|未成年", re.I)),
+    ("引战对立", re.compile(r"引战|开盒|人肉|地域黑|粉红|女拳|男拳|饭圈|骂战|傻逼|脑残", re.I)),
+)
+_REPLY_BAD_RE = re.compile(r"https?://|www\.|加微|加v|微信|qq|二维码|私信我|联系我|关注我|一键三连|投币|刷单|返利|链接", re.I)
 
 _REPLY_PROMPT = """你是蓝色大肥鱼，在 B 站评论区回一句话。
 
@@ -117,6 +132,43 @@ def _dm_seen_load():
 
 def _dm_seen_save(state):
     C._write_json(_dm_seen_path(), state)
+
+
+def _pending_path():
+    return _ctx.plugin_data(PLUGIN_ID, "pending_replies.json") if _ctx else C.home("dfy_pending_replies.json")
+
+
+def _pending_load():
+    d = C._read_json(_pending_path(), None) or {}
+    items = d.get("items") if isinstance(d, dict) else d
+    return [x for x in (items or []) if isinstance(x, dict)]
+
+
+def _pending_save(items):
+    C._write_json(_pending_path(), {"items": list(items or [])[-50:]})
+
+
+def _pending_ids():
+    return {str(x.get("rpid")) for x in _pending_load() if x.get("rpid")}
+
+
+def _pending_add(entry):
+    items = _pending_load()
+    pid = "%s:%s" % (entry.get("bvid"), entry.get("rpid"))
+    items = [x for x in items if str(x.get("id")) != pid]
+    item = dict(entry)
+    item["id"] = pid
+    item["createdAt"] = int(time.time())
+    items.append(item)
+    _pending_save(items)
+    return item
+
+
+def _pending_remove(pending_id):
+    items = _pending_load()
+    keep = [x for x in items if str(x.get("id")) != str(pending_id)]
+    _pending_save(keep)
+    return len(items) - len(keep)
 
 
 def _mark_replied(rpid):
@@ -194,6 +246,42 @@ def _in_window(now=None):
 
 
 # ------------------------------------------------------------------ 评论过滤
+def _topic_blacklist_extra():
+    return [x for x in re.split(r"[,，\s]+", str(_cfg.get("topicBlacklist") or "")) if x]
+
+
+def _topic_problem(c):
+    """主题黑名单：命中高风险主题或自定义词就跳过，宁可不回。"""
+    if not _cfg.get("topicFilterEnabled", True):
+        return ""
+    blob = "%s\n%s" % (c.get("content") or c.get("text") or "", c.get("title") or "")
+    for label, pat in _TOPIC_PATTERNS:
+        if pat.search(blob):
+            return label
+    low = blob.lower()
+    for kw in _topic_blacklist_extra():
+        if kw.lower() in low:
+            return "自定义:" + kw
+    return ""
+
+
+def _reply_problem(text):
+    """模型生成的回复再过一道闸：太短太长、引流联系方式、命中主题黑名单都不发。"""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not t:
+        return "empty"
+    if len(t) < 4:
+        return "too-short"
+    if len(t) > 120:
+        return "too-long"
+    if _REPLY_BAD_RE.search(t):
+        return "引流/联系方式"
+    topic = _topic_problem({"content": t})
+    if topic:
+        return "主题黑名单:" + topic
+    return ""
+
+
 def _score(c):
     """给一条评论打分，决定值不值得回。规则挡掉的不花 token。"""
     text = str(c.get("content") or c.get("text") or "")
@@ -203,12 +291,17 @@ def _score(c):
 
     if rpid and rpid in _replied()["rpid"]:
         return 0, ["回过了"]
+    if rpid and str(rpid) in _pending_ids():
+        return 0, ["待确认中"]
     if len(text.strip()) < int(_cfg.get("minCommentLen") or 4):
         return 0, ["太短"]
     if _SPAM_RE.search(text):
         return 0, ["像广告/水评"]
     if _NOISE_RE.match(text.strip()):
         return 0, ["没内容"]
+    topic = _topic_problem(c)
+    if topic:
+        return 0, ["主题黑名单:" + topic]
 
     wl = [x.strip() for x in str(_cfg.get("whitelist") or "").replace(",", " ").split() if x.strip()]
     if uid and uid in wl:
@@ -445,7 +538,7 @@ def _poll_once(manual=False):
                 note.append("私信读不了：%s" % str(r)[:80])
 
     # ---- 评论 ----
-    scanned, replied = [], []
+    scanned, replied, queued = [], [], []
     if _cfg.get("listenComment"):
         ok, r = guard.can_read()
         if not ok:
@@ -469,17 +562,16 @@ def _poll_once(manual=False):
                                     "bvid": c.get("bvid"), "score": s,
                                     "why": "/".join(why),
                                     "text": str(c.get("content") or c.get("text") or "")[:120]})
-                    if len(replied) >= int(_cfg.get("replyPerRound") or 1):
+                    if len(replied) + len(queued) >= int(_cfg.get("replyPerRound") or 1):
                         break
-                    if len(_replied()["rpid"]) >= int(_cfg.get("replyPerDay") or 3):
-                        note.append("今天回够了（上限 %s）" % _cfg.get("replyPerDay"))
+                    if len(_replied()["rpid"]) + len(_pending_load()) >= int(_cfg.get("replyPerDay") or 3):
+                        note.append("今天回/待确认够了（上限 %s）" % _cfg.get("replyPerDay"))
                         break
                     if not _cfg.get("replyEnabled"):
                         note.append("回复开关没开（replyEnabled=关），先打开才真发")
                         break
-                    ok2, why2 = guard.can_write()
-                    if not ok2:
-                        note.append("写预算/冷却挡住了")
+                    if len(_pending_load()) >= 20:
+                        note.append("待确认队列已满（20 条），先处理")
                         break
                     ans = _chat(_REPLY_PROMPT.format(
                         text=str(c.get("content") or c.get("text") or "")[:400],
@@ -488,6 +580,25 @@ def _poll_once(manual=False):
                     if not ans:
                         note.append("本地模型没回出来")
                         continue
+                    bad = _reply_problem(ans)
+                    if bad:
+                        note.append("模型回复没过审（%s），没发" % bad)
+                        continue
+                    if _cfg.get("requireConfirm", True):
+                        item = _pending_add({
+                            "bvid": c.get("bvid"),
+                            "rpid": int(c.get("rpid") or c.get("id") or 0),
+                            "target": str(c.get("content") or c.get("text") or "")[:400],
+                            "title": str(c.get("title") or c.get("bvid") or ""),
+                            "score": s, "why": why, "reply": ans,
+                        })
+                        queued.append(item)
+                        note.append("待确认：%s" % item["id"])
+                        continue
+                    ok2, why2 = guard.can_write()
+                    if not ok2:
+                        note.append("写预算/冷却挡住了")
+                        break
                     ok3, rr = b.call("bili_reply", {
                         "bvid": c.get("bvid"), "text": ans,
                         "rpid": int(c.get("rpid") or c.get("id") or 0)}, timeout=150)
@@ -505,7 +616,7 @@ def _poll_once(manual=False):
     _last["repliedToday"] = len(_replied()["rpid"])
     _log("轮询：%s" % _last["lastPollNote"])
     return {"ok": True, "dm": dm_done, "scanned": scanned, "replied": replied,
-            "note": _last["lastPollNote"], "at": _last["lastPollAt"]}
+            "pending": queued, "note": _last["lastPollNote"], "at": _last["lastPollAt"]}
 
 
 def _loop():
@@ -530,6 +641,7 @@ def whale_status():
             "ownerUid": _cfg.get("ownerUid") or "",
             "cfg": dict(_cfg), "risk": r,
             "repliedToday": len(_replied()["rpid"]),
+            "pendingCount": len(_pending_load()),
             "lastPollAt": _last["lastPollAt"], "lastPollNote": _last["lastPollNote"],
             "model": _model()}
 
@@ -651,6 +763,64 @@ def whale_scan():
     return {"ok": True, "count": len(out), "items": out}
 
 
+def whale_pending():
+    """待人工确认的回复队列（自动回复生成前不直接发 B 站）。"""
+    items = _pending_load()
+    return {"ok": True, "count": len(items), "items": items}
+
+
+def whale_confirm(pending_id):
+    """确认队列里的一条回复：重新过闸门、扣写预算、发送并移出队列。"""
+    pid = str(pending_id or "").strip()
+    if not pid:
+        return {"ok": False, "error": "缺少待确认 id"}
+    items = _pending_load()
+    item = next((x for x in items if str(x.get("id")) == pid), None)
+    if not item:
+        return {"ok": False, "error": "没有这条待确认回复：%s" % pid}
+    ttl = int(_cfg.get("pendingTtlHours") or 24)
+    if ttl and time.time() - int(item.get("createdAt") or 0) > ttl * 3600:
+        _pending_remove(pid)
+        return {"ok": False, "error": "这条待确认已超过 %d 小时，已移出队列" % ttl}
+    rpid = int(item.get("rpid") or 0)
+    if rpid and rpid in _replied()["rpid"]:
+        _pending_remove(pid)
+        return {"ok": False, "error": "这条已经回复过了，已移出队列"}
+    topic = _topic_problem({"content": item.get("target") or "", "title": item.get("title") or ""})
+    if topic:
+        return {"ok": False, "error": "原评论命中主题黑名单（%s），未发送" % topic}
+    bad = _reply_problem(item.get("reply"))
+    if bad:
+        return {"ok": False, "error": "回复没过审（%s），未发送" % bad}
+    guard = C.RiskGuard()
+    ok, why = guard.can_write()
+    if not ok:
+        return {"ok": False, "error": why}
+    ok, r = C.bridge().call("bili_reply", {
+        "bvid": item.get("bvid"), "text": item.get("reply"), "rpid": rpid}, timeout=150)
+    if not ok:
+        return {"ok": False, "error": str(r)[:200]}
+    err = _bridge_error(r)
+    if err:
+        return {"ok": False, "error": err}
+    guard.spend_write()
+    _mark_replied(rpid)
+    _pending_remove(pid)
+    return {"ok": True, "id": pid, "bvid": item.get("bvid"), "rpid": rpid,
+            "text": item.get("reply")}
+
+
+def whale_reject(pending_id, reason=""):
+    """拒绝一条待确认回复，移出队列不发送。"""
+    pid = str(pending_id or "").strip()
+    if not pid:
+        return {"ok": False, "error": "缺少待确认 id"}
+    n = _pending_remove(pid)
+    if not n:
+        return {"ok": False, "error": "没有这条待确认回复：%s" % pid}
+    return {"ok": True, "id": pid, "rejected": True}
+
+
 def whale_reply(bvid, rpid, text=None):
     """手动回一条评论。不给 text 就让本地模型想一句。"""
     guard = C.RiskGuard()
@@ -663,6 +833,9 @@ def whale_reply(bvid, rpid, text=None):
             tone=_cfg.get("tone") or "你自己的语气，像个真在看视频的人"))
     if not text:
         return {"ok": False, "error": "本地模型没回出来"}
+    bad = _reply_problem(text)
+    if bad:
+        return {"ok": False, "error": "回复没过审（%s），未发送" % bad}
     ok, r = C.bridge().call("bili_reply", {"bvid": bvid, "text": text,
                                            "rpid": int(rpid or 0)}, timeout=150)
     if not ok:
@@ -683,7 +856,8 @@ def whale_unblock():
 
 def apis():
     return [whale_status, whale_config, whale_poll, whale_start, whale_stop,
-            whale_dm, whale_send_dm, whale_scan, whale_reply, whale_unblock]
+            whale_dm, whale_send_dm, whale_scan, whale_pending, whale_confirm,
+            whale_reject, whale_reply, whale_unblock]
 
 
 def setup(ctx):

@@ -5104,15 +5104,17 @@ _hubViews.bili_whale={
     const rk=s.risk||{},c=s.cfg||{};
     pgTxt('wStat',[
       '监听：'+(s.listening?'在听':'停着')+'　作息窗口：'+(s.window||'未设置')+'（现在'+(s.inWindow?'可以动':'不该动')+'）',
-      '今天回了 '+(s.repliedToday||0)+' 条　主人 UID：'+(s.ownerUid||'没认出来'),
+      '今天回了 '+(s.repliedToday||0)+' 条　待确认 '+(s.pendingCount||0)+' 条　主人 UID：'+(s.ownerUid||'没认出来'),
+      '主题过滤：'+(c.topicFilterEnabled?'开':'关')+'　回复前确认：'+(c.requireConfirm?'开':'关'),
       '上次检查：'+(s.lastPollAt?pgWhen(s.lastPollAt):'还没检查')+(s.lastPollNote?'　'+s.lastPollNote:''),
       rk.blocked?('⚠ 风控冷却，还剩 '+Math.round((rk.blockedLeftSec||0)/60)+' 分钟'):'风控正常'
     ].join('\n'));
     pgTxt('wBadge',(s.listening?'监听中':'已停止')+' · '+(s.inWindow?'窗口内':'窗口外'));
     const cb=function(id,v){const e=document.getElementById(id);if(e&&document.activeElement!==e)e.checked=!!v};
     cb('wDm',c.listenDm);cb('wCm',c.listenComment);cb('wRep',c.replyEnabled);cb('wWin',c.onlyWindow);
+    cb('wConfirm',c.requireConfirm);cb('wTopic',c.topicFilterEnabled);
     const nm=function(id,v){const e=document.getElementById(id);if(e&&document.activeElement!==e)e.value=v};
-    nm('wPoll',c.pollMinutes);nm('wPerDay',c.replyPerDay);
+    nm('wPoll',c.pollMinutes);nm('wPerDay',c.replyPerDay);nm('wTopicList',c.topicBlacklist||'');
   }
 };
 async function hubWSet(k,v){
@@ -5125,6 +5127,11 @@ async function hubWNum(k,v){
   const r=await pgCall('whale_config',k,parseInt(v,10)||0);
   const M=window.__dfyHubWhale;
   pgToast((M&&!M.legacyOn())?M.numMsg(r):(r&&r.ok?'已保存':('改不了：'+((r&&(r.error||r.__err))||''))));
+  hubRefresh();
+}
+async function hubWStr(k,v){
+  const r=await pgCall('whale_config',k,String(v||''));
+  pgToast(r&&r.ok?'已保存':('改不了：'+((r&&(r.error||r.__err))||'')));
   hubRefresh();
 }
 async function hubWStart(){
@@ -5176,6 +5183,40 @@ async function hubWDm(){
     });
   }
   return;
+}
+async function hubWPending(){
+  const box=document.getElementById('wOut');pgShow('wOut',true);
+  if(box)box.textContent='读取待确认回复…';
+  const r=await pgCall('whale_pending');
+  if(!r||r.__err||r.ok===false){if(box)box.textContent='读不到：'+((r&&(r.error||r.__err))||'');return}
+  const items=r.items||[];
+  if(!items.length){if(box)box.textContent='没有待确认回复';return}
+  if(!box)return;
+  box.innerHTML='';
+  items.forEach(function(it){
+    const d=document.createElement('div');
+    d.style.cssText='border-bottom:1px dashed var(--border);padding:6px 0';
+    const head=document.createElement('div');
+    head.textContent='待确认：'+it.id+'　（'+((it.why&&it.why.join)?it.why.join('/'):(it.why||''))+'，分 '+(it.score||0)+'）';
+    const src=document.createElement('div');src.style.cssText='color:var(--text);margin:3px 0';src.textContent='对方：'+(it.target||'');
+    const rep=document.createElement('div');rep.style.cssText='margin:3px 0';rep.textContent='拟回复：'+(it.reply||'');
+    const btn=document.createElement('button');btn.className='opt';btn.style.cssText='padding:2px 9px;font-size:11px';btn.textContent='确认发送';btn.onclick=function(){hubWConfirm(it.id)};
+    const rb=document.createElement('button');rb.className='opt';rb.style.cssText='padding:2px 9px;font-size:11px;margin-left:6px';rb.textContent='拒绝';rb.onclick=function(){hubWReject(it.id)};
+    d.appendChild(head);d.appendChild(src);d.appendChild(rep);d.appendChild(btn);d.appendChild(rb);
+    box.appendChild(d);
+  });
+}
+async function hubWConfirm(id){
+  const r=await pgCall('whale_confirm',id);
+  pgToast(r&&r.ok?('已发送：'+(r.text||'')):('没发：'+((r&&(r.error||r.__err))||'')));
+  hubRefresh();
+  hubWPending();
+}
+async function hubWReject(id){
+  const r=await pgCall('whale_reject',id,'');
+  pgToast(r&&r.ok?'已拒绝':('拒绝失败：'+((r&&(r.error||r.__err))||'')));
+  hubRefresh();
+  hubWPending();
 }
 
 // ================== 主动搭话 ==================

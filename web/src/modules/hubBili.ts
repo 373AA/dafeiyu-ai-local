@@ -39,11 +39,15 @@ export function whaleMountHtml(): string {
     '<label class="pg-chk"><input type="checkbox" id="wDm" onchange="hubWSet(\'listenDm\',this.checked)"> 听私信</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wCm" onchange="hubWSet(\'listenComment\',this.checked)"> 守评论</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wRep" onchange="hubWSet(\'replyEnabled\',this.checked)"> 允许回复</label>' +
+    '<label class="pg-chk"><input type="checkbox" id="wConfirm" onchange="hubWSet(\'requireConfirm\',this.checked)"> 回复前人工确认</label>' +
+    '<label class="pg-chk"><input type="checkbox" id="wTopic" onchange="hubWSet(\'topicFilterEnabled\',this.checked)"> 主题黑名单过滤</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wWin" onchange="hubWSet(\'onlyWindow\',this.checked)"> 只在作息窗口动</label>' +
+    '<div class="pg-row"><input class="pg-input" id="wTopicList" placeholder="自定义黑名单词，逗号/空格分隔" onchange="hubWStr(\'topicBlacklist\',this.value)"></div>' +
     '<div class="pg-row"><span>每轮</span><input class="pg-input pg-num" id="wPoll" type="number" min="3" max="120" onchange="hubWNum(\'pollMinutes\',this.value)">' +
     '<span>分钟　每天最多回</span><input class="pg-input pg-num" id="wPerDay" type="number" min="1" max="20" onchange="hubWNum(\'replyPerDay\',this.value)"><span>条</span></div>' +
     '<div class="pg-row"><button class="opt" onclick="hubWStart()">开始监听</button><button class="opt" onclick="hubWStop()">停止</button>' +
-    '<button class="opt" onclick="hubWScan()">扫一遍评论</button><button class="opt" onclick="hubWDm()">看私信</button></div></div>' +
+    '<button class="opt" onclick="hubWScan()">扫一遍评论</button><button class="opt" onclick="hubWDm()">看私信</button>' +
+    '<button class="opt" onclick="hubWPending()">待确认回复</button></div></div>' +
     '<div class="pg-view" id="wOut" style="display:none"></div>'
   );
 }
