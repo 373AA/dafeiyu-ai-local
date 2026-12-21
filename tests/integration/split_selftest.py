@@ -131,6 +131,14 @@ STAGE2B_GROUPS = {
         "policy_apply", "policy_reject", "policy_rollback", "policy_enable", "policy_open_report",
         "_policy_round_start",
     ],
+    "dfy_dshwork_api": [
+        "_dshui", "dsh_ui_open", "dsh_ui_close", "dsh_ui_stop",
+        "_dss", "dsh_mode_info", "_dsw_guard", "dshwork_info", "dshwork_run", "dshwork_steer",
+        "dshwork_task", "dshwork_poll", "dshwork_cancel", "dshwork_cancel_session", "dshwork_hist",
+        "dshwork_open", "dshquestion_poll", "dshquestion_answer", "dshquestion_cancel",
+        "dshwork_plugins", "dshwork_install_folder", "dshwork_install_file",
+        "dshwork_uninstall", "dshwork_install_path",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -220,14 +228,17 @@ try:
                   "_memory_api.MEMORY_FILE = memory_file",
                   "_charcard_api.WINDOW = window",
                   "_cron_api.BASE_DIR = base",
-                  "_cron_api.AGENT_RUN = agent_run"):
+                  "_cron_api.AGENT_RUN = agent_run",
+                  "_dshwork_api.WINDOW = window",
+                  "_dshwork_api.SETTLE_HOOK = _maybe_reflect_work_job"):
         ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
                                   "check_update", "market_install", "plugin_forge_generate",
                                   "lib_info", "assoc_status", "get_time", "env_sense",
                                   "memory_search", "memory_add", "charcard_list", "cron_list",
                                   "consolidate_pending", "playbook_list", "salience_status",
-                                  "tool_schemas", "policy_status", "audit_tail")
+                                  "tool_schemas", "policy_status", "audit_tail",
+                                  "dsh_ui_open", "dshwork_task", "dsh_mode_info")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
