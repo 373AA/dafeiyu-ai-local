@@ -2714,8 +2714,13 @@ _W32_LOCK = threading.RLock()
 
 
 class _MEMSTATUSEX(ctypes.Structure):
-    _fields_ = [("l", ctypes.c_ulong), ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
-                ("t3", ctypes.c_ulonglong), ("t4", ctypes.c_ulonglong)]
+    # Windows MEMORYSTATUSEX 固定 64 字节；少字段时 GlobalMemoryStatusEx 直接返回 0，
+    # 旧结构只有 40 字节导致 env_sense 一直显示「内存剩余 -1% / 共 0GB」。
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
 class _LASTINPUTINFO(ctypes.Structure):
@@ -2729,9 +2734,11 @@ _LI = _LASTINPUTINFO()
 def _mem_percent():
     try:
         with _W32_LOCK:
-            _MS.l = ctypes.sizeof(_MEMSTATUSEX)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_MS))
-            return int(_MS.avail * 100 / _MS.total), int(_MS.total / (1024 ** 3))
+            _MS.dwLength = ctypes.sizeof(_MEMSTATUSEX)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(_MS)):
+                return -1, 0
+            total = _MS.ullTotalPhys
+            return int(_MS.ullAvailPhys * 100 / total), int(total / (1024 ** 3))
     except Exception:
         return -1, 0
 
