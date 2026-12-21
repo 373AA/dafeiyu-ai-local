@@ -109,6 +109,21 @@ STAGE2B_GROUPS = {
         "_mem_from_assistant", "_mem_pref_already_global", "reflect_memory",
         "_reflect_memory_locked", "_MEM_LOCK",
     ],
+    "dfy_charcard_api": [
+        "_charcard_mod", "_charcard_guard", "charcard_list", "charcard_import_dialog",
+        "charcard_import_path", "charcard_get", "charcard_activate", "charcard_clear",
+        "charcard_delete", "charcard_greeting", "charcard_active",
+    ],
+    "dfy_cron_api": [
+        "_cron", "_cron_guard", "cron_list", "cron_add", "cron_update", "cron_remove",
+        "cron_toggle", "cron_run", "_cron_default_model", "_cron_runner", "_boot_cron",
+    ],
+    "dfy_brain_api": [
+        "_consol", "_playbook", "playbook_list", "playbook_add", "playbook_retire",
+        "playbook_feedback", "consolidate_status", "consolidate_run", "consolidate_pending",
+        "consolidate_set", "consolidate_reject", "consolidate_accept",
+        "salience_status", "salience_set",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -195,12 +210,16 @@ try:
                   "_library_api.KB_DIR = kb_dir",
                   "_library_api.WINDOW = window",
                   "_library_api.RECENT_USER_TEXT = _recent_user_text",
-                  "_memory_api.MEMORY_FILE = memory_file"):
+                  "_memory_api.MEMORY_FILE = memory_file",
+                  "_charcard_api.WINDOW = window",
+                  "_cron_api.BASE_DIR = base",
+                  "_cron_api.AGENT_RUN = agent_run"):
         ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
                                   "check_update", "market_install", "plugin_forge_generate",
                                   "lib_info", "assoc_status", "get_time", "env_sense",
-                                  "memory_search", "memory_add")
+                                  "memory_search", "memory_add", "charcard_list", "cron_list",
+                                  "consolidate_pending", "playbook_list", "salience_status")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 

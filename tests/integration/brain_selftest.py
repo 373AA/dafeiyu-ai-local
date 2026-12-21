@@ -261,13 +261,13 @@ try:
     fg = C._forget_candidates(C._load_items(), now, C.cfg())
     ck("C4 note_recall removes recalled item from stale list", all(x["mid"] != "m3" for x in fg), fg)
 
-    # ---- 用真 大肥鱼AI.py 里的包装源码（ast 抽出）跑 accept/reject ----
-    main_src = open(os.path.join(SRC, "大肥鱼AI.py"), "r", encoding="utf-8").read()
-    tree = ast.parse(main_src)
+    # ---- 用真 dfy_brain_api.py 里的包装源码（ast 抽出）跑 accept/reject ----
+    api_src = open(os.path.join(SRC, "dfy_brain_api.py"), "r", encoding="utf-8").read()
+    tree = ast.parse(api_src)
     want = {"consolidate_status", "consolidate_run", "consolidate_pending", "consolidate_accept",
             "consolidate_reject", "consolidate_set", "salience_status", "salience_set"}
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in want]
-    ck("C5 all 8 wrappers exist in main app", {n.name for n in nodes} == want, sorted(n.name for n in nodes))
+    ck("C5 all 8 wrappers exist in brain api module", {n.name for n in nodes} == want, sorted(n.name for n in nodes))
     mod = ast.Module(body=nodes, type_ignores=[])
     ns = {"_consol": C, "json": json, "os": os, "time": time}
 
@@ -327,6 +327,7 @@ try:
     ck("C10 consolidate_status ok", st.get("ok") is True and st.get("last_run_ts", 0) > 0, st)
 
     # 静态接线检查：expose 列表 + memory_search 里 note_recall + 启动线程
+    main_src = open(os.path.join(SRC, "大肥鱼AI.py"), "r", encoding="utf-8").read()
     ck("C11 expose list contains consolidate/salience APIs",
        all(k in main_src.rsplit("window.expose", 1)[1][:14000] for k in
            ["consolidate_status", "consolidate_run", "consolidate_pending", "consolidate_accept",

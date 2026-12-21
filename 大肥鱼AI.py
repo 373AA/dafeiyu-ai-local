@@ -168,6 +168,26 @@ from dfy_memory_api import (
     _reflect_memory_locked, _MEM_LOCK,
 )
 _memory_api.MEMORY_FILE = memory_file
+# ===== 阶段 2b（续）：角色卡 / 定时任务 / 脑区包装 API =====
+import dfy_charcard_api as _charcard_api
+import dfy_cron_api as _cron_api
+import dfy_brain_api as _brain_api
+from dfy_charcard_api import (
+    _charcard_mod, _charcard_guard, charcard_list, charcard_import_dialog,
+    charcard_import_path, charcard_get, charcard_activate, charcard_clear,
+    charcard_delete, charcard_greeting, charcard_active,
+)
+from dfy_cron_api import (
+    _cron, _cron_guard, cron_list, cron_add, cron_update, cron_remove,
+    cron_toggle, cron_run, _cron_default_model, _cron_runner, _boot_cron,
+)
+from dfy_brain_api import (
+    _consol, _playbook, playbook_list, playbook_add, playbook_retire,
+    playbook_feedback, consolidate_status, consolidate_run, consolidate_pending,
+    consolidate_set, consolidate_reject, consolidate_accept,
+    salience_status, salience_set,
+)
+_cron_api.BASE_DIR = base
 # 保持搬迁前的基准目录口径：新模块与主程序同目录时等价，打包 exe 时也以主程序 base 为准
 try:
     _settings_api.base = base
@@ -1700,6 +1720,7 @@ window = webview.create_window(
     text_select=True,
 )
 _library_api.WINDOW = window
+_charcard_api.WINDOW = window
 
 # DFY_START_TAB=cloud：窗口一打开就停在指定设置页（截图、复现问题时用）
 def _jump_start_tab():
@@ -2158,159 +2179,6 @@ def dshwork_install_path(path):
     return _dss.install_path(str(path or ""))
 
 
-# ===== 酒馆（SillyTavern）角色卡接入端口 =====
-try:
-    import dfy_charcard as _charcard_mod
-except Exception as _e:
-    _charcard_mod = None
-    try:
-        sys.stderr.write("[charcard] import failed: %r\n" % (_e,))
-    except Exception:
-        pass
-
-
-def _charcard_guard():
-    if _charcard_mod is None:
-        return {"ok": False, "error": "角色卡模块没加载"}
-    return None
-
-
-def charcard_list():
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.list_cards()
-
-
-def charcard_import_dialog():
-    g = _charcard_guard()
-    if g:
-        return g
-    try:
-        picked = window.create_file_dialog(
-            webview.OPEN_DIALOG,
-            file_types=("酒馆角色卡 (*.json;*.png)", "所有文件 (*.*)"))
-    except Exception as e:
-        return {"ok": False, "error": "对话框打不开：%s" % e}
-    if not picked:
-        return {"ok": False, "error": "取消了"}
-    path = picked[0] if isinstance(picked, (list, tuple)) else picked
-    return _charcard_mod.import_path(path)
-
-
-def charcard_import_path(path):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.import_path(str(path or ""))
-
-
-def charcard_get(card_id):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.get_card(str(card_id or ""))
-
-
-def charcard_activate(card_id):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.set_active(str(card_id or ""))
-
-
-def charcard_clear():
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.clear_active()
-
-
-def charcard_delete(card_id):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.delete_card(str(card_id or ""))
-
-
-def charcard_greeting(card_id=""):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.greeting(str(card_id or ""))
-
-
-def charcard_active(text="", history=""):
-    g = _charcard_guard()
-    if g:
-        return g
-    return _charcard_mod.active_prompt(str(text or ""), str(history or ""))
-
-
-# ===== 定时任务（豆包式一级入口：几点、周期、做什么）=====
-try:
-    import dfy_cron as _cron
-except Exception as _e:
-    _cron = None
-    try:
-        sys.stderr.write("[cron] import failed: %r\n" % (_e,))
-    except Exception:
-        pass
-
-
-def _cron_guard():
-    if _cron is None:
-        return {"ok": False, "error": "dfy_cron 模块没加载"}
-    return None
-
-
-def cron_list():
-    g = _cron_guard()
-    if g:
-        return g
-    r = _cron.list_jobs()
-    try:
-        r["defaultModel"] = _cron_default_model()
-    except Exception:
-        r["defaultModel"] = ""
-    return r
-
-
-def cron_add(data):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.add_job(data or {})
-
-
-def cron_update(jid, patch):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.update_job(jid, patch or {})
-
-
-def cron_remove(jid):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.remove_job(jid)
-
-
-def cron_toggle(jid, enabled=None):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.toggle_job(jid, enabled)
-
-
-def cron_run(jid):
-    g = _cron_guard()
-    if g:
-        return g
-    return _cron.run_now(jid)
-
-
 # ===== 陪伴模式（dfy_companion：节奏编排 + 信件异步 + 生活状态）=====
 try:
     import dfy_companion as _companion
@@ -2326,217 +2194,6 @@ def _companion_guard():
     if _companion is None:
         return {"ok": False, "error": "dfy_companion 模块没加载"}
     return None
-
-
-# ===== 夜间记忆巩固（dfy_consolidate：类脑海马体离线重放）=====
-# 只出候选（<DATA>/consolidate/pending.json），必须经下面 consolidate_accept 人工/规则确认才写回记忆。
-try:
-    import dfy_consolidate as _consol
-except Exception as _e:
-    _consol = None
-    try:
-        sys.stderr.write("[consolidate] import failed: %r\n" % (_e,))
-    except Exception:
-        pass
-
-# ===== ACE 经验手册（dfy_playbook：类脑二期，工作任务经验沉淀→注入 DSH 工作内核）=====
-try:
-    import dfy_playbook as _playbook
-except Exception as _e:
-    _playbook = None
-    try:
-        sys.stderr.write("[playbook] import failed: %r\n" % (_e,))
-    except Exception:
-        pass
-
-
-def playbook_list(status=""):
-    if _playbook is None:
-        return {"ok": False, "error": "dfy_playbook 模块没加载"}
-    es = _playbook.list_all(status or None)
-    return {"ok": True, "items": es, "active": len([e for e in es if e.get("status") == "active"])}
-
-
-def playbook_add(title, tip, when=""):
-    if _playbook is None:
-        return {"ok": False, "error": "dfy_playbook 模块没加载"}
-    return _playbook.add(title, when or "", tip or "", "", "manual")
-
-
-def playbook_retire(pid):
-    if _playbook is None:
-        return {"ok": False, "error": "dfy_playbook 模块没加载"}
-    return _playbook.retire(pid)
-
-
-def playbook_feedback(pid, ok=True):
-    if _playbook is None:
-        return {"ok": False, "error": "dfy_playbook 模块没加载"}
-    return _playbook.feedback(pid, ok=bool(ok))
-
-
-def consolidate_status():
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    return _consol.status()
-
-
-def consolidate_run(force=True):
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    return _consol.run(reason="manual", force=bool(force))
-
-
-def consolidate_pending():
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    d = _consol.pending()
-    return {"ok": True, "run_id": d.get("run_id") or "",
-            "candidates": d.get("candidates") or [], "forget": d.get("forget") or [],
-            "playbook": d.get("playbook") or [], "quality": d.get("quality") or {}}
-
-
-def consolidate_set(patch=None):
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    return _consol.set_config(patch or {})
-
-
-def consolidate_reject(cid):
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    c = _consol.get_candidate(cid)
-    if not c:
-        return {"ok": False, "error": "not_found"}
-    _consol.mark(cid, "rejected")
-    return {"ok": True, "cid": cid}
-
-
-def consolidate_accept(cid):
-    """确认一条巩固候选：add → memory_add(pin=False)；forget → 删除并留底 archived.jsonl。"""
-    if _consol is None:
-        return {"ok": False, "error": "dfy_consolidate 模块没加载"}
-    c = _consol.get_candidate(cid)
-    if not c:
-        return {"ok": False, "error": "not_found"}
-    if c.get("status") != "pending":
-        return {"ok": False, "error": "already_%s" % c.get("status"), "candidate": c}
-    act = c.get("action")
-    if act == "add":
-        r = memory_add(c.get("text"), kind=c.get("kind") or "fact", scope="global", pin=False)
-        if r.get("ok"):
-            it = r.get("item") or {}
-            _consol.mark(cid, "accepted_dup" if r.get("dup") else "accepted", "mem=%s" % (it.get("id") or ""))
-        return {"ok": bool(r.get("ok")), "result": r, "candidate": c}
-    if act == "forget":
-        mid = c.get("mid")
-        mem = load_memory()
-        orig = next((x for x in (mem.get("items") or []) if str(x.get("id")) == str(mid)), None)
-        if not orig:
-            _consol.mark(cid, "rejected", "missing_in_memory")
-            return {"ok": False, "error": "item_missing", "candidate": c}
-        r = memory_delete(mid)
-        if r.get("ok"):
-            _consol.archive([orig])
-            _consol.mark(cid, "accepted", "archived")
-        return {"ok": bool(r.get("ok")), "result": r, "candidate": c}
-    if act == "playbook":
-        if _playbook is None:
-            return {"ok": False, "error": "dfy_playbook 模块没加载"}
-        r = _playbook.add(c.get("title"), c.get("when") or "", c.get("tip") or "",
-                          c.get("evidence") or "", c.get("src") or "model")
-        if r.get("ok"):
-            ent = r.get("entry") or {}
-            _consol.mark(cid, "accepted_dup" if r.get("dup") else "accepted", "pb=%s" % (ent.get("id") or ""))
-        return {"ok": bool(r.get("ok")), "result": r, "candidate": c}
-    return {"ok": False, "error": "unknown_action"}
-
-
-# ===== 统一显著性总线（dfy_salience：类脑丘脑门控 + 全局工作空间）=====
-def salience_status():
-    try:
-        import dfy_salience as _sal
-        return _sal.status()
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
-def salience_set(patch=None):
-    try:
-        import dfy_salience as _sal
-        return _sal.set_config(patch or {})
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
-
-
-def _cron_default_model():
-    """定时任务没指定模型时用谁。
-
-    **优先云端**：定时任务多半在后台跑，本地 Ollama 可能根本没起（本机 11434
-    就长期没开），用本地默认模型会直接连接失败；云模型有 key、有 11435 自愈代理。
-    """
-    try:
-        # 与设置页/代理共用同一份配置（DFY_DATA_DIR 解耦），不要再读源码目录旧文件
-        p = api_base.CONFIG_PATH
-        with open(p, encoding="utf-8") as f:
-            c = json.load(f)
-        if c.get("enabled") and c.get("model"):
-            return str(c["model"])
-    except Exception:
-        pass
-    try:
-        return str(load_setting("model") or "")
-    except Exception:
-        return ""
-
-
-def _cron_runner(prompt, model, auto=True):
-    """定时任务的执行体：跑一轮带工具的 agent。
-
-    auto=True 是必须的——到点了没人坐在屏幕前点"允许"，不自动就等于永不执行。
-    """
-    # 时间必须由程序给：模型自己「算」出来的钟点全是编的（实测给过 14:27:36）。
-    _now = time.strftime("%Y-%m-%d %H:%M:%S")
-    _wd = "周" + "一二三四五六日"[int(time.strftime("%w"))]
-    system = ("你是大肥鱼AI的定时任务执行者。现在是本机时间 %s（%s）。"
-              "现在按预设要求把事做完，直接给结论：不要反问、不要寒暄、不要说明你在执行什么任务。"
-              "凡是要时间、要机器状态、要外部事实的，必须用工具取真实值；工具拿不到就直说拿不到，"
-              "绝对不许编造数字。全文控制在 800 字以内。" % (_now, _wd))
-    r = agent_run(
-        [{"role": "system", "content": system},
-         {"role": "user", "content": "[触发于 %s]\n%s" % (_now, prompt)}],
-        model=(model or _cron_default_model() or None), max_steps=6, auto=True)
-    # 没有正文时别让用户看到一片空白：把 stopped / 步骤摘要写进去，
-    # 出问题时一眼能看出是模型空转、被预算掐断、还是工具全挂了。
-    try:
-        ans = str(r.get("answer") or "").strip()
-        if not ans:
-            steps = r.get("steps") or []
-            bits = ["%s(%s)" % (s.get("name") or "?", "ok" if s.get("ok") else "fail")
-                    for s in steps[-4:]]
-            ans = "（模型没给出正文；stopped=%s，steps=%d %s%s）" % (
-                r.get("stopped"), len(steps), " ".join(bits),
-                ("；error=" + str(r.get("error"))) if r.get("error") else "")
-            r["answer"] = ans
-    except Exception:
-        pass
-    try:
-        cache = os.environ.get("DFY_CACHE_DIR") or os.path.join(base, "cache")
-        with open(os.path.join(cache, "cron_debug.log"), "a", encoding="utf-8") as f:
-            f.write("[%s] prompt=%.40s ok=%s stopped=%s steps=%d ans=%.60s\n" % (
-                time.strftime("%H:%M:%S"), prompt, r.get("ok"), r.get("stopped"),
-                len(r.get("steps") or []), (r.get("answer") or "")))
-    except Exception:
-        pass
-    return r
-
-
-def _boot_cron():
-    try:
-        r = _cron.start(_cron_runner)
-        print("[cron] %s" % (r,))
-    except Exception as _e:
-        print("[cron] 启动失败：%r" % (_e,))
 
 
 def log_ui_error(kind, message, detail=""):
@@ -3081,6 +2738,9 @@ _SKILL_EXEC_RULE = (
     "- 临时产物写到 G:\\dafeiyu_v2\\data\\.dfy-tmp，文件名用中文且能看出内容。\n"
     "- 跑完回读产物确认能打开，然后用一两句话回报：绝对路径、大小、内容要点。\n"
     "- 失败就换写法重试一次；还是不行就直说卡在哪一步。")
+
+
+_cron_api.AGENT_RUN = agent_run
 
 
 def _skill_log(line):

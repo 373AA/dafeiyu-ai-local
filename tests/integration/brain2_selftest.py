@@ -96,14 +96,14 @@ try:
     C._write_json(C._pending_path(), {"run_id": r["run_id"], "ts": now, "reason": "probe", "candidates": r["candidates"],
                                       "forget": r["forget"], "playbook": r["playbook"], "quality": q})
 
-    # ---------- 2) 真主程序包装源码（ast 抽出）跑 accept(playbook)/列表/退役/反馈 ----------
-    main_src = open(os.path.join(SRC, "大肥鱼AI.py"), "r", encoding="utf-8").read()
-    tree = ast.parse(main_src)
+    # ---------- 2) 真 dfy_brain_api.py 包装源码（ast 抽出）跑 accept(playbook)/列表/退役/反馈 ----------
+    api_src = open(os.path.join(SRC, "dfy_brain_api.py"), "r", encoding="utf-8").read()
+    tree = ast.parse(api_src)
     want = {"consolidate_status", "consolidate_run", "consolidate_pending", "consolidate_accept",
             "consolidate_reject", "consolidate_set", "playbook_list", "playbook_add",
             "playbook_retire", "playbook_feedback"}
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in want]
-    ck("10 wrappers present in main app", {n.name for n in nodes} == want)
+    ck("10 wrappers present in brain api module", {n.name for n in nodes} == want)
     mod = ast.Module(body=nodes, type_ignores=[])
     ns = {"_consol": C, "_playbook": PB, "json": json, "os": os, "time": time,
           "load_memory": lambda: json.load(open(mem_path, encoding="utf-8")),
@@ -144,6 +144,7 @@ try:
         ck("19 rules_sig changes when playbook changes (auto re-patch)", False, "skipped")
 
     # ---------- 4) 静态接线 ----------
+    main_src = open(os.path.join(SRC, "大肥鱼AI.py"), "r", encoding="utf-8").read()
     ck("20 expose list contains playbook APIs",
        all(k in main_src.rsplit("window.expose", 1)[1][:15000] for k in ("playbook_list", "playbook_add", "playbook_retire", "playbook_feedback")))
     sdk_src = open(os.path.join(SRC, "dfy_dshsdk.py"), "r", encoding="utf-8").read()
