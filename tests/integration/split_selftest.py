@@ -139,6 +139,31 @@ STAGE2B_GROUPS = {
         "dshwork_plugins", "dshwork_install_folder", "dshwork_install_file",
         "dshwork_uninstall", "dshwork_install_path",
     ],
+    "dfy_skill_api": [
+        "_skill_gw", "_SKILL_ROUND", "_SKILL_RUN_ACTIVE", "_SKILL_DEPTH", "_skill_active",
+        "_OFFICE_EXT", "_office_skill_for", "_run_python_gated", "_skill_api", "_skill_run_api",
+        "_skill_autoroute", "_skill_autoroute_answer", "_SKILL_RUN_ALLOW", "_SKILL_RUN_TIMEOUT",
+        "_SKILL_EXEC_RULE", "_skill_log", "_skill_run_runner", "_skill_hint_for", "_with_skill_cards",
+        "_PET_BRIDGE_BLOCK", "_with_pet_bridge", "_with_project_doc", "_with_stage4_context",
+        "_rolecard_skill_handler", "_tavern_res_skill_handler", "_inject_skill_runner",
+    ],
+    "dfy_toolask_api": [
+        "_AGENT_CANCEL", "_TOOL_ASKS", "_TOOL_ASKS_LOCK", "_TOOL_ASK_TIMEOUT", "_tool_ask_ready",
+        "_tool_ask_push", "_deny_all_tool_asks", "_ask_user_tool", "tool_approve", "_tool_gate_ask",
+        "_dsh_tool_ask", "agent_cancel",
+    ],
+    "dfy_agent_api": [
+        "_AGENT_PUSH_STATS", "_agent_push", "_agent_budget", "_agent_impls", "_swarm_impls",
+        "_petdd_api", "agent_run", "agent_send",
+    ],
+    "dfy_swarm_api": [
+        "_SWARM_INT_KEYS", "_SWARM_NUM_KEYS", "_SWARM_BOOL_KEYS", "_swarm_available",
+        "_swarm_default_model", "_swarm_opts_clean", "_swarm_chat_factory", "_swarm_event_push",
+        "_swarm_ask_cb", "_swarm_brief", "swarm_run", "swarm_list", "swarm_status", "swarm_cancel",
+        "swarm_pause", "swarm_resume", "swarm_cancel_sub", "swarm_steer", "swarm_retry", "swarm_open",
+        "_swarm_tool_task", "_swarm_tool_ctl",
+    ],
+    "dfy_win_api": ["_win_hwnd", "_grab_window", "_llmdown_half_server"],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -184,10 +209,12 @@ try:
     ck("C1 moved exposed APIs still listed in window.expose", not miss_expose, miss_expose)
 
     agent_impls_src = ""
-    for n in main_tree.body:
+    agent_src = open(os.path.join(SRC, "dfy_agent_api.py"), encoding="utf-8").read()
+    agent_tree = ast.parse(agent_src)
+    for n in agent_tree.body:
         if isinstance(n, ast.FunctionDef) and n.name == "_agent_impls":
-            agent_impls_src = ast.get_source_segment(main_src, n) or ""
-    for token in ("read_file", "list_dir", "web_search", "run_python", "shot_for_model", "open_folder"):
+            agent_impls_src = ast.get_source_segment(agent_src, n) or ""
+    for token in ("read_file", "list_dir", "web_search", "run_python", "open_folder", "SHOT_FOR_MODEL"):
         ck("C2 _agent_impls still wires " + token, token in agent_impls_src)
 
     for keep in ("shot_for_model", "_vl_describe", "attach_pick", "attach_probe", "attach_read"):
@@ -230,7 +257,14 @@ try:
                   "_cron_api.BASE_DIR = base",
                   "_cron_api.AGENT_RUN = agent_run",
                   "_dshwork_api.WINDOW = window",
-                  "_dshwork_api.SETTLE_HOOK = _maybe_reflect_work_job"):
+                  "_dshwork_api.SETTLE_HOOK = _maybe_reflect_work_job",
+                  "_skill_mod.AGENT_RUN = agent_run",
+                  "_toolask_api.UI_PUSH = _ui_push",
+                  "_agent_api.UI_PUSH = _ui_push",
+                  "_swarm_api.UI_PUSH = _ui_push",
+                  "_toolask_api.WINDOW = window",
+                  "_win_api.WINDOW = window",
+                  "_agent_api.SHOT_FOR_MODEL = shot_for_model"):
         ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
                                   "check_update", "market_install", "plugin_forge_generate",
@@ -238,7 +272,8 @@ try:
                                   "memory_search", "memory_add", "charcard_list", "cron_list",
                                   "consolidate_pending", "playbook_list", "salience_status",
                                   "tool_schemas", "policy_status", "audit_tail",
-                                  "dsh_ui_open", "dshwork_task", "dsh_mode_info")
+                                  "dsh_ui_open", "dshwork_task", "dsh_mode_info",
+                                  "agent_run", "agent_send", "tool_approve", "swarm_run", "swarm_status")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
@@ -266,7 +301,7 @@ try:
     ck("C5 old workbench loop gated in UI",
        "旧工作台循环已停用" in _legacy_js and "if(!_legacyLoopOn())" in _legacy_js)
     ck("C5 agent_send remains unified stream entry",
-       "agent_send(_agArgs.messages" in _legacy_js and "_dfy_agent.run_stream(" in main_src)
+       "agent_send(_agArgs.messages" in _legacy_js and "_dfy_agent.run_stream(" in agent_src)
 
     # ================= D. 行为回归（照原样） =================
     ck("D1 cache_dir points to temp DFY_CACHE_DIR",

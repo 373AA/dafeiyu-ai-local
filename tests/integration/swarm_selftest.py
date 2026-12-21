@@ -747,19 +747,22 @@ try:
        "缺 import dfy_swarm")
     need_expose = ["swarm_run", "swarm_list", "swarm_status", "swarm_cancel", "swarm_pause", "swarm_resume",
                    "swarm_cancel_sub", "swarm_steer", "swarm_retry", "swarm_open"]
-    miss_doc = [n for n in need_expose if ("def %s(" % n) not in src_main]
-    ck("17b 主程序定义 10 个 swarm_* 函数", not miss_doc, miss_doc)
+    src_swarm_api = open(os.path.join(SRC, "dfy_swarm_api.py"), encoding="utf-8").read()
+    src_agent_api = open(os.path.join(SRC, "dfy_agent_api.py"), encoding="utf-8").read()
+    src_toolask = open(os.path.join(SRC, "dfy_toolask_api.py"), encoding="utf-8").read()
+    miss_doc = [n for n in need_expose if ("def %s(" % n) not in src_swarm_api]
+    ck("17b 蜂群模块定义 10 个 swarm_* 函数", not miss_doc, miss_doc)
     _i0 = src_main.find("window.expose(*")
-    exp_blob = src_main[_i0:src_main.find("def _win_hwnd", _i0)] if _i0 >= 0 else ""
+    exp_blob = src_main[_i0:_i0 + 12000] if _i0 >= 0 else ""
     miss_exp = [n for n in need_expose if not re.search(r"\b%s\b" % n, exp_blob)]
     ck("17c window.expose 注册了 10 个 swarm_* 入口", _i0 >= 0 and not miss_exp, miss_exp)
     ck("17d _agent_impls 注册了 swarm_task/swarm_ctl 并覆盖 run_python",
-       '"swarm_task"' in src_main and '"swarm_ctl"' in src_main
-       and re.search(r'"run_python"\s*:', src_main) is not None, "缺 agent impls")
+       '"swarm_task"' in src_agent_api and '"swarm_ctl"' in src_agent_api
+       and re.search(r'"run_python"\s*:', src_agent_api) is not None, "缺 agent impls")
     ck("17e _ask_user_tool / _tool_gate_ask 支持 cancel 参数",
-       all("cancel" in (re.search(r"def %s\(([^)]*)\)" % fn, src_main, re.S).group(1) if re.search(r"def %s\(" % fn, src_main) else "")
+       all("cancel" in (re.search(r"def %s\(([^)]*)\)" % fn, src_toolask, re.S).group(1) if re.search(r"def %s\(" % fn, src_toolask) else "")
            for fn in ("_ask_user_tool", "_tool_gate_ask")), "缺 cancel 参数")
-    ck("17f 主程序通过 _ui_push('swarm', ...) 推事件", '"swarm"' in src_main and "__dfyOnSwarm" in src_main)
+    ck("17f 蜂群模块通过 _ui_push('swarm', ...) 推事件", '"swarm"' in src_swarm_api and "__dfyOnSwarm" in src_swarm_api)
     web = os.path.join(SRC, "web")
     ts = os.path.join(web, "src", "modules", "swarm.ts")
     src_ts = open(ts, encoding="utf-8").read() if os.path.exists(ts) else ""

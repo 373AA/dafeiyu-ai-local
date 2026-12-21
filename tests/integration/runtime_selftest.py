@@ -287,10 +287,13 @@ try:
         js_src = f.read()
     with open(os.path.join(SRC, "dfy_swarm.py"), "r", encoding="utf-8") as f:
         swarm_src = f.read()
+    with open(os.path.join(SRC, "dfy_agent_api.py"), "r", encoding="utf-8") as f:
+        agent_api_src = f.read()
+    wired_src = main_src + "\n" + agent_api_src
     ck("F1 main agent_send wires runtime conversation_id/usage_sink/run_kind=chat",
-       'run_kind="chat"' in main_src and "conversation_id=_cid" in main_src
-       and "usage_sink=_agent_usage" in main_src and 'o.pop("chat_id"' in main_src
-       and "_agent_usage.append(dict(m))" in main_src, "main wiring")
+       'run_kind="chat"' in wired_src and "conversation_id=_cid" in wired_src
+       and "usage_sink=_agent_usage" in wired_src and 'o.pop("chat_id"' in wired_src
+       and "_agent_usage.append(dict(m))" in wired_src, "main wiring")
     ck("F2 legacy-app.js passes current chat id in opts.chat_id",
        "_agArgs.opts.chat_id=String(_cid)" in js_src and "window.pywebview.api.agent_send(_agArgs.messages" in js_src)
     ck("F3 swarm wires parent_id and child run_kind",

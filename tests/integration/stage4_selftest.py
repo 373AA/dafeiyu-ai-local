@@ -272,13 +272,16 @@ chk("dfy_tools.execute 好补丁返回 ok=True",
 
 # ---------------------------------------------------------------- E. 主程序静态接线
 main_src = read_text(os.path.join(SRC, "大肥鱼AI.py"))
-chk("主程序定义 _with_project_doc 与 _with_stage4_context",
-    "def _with_project_doc(" in main_src and "def _with_stage4_context(" in main_src)
+skill_src = read_text(os.path.join(SRC, "dfy_skill_api.py"))
+agent_api_src = read_text(os.path.join(SRC, "dfy_agent_api.py"))
+chk("主程序 _with_project_doc 与 _with_stage4_context",
+    "def _with_project_doc(" in skill_src and "def _with_stage4_context(" in skill_src
+    and "from dfy_skill_api import" in main_src)
 chk("主程序 agent_run/agent_send 都套 _with_stage4_context",
-    main_src.count("_with_stage4_context(_with_pet_bridge(_with_skill_cards(") >= 2)
+    agent_api_src.count("_with_stage4_context(_with_pet_bridge(_with_skill_cards(") >= 2)
 chk("主程序 _agent_impls 条件注入 worktree/apply_patch",
-    'impls["worktree_util"]' in main_src and 'impls["apply_patch"]' in main_src
-    and "dfy_worktree" in main_src)
+    'impls["worktree_util"]' in agent_api_src and 'impls["apply_patch"]' in agent_api_src
+    and "dfy_worktree" in agent_api_src)
 chk("dfy_tools 通过 _work_tools 接入可选工具",
     "def _work_tools(" in read_text(os.path.join(SRC, "dfy_tools.py")))
 
