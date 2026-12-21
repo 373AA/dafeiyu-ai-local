@@ -22,27 +22,30 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, unlink
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
-import z from './node_modules/@deepseek-ai/schemastery/index.js'
-
-// 先挂解析钩子，再加载插件：插件里的 @deepseek-ai/* 会落到本宿主的 shim 上
-register('./loader-hooks.mjs', import.meta.url)
 
 const HOST_DIR = dirname(fileURLToPath(import.meta.url))
-// hindsight 长期记忆插件的配置：不管谁拉起 host，都保证它读到 D 盘那份，
-// 连本机 http://127.0.0.1:8888 的 Hindsight server。
+const WEB_MODULES = join(HOST_DIR, '..', 'dsh_web', 'node_modules')
+
+// 先挂解析钩子，再加载插件：插件里的 @deepseek-ai/* 会落到 v2 官方 DSH 真包上
+register('./loader-hooks.mjs', import.meta.url)
+// 用 v2 官方 DSH 自带 schemastery，不再走 dsh_host 下的手写/旧版垫片
+const { default: z } = await import(pathToFileURL(join(WEB_MODULES, '@deepseek-ai', 'schemastery', 'lib', 'index.mjs')).href)
+
+// hindsight 长期记忆插件的配置：只在显式配置或 v2 本地存在时启用，不写死旧机器 D 盘
 if (!process.env.HINDSIGHT_CONFIG) {
-  const cfg = 'D:/hindsight-server/config/coding-agent.json'
+  const cfg = process.env.DFY_HINDSIGHT_CONFIG || join(HOST_DIR, '..', 'data', 'hindsight', 'coding-agent.json')
   try { if (existsSync(cfg)) process.env.HINDSIGHT_CONFIG = cfg } catch {}
 }
-// 本机真实的 DSH 主目录（插件数据都在这里：心情、人设、贴纸库）
-const DSH_HOME = process.env.DSH_HOME || 'E:/DSH-home'
+// 本机真实的 DSH 主目录（兼容宿主仅作市场离线探测时也指向 v2 的 dshhome）
+const DSH_HOME = process.env.DSH_HOME || join(HOST_DIR, '..', 'dsh_web', 'dshhome')
+const WORKSPACE = process.env.DFY_WORKSPACE || process.env.DFY_PROJECT_DIR || HOST_DIR
 // 插件查找顺序：先找转接口自己的目录（市场装的新插件都落这里，
 // 完全不碰 DSH 的 profile，避免破坏它的 pnpm 链接结构），再找 DSH 原有的。
 // 探测模式下，临时 stage 的 node_modules 要排在最前面，因为那时包还没挂进真实 profile。
 const PLUGIN_ROOTS = [
   ...(process.env.DFY_PROBE_ROOT ? [process.env.DFY_PROBE_ROOT] : []),
   process.env.DFY_PLUGIN_DIR || join(HOST_DIR, 'plugins', 'node_modules'),
-  process.env.DFY_PLUGIN_ROOT || join(DSH_HOME, 'profiles', 'desktop', 'node_modules'),
+  process.env.DFY_PLUGIN_ROOT || join(DSH_HOME, 'profiles', 'dfysdk', 'node_modules'),
 ]
 
 function findPluginRoot(name) {
@@ -346,14 +349,14 @@ const AGENT = {
   id: 'dfy-qq',
   sessionId: 'dfy-qq-main',
   title: '大肥鱼 · QQ',
-  workspace: 'D:/大肥鱼AI',
+  workspace: WORKSPACE,
   ctx: root,
   // 插件判断时会从这里取"用哪个模型"；不给就整轮跳过
   options: { provider: 'ollama', model: process.env.DFY_LLM_MODEL || 'qwen3.6:35b' },
   session: {
     // 插件从 session.id 取会话标识来匹配绑定（心情、主动搭话都靠它）
     id: 'dfy-qq-main',
-    header: { id: 'dfy-qq-main', cwd: 'D:/大肥鱼AI' },
+    header: { id: 'dfy-qq-main', cwd: WORKSPACE },
     // 插件判断时优先从这里取模型；options 是第二条路，两条都给上
     requestHeader: () => ({ config: { provider: 'ollama', model: process.env.DFY_LLM_MODEL || 'qwen3.6:35b' } }),
     snapshotEvents: () => EVENTS.slice(),
@@ -385,7 +388,7 @@ provide('settings', settings)
 provide('llm', llm)
 provide('agents', tolerant('agents', {
   list: () => [AGENT],
-  roots: () => ['D:/大肥鱼AI'],
+  roots: () => [WORKSPACE],
   get: (id) => (id === AGENT.id ? AGENT : undefined),
   current: () => AGENT,
 }))
@@ -395,7 +398,7 @@ provide('sessions', tolerant('sessions', {
   current: () => AGENT,
 }))
 provide('sessionTitle', tolerant('sessionTitle'))
-provide('workspaceRegistry', tolerant('workspaceRegistry', { list: () => ['D:/大肥鱼AI'] }))
+provide('workspaceRegistry', tolerant('workspaceRegistry', { list: () => [WORKSPACE] }))
 
 // ---------------------------------------------------------------- 插件加载
  /**

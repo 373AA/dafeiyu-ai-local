@@ -2,7 +2,7 @@
   [switch]$SkipConflictCheck
 )
 # 大肥鱼 v2（G:\dafeiyu_v2）整体启动脚本：只起 v2 副本，不碰 v1。
-# 约定：v1 与 v2 共用端口（11435/11437/11439/1933/6800/6811/6812），不能同时运行；
+# 约定：v1 与 v2 共用端口（11435/11437/11439/1933/6811/6812），不能同时运行（6800 兼容宿主默认停用）；
 #       模型服务（Basalt 8090、小车 8081-8083）继续用 v1 的，本脚本只检测不启停。
 $ErrorActionPreference = 'Stop'
 $V2   = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -21,7 +21,7 @@ function Test-Port([int]$p) {
 # 1) 冲突检查
 if (-not $SkipConflictCheck) {
   $busy = @()
-  foreach ($p in @(11435, 11437, 11439, 1933, 6800, 6811, 6812)) { if (Test-Port $p) { $busy += $p } }
+  foreach ($p in @(11435, 11437, 11439, 1933, 6811, 6812)) { if (Test-Port $p) { $busy += $p } }
   if ($busy.Count -gt 0) {
     Write-Host ("[v2] 端口被占用: {0}" -f ($busy -join ', '))
     Write-Host '[v2] v1 与 v2 共用这些端口，不能同时运行。请先用 AI启动器停掉 v1（大肥鱼/代理/OV），或直接运行 stop-v2.ps1 清理残留的 v2 进程。'

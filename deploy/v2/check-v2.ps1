@@ -69,7 +69,7 @@ if ($Deep) {
 }
 
 "== 端口现状"
-foreach ($p in @(8090, 8081, 8082, 8083, 1933, 11435, 11437, 11439, 6800, 6811, 6812)) {
+foreach ($p in @(8090, 8081, 8082, 8083, 1933, 11435, 11437, 11439, 6811, 6812)) {
   $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($c) { $o = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue; "{0,5}: LISTEN pid={1} {2}" -f $p, $c.OwningProcess, $o.Name } else { "{0,5}: -" -f $p }
 }

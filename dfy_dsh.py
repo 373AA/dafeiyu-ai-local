@@ -132,7 +132,10 @@ def base_url():
 
 
 def enabled():
-    return str(_cfg("dsh_host_enabled", "1")).lower() in ("1", "true", "on")
+    """兼容宿主默认关闭（减少常驻兼容层）；显式设 DFY_DSH_HOST_ENABLED=1 或 settings dsh_host_enabled=true 才开。"""
+    env = os.environ.get("DFY_DSH_HOST_ENABLED")
+    v = env if env is not None else _cfg("dsh_host_enabled", "0")
+    return str(v).lower() in ("1", "true", "on")
 
 
 # ------------------------------------------------------------------ HTTP
@@ -186,10 +189,10 @@ def start(wait=25):
     env["DFY_OLLAMA"] = api_base.base()
     env["DFY_LLM_MODEL"] = str(_cfg("qq_fast_model", "") or _cfg("model", "qwen3.6:35b"))
     env["DFY_PLUGIN_ROOT"] = PLUGIN_ROOT
-    # hindsight 长期记忆插件读这个配置（server 地址 / bank / token 等），
-    # 指到 D 盘的配置文件，避免默认落在 C:\Users\...\.hindsight。
-    hindsight_cfg = r"D:\hindsight-server\config\coding-agent.json"
-    if os.path.isfile(hindsight_cfg):
+    # hindsight 长期记忆插件配置：仅显式给 DFY_HINDSIGHT_CONFIG 且文件存在时注入，
+    # 不再写死旧机器 D 盘路径。
+    hindsight_cfg = os.environ.get("DFY_HINDSIGHT_CONFIG") or ""
+    if hindsight_cfg and os.path.isfile(hindsight_cfg):
         env["HINDSIGHT_CONFIG"] = hindsight_cfg
     env.pop("http_proxy", None)
     env.pop("https_proxy", None)

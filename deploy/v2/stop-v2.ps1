@@ -1,4 +1,4 @@
-# 停止大肥鱼 v2（G:\dafeiyu_v2）的全部进程：按路径/命令行含 dafeiyu_v2 找根进程，连带其子进程树。
+﻿# 停止大肥鱼 v2（G:\dafeiyu_v2）的全部进程：按路径/命令行含 dafeiyu_v2 找根进程，连带其子进程树。
 # 不碰 v1 的进程，也不碰模型服务（Basalt 8090 / llama-server 8081-8083）。
 $V2 = Split-Path -Parent $MyInvocation.MyCommand.Path
 $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)

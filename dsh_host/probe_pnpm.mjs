@@ -3,11 +3,13 @@
 // 且失败原因（failure.kind / output）只有它自己能给——手工测出来的 "11.28.5" 不代表市场认为可用。
 // 用法：node probe_pnpm.mjs
 // 输出：{"ok":true,"failure":null}
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { join, dirname } from 'node:path';
 
+const HOST_DIR = dirname(fileURLToPath(import.meta.url));
 const CLI = process.env.DSH_CLI_JS
-  || 'D:/本地部署大肥鱼环境/dsh/profiles/desktop/node_modules/dshmarket/lib/dsh-cli.js';
+  || join(HOST_DIR, '..', 'dsh_web', 'dshhome', 'profiles', 'dfysdk', 'node_modules', 'dshmarket', 'lib', 'dsh-cli.js');
 
 let ok = false, failure = null, err = null;
 try {

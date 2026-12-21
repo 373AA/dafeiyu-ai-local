@@ -51,11 +51,8 @@ LOCK = os.path.join(PROFILE, "pnpm-lock.yaml")
 
 STORE = (os.environ.get("DFY_PNPM_STORE") or r"G:\dafeiyu_v2\pnpm-store").strip()
 SHIM_DIR = os.path.join(BASE, "dsh_host", "bin")
-# 运行时目录里有中文（本地部署大肥鱼环境），而 .cmd 内容必须全 ASCII：
-# cmd.exe 按 OEM 代码页解码批处理正文，UTF-8 写的中文路径会变成乱码 →
-# "系统找不到指定的路径"。用目录联接给出纯 ASCII 路径。
-RT_LINK = r"D:\dfy-rt"
-RT_DEPS = os.path.join(RUNTIME, "dependencies")
+# v2 的运行路径本身就是纯 ASCII（G:\dafeiyu_v2\...），不再需要 D:\dfy-rt 目录联接。
+# 垫片直接指向 v2 运行时，避免误用 v1 的 E 盘路径。
 CLASH_EXE = r"C:\Program Files\Clash Verge\clash-verge.exe"
 PROXY_HOST, PROXY_PORT = "127.0.0.1", 7897
 
@@ -173,37 +170,27 @@ def fix_proxy():
 
 # ---------- 2 pnpm ----------
 
-def _ensure_rt_link():
-    """保证 D:\\dfy-rt 联接存在，给垫片一条纯 ASCII 的运行路径。"""
-    if os.path.isdir(os.path.join(RT_LINK, "node")):
-        return True
-    try:
-        rc, out, err = _run(["cmd", "/d", "/s", "/c",
-                             'mklink /J "%s" "%s"' % (RT_LINK, RT_DEPS)], timeout=30)
-        return rc == 0 and os.path.isdir(os.path.join(RT_LINK, "node"))
-    except Exception:
-        return False
-
-
 def _write_shims():
-    """在 dsh_host\\bin 生成 pnpm 垫片，指向运行时 node + pnpm.cjs。
+    """在 dsh_host\\bin 生成 pnpm 垫片，直指 v2 运行时 node + pnpm.cjs。
 
-    Windows 下 cmd.exe 读批处理正文时按 OEM 代码页解码：正文里出现中文路径
-    就会乱码成"系统找不到指定的路径"。所以正文必须全 ASCII —— 通过目录联接
-    把运行时的中文路径换成 D:\\dfy-rt\\...。
+    v2 运行时路径纯 ASCII，不再通过 D:\\dfy-rt 联接；正文保持纯 ASCII（cmd.exe
+    按 OEM 代码页解码批处理，含中文路径会乱码）。
     """
     os.makedirs(SHIM_DIR, exist_ok=True)
-    use_link = _ensure_rt_link()
-    if use_link:
-        node = RT_LINK + r"\node\bin\node.exe"
-        cjs = RT_LINK + r"\pnpm\bin\pnpm.cjs"
-    else:
-        node, cjs = NODE, PNPM_CJS
+    if not (_is_ascii_str(NODE) and _is_ascii_str(PNPM_CJS)):
+        return False
     cmd_path = _shim_exe("pnpm")
     ps1_path = os.path.join(SHIM_DIR, "pnpm.ps1")
-    _write(cmd_path, '@echo off\r\n"%s" "%s" %%*\r\n' % (node, cjs))
-    _write(ps1_path, '& "%s" "%s" @args\r\n' % (node, cjs))
-    return use_link
+    _write(cmd_path, '@echo off\r\n"%s" "%s" %%*\r\n' % (NODE, PNPM_CJS))
+    _write(ps1_path, '& "%s" "%s" @args\r\n' % (NODE, PNPM_CJS))
+    return True
+
+
+def _is_ascii_str(s):
+    try:
+        return all(ord(ch) < 128 for ch in s)
+    except Exception:
+        return False
 
 
 def _is_ascii(path):
@@ -222,8 +209,6 @@ def check_pnpm():
     elif not _is_ascii(shim):
         # 关键：含非 ASCII 的 .cmd 在 cmd.exe 里会被读坏，市场探针必失败
         problems.append("垫片正文含非 ASCII 路径（cmd 会解码失败）")
-    if not os.path.isdir(os.path.join(RT_LINK, "node")):
-        problems.append("缺少 %s 联接（运行时中文路径无法进 .cmd）" % RT_LINK)
     # 垫片跑出来的版本
     shim_ver = ""
     if os.path.isfile(shim):
@@ -260,14 +245,14 @@ def check_pnpm():
 
 
 def fix_pnpm():
-    use_link = _write_shims()
+    ok_write = _write_shims()
+    if not ok_write:
+        return False, "垫片写入失败：v2 运行路径含非 ASCII 或无法写入 %s" % SHIM_DIR
     rc, out, err = _run([_shim_exe("pnpm"), "--version"], timeout=30)
     ver = (out.strip().splitlines() or [""])[0].strip()
     if ver != PINNED_PNPM:
         return False, "垫片重建后版本仍为 %r (%s)" % (ver, err.strip()[:120])
-    if not use_link:
-        return False, "垫片版本 %s，但 %s 联接建不出来（cmd 裸名解析可能仍失败）" % (ver, RT_LINK)
-    return True, "垫片已重建（ASCII 路径），版本 %s" % ver
+    return True, "垫片已重建（直指 v2 运行时），版本 %s" % ver
 
 
 # ---------- 3 store ----------
@@ -722,10 +707,12 @@ def _port_owner_cmdline(port):
 def check_ports():
     issues, notes = [], []
     c6800 = _port_owner_cmdline(6800)
-    if c6800 and "host.mjs" not in c6800.lower():
-        issues.append("6800 被非 host.mjs 进程占用")
-    elif not c6800:
-        notes.append("6800 未监听（主程序未启动）")
+    if not c6800:
+        notes.append("6800 未监听（兼容宿主默认停用）")
+    elif "host.mjs" in c6800.lower():
+        notes.append("旧兼容宿主仍在运行（默认已停用，可手动停）")
+    elif "dafeiyu" in c6800.lower():
+        issues.append("6800 被非兼容宿主进程占用")
     c6811 = _port_owner_cmdline(6811)
     if c6811 and "dfyweb" not in c6811.lower():
         issues.append("6811 被非 dfyweb 进程占用")
@@ -743,28 +730,28 @@ def check_ports():
 
 
 def check_builtin():
-    """内置修改版 DSH 的产物是否齐（dist / host / node 二进制 / 品牌覆盖层）。
+    """官方 DSH 入口与离线探测宿主是否齐全。
 
-    旧版 doctor 六项全绿时也可能完全没有内置 DSH（比如 dist 被 restore 掉），
-    这里补一项，让「全绿」起码等价于「内置入口是完整的」。
+    现行 DSH 页面走 dsh_web 里的官方 @deepseek-ai/dsh CLI + dfyweb profile；
+    旧的 dsh_host/dfy-dsh/dist 已废弃，不再检查。host.mjs 仅保留作市场离线探测。
     """
-    dist = os.path.join(BASE, "dsh_host", "dfy-dsh", "dist")
+    cli = os.path.join(BASE, "dsh_web", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+    prof = os.path.join(DSH_HOME, "profiles", "dfyweb", "package.json")
     host = os.path.join(BASE, "dsh_host", "host.mjs")
     missing = []
-    if not os.path.isdir(dist):
-        missing.append("dist 目录")
-    else:
-        for f in ("index.html", "dfy-override.js", "dfy-override.css"):
-            if not os.path.isfile(os.path.join(dist, f)):
-                missing.append("dist/" + f)
+    if not os.path.isfile(cli):
+        missing.append("dsh_web/@deepseek-ai/dsh CLI")
+    if not os.path.isfile(prof):
+        missing.append("profiles/dfyweb/package.json")
     if not os.path.isfile(host):
-        missing.append("host.mjs")
+        missing.append("host.mjs（市场离线探测）")
     if not os.path.isfile(NODE):
         missing.append("node.exe")
     return {
-        "id": "builtin", "name": "内置 DSH 产物",
+        "id": "builtin", "name": "DSH 入口与探测宿主",
         "ok": not missing, "fixable": False,
-        "detail": "内置入口完整" if not missing else "缺 %d 项: %s" % (len(missing), ", ".join(missing)),
+        "detail": "官方 DSH 入口与离线探测宿主完整" if not missing
+                  else "缺 %d 项: %s" % (len(missing), ", ".join(missing)),
         "extra": {"missing": missing},
     }
 

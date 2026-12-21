@@ -29,8 +29,8 @@ CACHE = os.environ.get("DFY_CACHE_DIR") or os.path.join(BASE, "cache")
 LOG = os.path.join(CACHE, "_dshui.log")
 DATA = os.environ.get("DFY_DATA_DIR") or os.path.join(BASE, "data")
 URL_FILE = os.path.join(DATA, "dsh_url.txt")
-# 注意：不要读环境里的 DSH_HOME —— 这台机器上它被设成了旧的 E:\DSH-home，
-# 而大肥鱼宿主读到的是 D 盘这份，跟着它走就会又变成"两个 home、两份插件清单"。
+# 注意：不要读环境里的 DSH_HOME —— 旧机器曾设成 E:\DSH-home。
+# 统一读 v2 的 dsh_web\dshhome（可用 DFY_DSH_UI_HOME 覆盖）。
 DSH_HOME = os.environ.get("DFY_DSH_UI_HOME") or os.path.join(BASE, "dsh_web", "dshhome")
 
 

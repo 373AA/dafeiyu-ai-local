@@ -5671,14 +5671,13 @@ try:
 except Exception:
     pass
 
-# DSH 插件转接口：后台把兼容宿主拉起来（不阻塞界面）。
-# 宿主是 D:/大肥鱼AI/dsh_host/host.mjs，负责加载 DSH 插件并把
-# 「插件注入的提示词 + 注册的工具」开成 HTTP 给机器人和界面用。
+# DSH 插件兼容宿主：默认关闭（减少常驻兼容层），需要时用 DFY_DSH_HOST_ENABLED=1
+# 或设置里 dsh_host_enabled=true 显式开启；离线探测仍由市场按需拉起 host.mjs。
 def _boot_dsh_host():
     try:
         import dfy_dsh
         if not dfy_dsh.enabled():
-            print("[DSH] 转接口已在设置里关闭")
+            print("[DSH] 兼容宿主默认关闭（DFY_DSH_HOST_ENABLED=1 可开）")
             return
         r = dfy_dsh.ensure()
         print("[DSH] 宿主：%s" % r)

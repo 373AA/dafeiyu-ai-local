@@ -1,16 +1,9 @@
 /**
- * 模块解析钩子：把插件的 `@deepseek-ai/*` 依赖重定向到本宿主的 shim。
+ * 模块解析钩子：把插件的 `@deepseek-ai/*` 依赖解析到 v2 自带的官方 DSH 包。
  *
- * 为什么需要：插件装在 DSH 的 profile 里（E:\DSH-home\profiles\desktop\node_modules），
- * 它们 import 的内置包原本由 DSH 从 app 内部提供、磁盘上没有。Node 会从插件自身目录
- * 向上找 node_modules，够不到我们这里的 shim —— 所以在这一层截住。
- * 好处：完全不动 DSH 的目录，插件源码保持原样。
- *
- * 2026-11-20 补：只有 dsh-tools / dsh-home-paths / schemastery 三个手写 shim，
- * 插件一旦 import 别的内置包（dsh-llm、dsh-credentials、dsh-agent、dsh-session…）
- * 就直接 ERR_MODULE_NOT_FOUND，表现为「装上但加载不了」。所以加一条兜底：
- * shim 没有再落到真实 DSH 运行时里的那套 @deepseek-ai 包（D 盘 home，200+ 个齐全），
- * 这样插件拿到的是真实现，而不是我们编的假接口。
+ * 为什么需要：插件装在 DSH 的 profile 里，它们 import 的内置包由 DSH 从 app 内部提供、
+ * 磁盘上不一定在插件自己的 node_modules。这里优先走 v2 官方 dsh_web 的真包，
+ * 不再保留手写/hand-copied 的 @deepseek-ai 垫片，也不再用旧机器 D 盘路径兜底。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -18,17 +11,16 @@ import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HOST_DIR = dirname(fileURLToPath(import.meta.url))
-const SHIM_ROOT = join(HOST_DIR, 'node_modules', '@deepseek-ai')
+const WEB_MODULES = join(HOST_DIR, '..', 'dsh_web', 'node_modules')
 // 真实内置包所在目录（可用 DFY_SHIM_FALLBACK 覆盖；留空则关闭兜底）
 const REAL_ROOT = process.env.DFY_SHIM_FALLBACK === ''
   ? ''
-  : (process.env.DFY_SHIM_FALLBACK || 'D:/本地部署大肥鱼环境/dsh/profiles/desktop/node_modules/@deepseek-ai')
-// 内置包的传递依赖（yaml / picomatch 之类）只在引擎自己那套 node_modules 里：
-// profile 里的 @deepseek-ai 包都是 junction 指到引擎目录，按 junction 路径向上找
-// 就找不到了。这里把引擎的 node_modules 作为解析兜底，省得往用户 profile 里塞链接。
+  : (process.env.DFY_SHIM_FALLBACK || join(WEB_MODULES, '@deepseek-ai'))
+// 内置包的传递依赖（yaml / picomatch 之类）只在引擎自己那套 node_modules 里，
+// 这里把 v2 官方引擎的 node_modules 作为解析兜底。
 const ENGINE_MODULES = process.env.DFY_RESOLVE_FALLBACK === ''
   ? ''
-  : (process.env.DFY_RESOLVE_FALLBACK || 'D:/大肥鱼AI/dsh_web/node_modules')
+  : (process.env.DFY_RESOLVE_FALLBACK || WEB_MODULES)
 
 let _engineRequire = null
 function engineRequire() {
@@ -97,13 +89,7 @@ export async function resolve(specifier, context, nextResolve) {
     const name = slash === -1 ? rest : rest.slice(0, slash)
     const sub = slash === -1 ? '' : rest.slice(slash + 1)
 
-    // 1) 手写 shim 优先（它们是有意为之的最小实现，不能被动到真实包替换）
-    if (!sub) {
-      const shim = join(SHIM_ROOT, name, 'index.js')
-      if (existsSync(shim)) return hit(shim)
-    }
-
-    // 2) 兜底到真实 DSH 内置包
+    // 手写 shim 已移除；统一走 v2 官方 DSH 真包
     if (REAL_ROOT) {
       const pkgDir = join(REAL_ROOT, name)
       if (existsSync(pkgDir)) {
