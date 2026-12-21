@@ -124,6 +124,13 @@ STAGE2B_GROUPS = {
         "consolidate_set", "consolidate_reject", "consolidate_accept",
         "salience_status", "salience_set",
     ],
+    "dfy_policy_api": [
+        "tool_schemas", "tool_list", "tool_policy_get", "tool_policy_set", "tool_trusted_clear",
+        "aggregate_tool_policy_state", "audit_tool", "audit_tail", "audit_stats", "audit_open",
+        "policy_pre", "policy_after", "policy_status", "policy_proposals", "policy_scan",
+        "policy_apply", "policy_reject", "policy_rollback", "policy_enable", "policy_open_report",
+        "_policy_round_start",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -219,7 +226,8 @@ try:
                                   "check_update", "market_install", "plugin_forge_generate",
                                   "lib_info", "assoc_status", "get_time", "env_sense",
                                   "memory_search", "memory_add", "charcard_list", "cron_list",
-                                  "consolidate_pending", "playbook_list", "salience_status")
+                                  "consolidate_pending", "playbook_list", "salience_status",
+                                  "tool_schemas", "policy_status", "audit_tail")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
