@@ -583,10 +583,13 @@ def whale_send_dm(uid, text):
         return {"ok": False, "error": why}
     ok, r = C.bridge().call("bili_send_message",
                             {"receiver_uid": int(uid), "text": str(text)}, timeout=120)
-    if ok:
-        guard.spend_dm()
-        return {"ok": True}
-    return {"ok": False, "error": str(r)[:200]}
+    if not ok:
+        return {"ok": False, "error": str(r)[:200]}
+    d = _parse_obj(r)
+    if d.get("success") is False or d.get("ok") is False:
+        return {"ok": False, "error": str(d.get("error") or r)[:200]}
+    guard.spend_dm()
+    return {"ok": True, "message": d.get("message") or "私信已发送"}
 
 
 def whale_scan():
