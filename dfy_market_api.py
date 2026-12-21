@@ -220,9 +220,7 @@ def plugin_list():
         import dfy_market as _mk
         rows = _mk.installed() or {}
         for name, v in rows.items():
-            # 工作区（dfysdk）里的插件没有宿主名单，enabled 字段就是「已挂载」，
-            # 所以两处任一为真都算开着，否则市场装完会显示「已关」。
-            on = bool(v.get("host_enabled") or v.get("enabled"))
+            on = bool(v.get("enabled"))
             loaded = bool(v.get("loaded"))
             err = (v.get("load_error") or "").strip()
             present = bool(v.get("present"))
@@ -230,11 +228,11 @@ def plugin_list():
                 note = ("包目录丢了（package.json 里还记着），点一下重新安装就能修好"
                         if on else "包目录丢了，重新安装后才会生效")
             elif on and not loaded:
-                note = err[:160] or "已启用但宿主没加载起来"
+                note = err[:160] or "已启用但未加入 dsh.profile.bundles，仅作为普通依赖安装"
             elif on:
                 note = ""
             else:
-                note = "未加入宿主加载名单，打开开关后重启生效"
+                note = "未加入 profile bundles / 补丁名单，打开开关后生效"
             out.append({
                 "id": "dsh:" + name,
                 "pkg": name,

@@ -5,11 +5,11 @@
 
 | 仓库内（源） | 部署位置（运行副本） | 说明 |
 | --- | --- | --- |
-| `cloud_proxy.py`（仓根） | `G:\dafeiyu_v2\proxy\cloud_proxy.py` | 11435 代理；运行副本启动时自动把仓根提到 `sys.path` 首位，复用仓里的 `api_base` / `dfy_paths`（proxy 目录不再需要旧 `api_base.py`） |
+| `cloud_proxy.py`（仓根） | `G:\dafeiyu_v2\proxy\cloud_proxy.py` | 11435 代理（Ollama `/api/chat` + OpenAI `/v1/chat/completions`、`/v1/models`）；运行副本启动时自动把仓根提到 `sys.path` 首位，复用仓里的 `api_base` / `dfy_paths`（proxy 目录不再需要旧 `api_base.py`） |
 | `proxy/start-proxy.ps1` | `G:\dafeiyu_v2\proxy\start-proxy.ps1` | 11435 独立启停脚本 |
 | `LauncherV2.cs` / `AudioDefault.cs` | `G:\dafeiyu_v2\tools\` | 统一启动器 `AI启动器v2.exe` 的 C# 源码与音频辅助 |
 | `novalcard/index.html` | `G:\dafeiyu_v2\tools\novalcard\index.html` | 角色卡网页工具 |
-| `start-v2.ps1` / `stop-v2.ps1` | `G:\dafeiyu_v2\` | v2 整体启停（端口 11435/11437/11439/1933/6800） |
+| `start-v2.ps1` / `stop-v2.ps1` | `G:\dafeiyu_v2\` | v2 整体启停（端口 11435/11437/11439/11440/1933） |
 | `ov-server/run_server.py` | `G:\dafeiyu_v2\ov-server\run_server.py` | OpenViking 启动 shim（venv 为第三方安装产物，不入库） |
 | `ov-server/start-ov-server.ps1` | `G:\dafeiyu_v2\ov-server\start-ov-server.ps1` | OpenViking 启动脚本 |
 | `tools/<文件名>`（17 个） | `G:\dafeiyu_v2\tools\` | v2 辅助脚本/探针源码：`clean-baseline-soak.ps1`、`ensure-work-ready.ps1`、`start/stop-sovits-cpu.ps1`、`tts-engine.ps1`、`dfy_st_bridge.py`（11436 酒馆桥）、`lib_embed.py`、`lib_eval.py`、`lib_sync.py`、4 份 `lib_eval_*.json` 基线、`selftest_st_dfy_{call,events,ext}.py` |

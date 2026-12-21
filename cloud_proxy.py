@@ -6,6 +6,7 @@
 
     Ollama 协议 (11435)  ──►  本代理  ──►  /v1/chat/completions (云端)
     Ollama 协议 (11435)  ──►  本代理  ──►  11434 (本地模式，纯透传)
+    OpenAI 协议 (11435 /v1/chat/completions、/v1/models) ──► 原样透传上游（云端/本地 llama.cpp）
 
 启动：
     python cloud_proxy.py            # 默认 11435
@@ -1695,12 +1696,130 @@ async def handle_config_post(request):
     return web.json_response({"ok": True, "enabled": c["enabled"]}, headers=CORS)
 
 
+def _openai_error(status, msg, etype="invalid_request_error"):
+    """OpenAI 风格错误体，方便标准客户端解析。"""
+    return web.json_response(
+        {"error": {"message": str(msg), "type": etype, "code": int(status)}},
+        status=status, headers=CORS)
+
+
+def _openai_target(base, default_v1=True):
+    """把配置里的基地址拼成 /v1/chat/completions 或 /v1/models 的完整 URL。"""
+    b = str(base or "").strip().rstrip("/")
+    if not b:
+        return ""
+    if b.endswith("/chat/completions"):
+        return b
+    if b.endswith("/v1"):
+        return b + ("/chat/completions" if default_v1 else "/models")
+    return b + ("/v1/chat/completions" if default_v1 else "/v1/models")
+
+
+async def handle_openai_chat(request):
+    """OpenAI 兼容入口：POST /v1/chat/completions。
+
+    与 /api/chat（Ollama 协议）并存：入参和出参都保持 OpenAI 原生格式，
+    流式 SSE / 非流式 JSON / tools / reasoning 字段原样透传给上游，不做二次翻译。
+    上游配置为 Anthropic 线时返回 501（该协议转换只在 Ollama 入口 /api/chat 提供）。
+    """
+    raw = await request.read()
+    try:
+        body = json.loads(raw or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+    except Exception as e:
+        return _openai_error(400, "请求体不是合法 JSON：%s" % e)
+
+    c = cfg()
+    model = resolve_model(body, c)
+    try:
+        if c.get("enabled"):
+            if upstream_wire(c, model) == "anthropic":
+                return _openai_error(
+                    501,
+                    "11435 当前上游为 Anthropic 线（wire=anthropic），/v1/chat/completions "
+                    "仅支持 OpenAI 兼容上游；请改用 Ollama 入口 /api/chat，或把 wire 设为 openai。",
+                    "invalid_request_error")
+            body["model"] = model
+            target = upstream_url(c)
+            headers = cloud_headers(c)
+            kw = session_kwargs(c)
+        elif llama_mode(c):
+            target = _openai_target(api_base.llamacpp_url(c))
+            if not target:
+                return _openai_error(503, "本地 llama.cpp 地址未配置", "api_error")
+            body["model"] = model
+            headers = {"Content-Type": "application/json"}
+            kw = {"trust_env": False, "timeout": ClientTimeout(total=None, sock_read=600)}
+        else:
+            target = _openai_target(LOCAL)
+            body["model"] = model
+            headers = {"Content-Type": "application/json"}
+            kw = {"trust_env": False, "timeout": ClientTimeout(total=None, sock_read=600)}
+    except Exception as e:
+        return _openai_error(500, "解析路由失败：%s" % e, "api_error")
+
+    try:
+        async with ClientSession(**kw) as s:
+            async with s.post(target, json=body, headers=headers) as up:
+                ctype = up.headers.get("Content-Type") or "application/json"
+                if up.status != 200:
+                    txt = await up.text()
+                    _mark_error(up.status, extract_msg(txt))
+                    return web.Response(
+                        status=up.status, text=txt,
+                        headers=dict(CORS, **{"Content-Type": ctype,
+                                              "Cache-Control": "no-cache"}))
+                # 成功：状态码/响应头以外原样转发（SSE 逐块透传），不改写内容
+                resp = web.StreamResponse(
+                    status=up.status,
+                    headers=dict(CORS, **{"Content-Type": ctype,
+                                          "Cache-Control": "no-cache"}))
+                await resp.prepare(request)
+                async for chunk in up.content.iter_any():
+                    if chunk:
+                        await resp.write(chunk)
+                await resp.write_eof()
+                return resp
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        _mark_error(0, str(e))
+        return _openai_error(502, "连接上游失败：%s" % e, "api_error")
+
+
+async def handle_openai_models(request):
+    """GET /v1/models：给 OpenAI 兼容客户端列出当前可用模型。"""
+    c = cfg()
+    ids = []
+    if c.get("enabled"):
+        try:
+            ids = list(api_base.cloud_model_ids(c) or [])
+        except Exception:
+            ids = []
+        if not ids:
+            ids = [resolve_model({}, c)]
+    elif llama_mode(c):
+        info = await _llama_info()
+        ids = [i for i in info.get("ids") or [] if i]
+        if not ids:
+            ids = [resolve_model({}, c)]
+    else:
+        ids = [resolve_model({}, c)]
+    now = int(time.time())
+    data = [{"id": str(i), "object": "model", "created": now, "owned_by": "dafeiyu"}
+            for i in ids if i]
+    return web.json_response({"object": "list", "data": data}, headers=CORS)
+
+
 def make_app():
     app = web.Application(client_max_size=64 * 1024 * 1024)
     app.router.add_route("OPTIONS", "/{tail:.*}", options)
     app.router.add_post("/api/chat", handle_chat)
     app.router.add_post("/api/generate", handle_generate)
     app.router.add_post("/api/show", handle_show)
+    app.router.add_post("/v1/chat/completions", handle_openai_chat)
+    app.router.add_get("/v1/models", handle_openai_models)
     app.router.add_post("/v1/embeddings", handle_embeddings)
     app.router.add_get("/api/tags", handle_tags)
     app.router.add_get("/api/ps", handle_ps)

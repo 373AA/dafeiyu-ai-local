@@ -460,8 +460,8 @@ def _profile_bundles():
 def installed():
     """已装插件：以 profile 的 package.json 为准（DSH 也看这个）。
 
-    兼容宿主已移除：enabled / host_enabled / loaded 现在反映 profile 的
-    dsh.profile.bundles 声明与磁盘存在性，不代表 6800 常驻进程的实时加载结果。
+    enabled / loaded 反映 profile 的 dsh.profile.bundles 声明与补丁名单；
+    loaded = 磁盘存在且在 bundles 中，不再依赖已移除的 6800 常驻宿主。
     """
     deps = _profile_deps()
     patch = _patch_names()
@@ -481,7 +481,6 @@ def installed():
             "present": present,
             "enabled": (name in patch) or declared,
             "patch_id": patch.get(name, ""),
-            "host_enabled": declared,
             "loaded": bool(present and declared),
             "load_error": "",
             "description": (meta.get("description") or "")[:200],
@@ -503,7 +502,6 @@ def installed():
                 "present": True,
                 "enabled": bool(row.get("mounted")),
                 "patch_id": "dshwork",
-                "host_enabled": False,
                 "loaded": bool(row.get("mounted")),
                 "load_error": "",
                 "description": row.get("desc") or "",
@@ -1672,8 +1670,8 @@ def install(spec, name_hint=""):
                 log("装后回收内置包失败（不致命）：%r" % _e, "WARN")
             patched = _register_patch(name)
             r["patch"] = patched
-            # 兼容宿主已移除：启用状态看 profile 的 dsh.profile.bundles（官方 CLI 会写入）
-            r["host_enabled"] = name in set(_profile_bundles())
+            # 启用状态看 profile 的 dsh.profile.bundles（官方 CLI 会写入）
+            r["enabled"] = name in set(_profile_bundles())
             r["need_restart"] = True
             r["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
             # 同步到 web / dfyweb，DSH 原生 web 页面才看得到、加载得到
@@ -1768,7 +1766,7 @@ def install(spec, name_hint=""):
         _add_bundle(main_name)
     except Exception as _e_b:
         log("写 profile bundles 失败（不致命）：%r" % _e_b, "WARN")
-    host_on = main_name in set(_profile_bundles())
+    enabled = main_name in set(_profile_bundles())
 
     log("安装完成 %s v%s（挂载 %d，跳过 %d，%.1fs）"
         % (main_name, version, len(linked), len(skipped), time.time() - t0))
@@ -1785,7 +1783,7 @@ def install(spec, name_hint=""):
         "skipped": skipped,
         "failed": failed,
         "patch": patched,
-        "host_enabled": host_on,
+        "enabled": enabled,
         "mirrored": mirrored,
         "elapsed": round(time.time() - t0, 1),
         "need_restart": True,

@@ -29,5 +29,5 @@ foreach ($id in $ids) {
 }
 "stopped $stopped process(es)"
 Start-Sleep -Seconds 1
-$left = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in @(11435, 11437, 11439, 11440, 6800, 6811, 6812, 1933) } | ForEach-Object { $o = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue; if ($o -and (([string]$o.CommandLine) -like '*dafeiyu_v2*' -or ([string]$o.ExecutablePath) -like "$V2\*")) { $_.LocalPort } })
+$left = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in @(11435, 11437, 11439, 11440, 6811, 6812, 1933) } | ForEach-Object { $o = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue; if ($o -and (([string]$o.CommandLine) -like '*dafeiyu_v2*' -or ([string]$o.ExecutablePath) -like "$V2\*")) { $_.LocalPort } })
 if ($left.Count -gt 0) { "still listening (v2): $($left -join ', ')" } else { "v2 ports clear" }
