@@ -425,7 +425,7 @@ try:
     sw8 = S.start("取消整轮测试", chat8, impls=mk_impls(), schemas=T.schemas(),
                   opts=opts(max_workers=1), on_event=None)
     t0 = time.monotonic()
-    ok_run = wait_for(lambda: any((x.get("status") == "running") for x in sw8.snapshot()["subtasks"]), 3.0)
+    ok_run = wait_for(lambda: len(started8) >= 1 and any((x.get("status") == "running") for x in sw8.snapshot()["subtasks"]), 3.0)
     c8 = S.cancel(sw8.run_id)
     snap8 = S.wait(sw8.run_id, 10)
     ck("8a 运行中取消整轮：状态 cancelled、全部子任务 cancelled、未启动排队任务",
@@ -455,7 +455,7 @@ try:
     chat9 = Chat(plan=jplan(sub("t1", "A", tools=["read_file"]), sub("t2", "B", tools=["read_file"])),
                  worker=worker9, supervisor=ok_supervisor(["t1", "t2"]))
     sw9 = S.start("取消单个测试", chat9, impls=mk_impls(), schemas=T.schemas(), opts=opts(max_workers=2))
-    ok9 = wait_for(lambda: sum(1 for x in sw9.snapshot()["subtasks"] if x["status"] == "running") == 2, 3.0)
+    ok9 = wait_for(lambda: len(started9) >= 2 and sum(1 for x in sw9.snapshot()["subtasks"] if x["status"] == "running") == 2, 3.0)
     r_retry_running = sw9.retry_sub("t1")
     r_cs = S.cancel_sub(sw9.run_id, "t1")
     snap9 = S.wait(sw9.run_id, 10)

@@ -206,6 +206,7 @@ try:
        all(k in cs for k in ("_dfy_mod", "delay_after", "route_model", "difficulty_route"))
        and all(k in px for k in ("_dfy_mod", "delay_after", "route_model", "difficulty_route")))
     msrc = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
+    msrc += open(os.path.join(SRC, "dfy_memory_api.py"), encoding="utf-8").read()
     ck("33 memory_search RRF fusion wired", "RRF（Reciprocal Rank Fusion）" in msrc and "_vec_order" in msrc and "_lr[" in msrc)
     ck("34 existing winners still intact (HyDE / PPR)", "def rewrite_query" in sr and "activate_text" in open(os.path.join(SRC, "dfy_assoc.py"), encoding="utf-8").read())
 finally:

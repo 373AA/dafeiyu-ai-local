@@ -331,7 +331,8 @@ try:
        all(k in main_src.rsplit("window.expose", 1)[1][:14000] for k in
            ["consolidate_status", "consolidate_run", "consolidate_pending", "consolidate_accept",
             "consolidate_reject", "consolidate_set", "salience_status", "salience_set"]))
-    ms = main_src[main_src.find("def memory_search"):main_src.find("def _sync_pet_memory")]
+    mem_src = open(os.path.join(SRC, "dfy_memory_api.py"), "r", encoding="utf-8").read()
+    ms = mem_src[mem_src.find("def memory_search"):mem_src.find("def _sync_pet_memory")]
     ck("C12 memory_search calls note_recall and returns id", "note_recall" in ms and '"id": it.get("id")' in ms)
     ck("C13 boot thread wired", "name=\"consolidate\"" in main_src and "def _boot_consolidate" in main_src)
 finally:

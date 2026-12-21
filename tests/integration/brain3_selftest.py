@@ -115,11 +115,11 @@ try:
     ck("17 consolidate config/status has recency keys", stt_c["config"]["recency_on"] is True
        and stt_c["config"]["recency_halflife_days"] == 30 and stt_c["config"]["recency_floor"] == 0.55)
 
-    # memory_search：从真 大肥鱼AI.py 用 ast 抽出函数，注入假依赖跑
-    main_src = open(os.path.join(SRC, "大肥鱼AI.py"), "r", encoding="utf-8").read()
+    # memory_search 已按阶段 2b 拆到 dfy_memory_api.py：从真模块用 ast 抽出函数，注入假依赖跑
+    main_src = open(os.path.join(SRC, "dfy_memory_api.py"), "r", encoding="utf-8").read()
     tree = ast.parse(main_src)
     fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "memory_search"]
-    ck("18 memory_search exists in main app", len(fn) == 1)
+    ck("18 memory_search exists in memory module", len(fn) == 1)
     ns = {
         "time": time, "json": json,
         "load_memory": lambda: json.load(open(mem_path, encoding="utf-8")),

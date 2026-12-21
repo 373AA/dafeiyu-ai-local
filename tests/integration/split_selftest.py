@@ -98,6 +98,17 @@ STAGE2B_GROUPS = {
         "_last_cpu", "_cpu_percent", "_W32_LOCK", "_MEMSTATUSEX", "_LASTINPUTINFO", "_MS", "_LI",
         "_mem_percent", "_idle_seconds", "_active_window", "_gpu_cache", "_gpu_info", "env_sense",
     ],
+    "dfy_memory_api": [
+        "MEM_KINDS", "_MEM_KIND_RULES", "_MEM_CHITCHAT", "_MEM_JUNK", "_MEM_EVENT", "_MEM_CODE",
+        "_MEM_PREF", "_MEM_DEIXIS", "_MEM_VAGUE", "_MEM_ACTION", "_MEM_ONESHOT", "_MEM_EXPLICIT",
+        "_mem_kind_of", "_default_memory", "_mem_migrate", "load_memory", "_mem_norm_items",
+        "save_memory", "memory_add", "memory_delete", "memory_update", "_mem_locked",
+        "_mem_vec_cache", "memory_rank", "memory_search", "_sync_pet_memory", "remember_fact",
+        "_olivia_memory_add", "_olivia_mood_extras", "_mem_explicit_pin", "_mem_key",
+        "_mem_sim", "_mem_contained", "_mem_clean", "_mem_grounded", "_mem_pick_kind",
+        "_mem_from_assistant", "_mem_pref_already_global", "reflect_memory",
+        "_reflect_memory_locked", "_MEM_LOCK",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -183,11 +194,13 @@ try:
                   "_market_api.PLUGIN_MANIFEST = PLUGIN_MANIFEST",
                   "_library_api.KB_DIR = kb_dir",
                   "_library_api.WINDOW = window",
-                  "_library_api.RECENT_USER_TEXT = _recent_user_text"):
+                  "_library_api.RECENT_USER_TEXT = _recent_user_text",
+                  "_memory_api.MEMORY_FILE = memory_file"):
         ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
                                   "check_update", "market_install", "plugin_forge_generate",
-                                  "lib_info", "assoc_status", "get_time", "env_sense")
+                                  "lib_info", "assoc_status", "get_time", "env_sense",
+                                  "memory_search", "memory_add")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
