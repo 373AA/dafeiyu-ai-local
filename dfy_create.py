@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """AI 创作：文生图，作品落在 <DATA>/create。
 
-引擎用百炼「通义万相」——和聊天模型同一把 key（cloud_config.json 里的 api_key），
-不用另配。实测 wanx2.1-t2i-turbo 1024 图 9~13 秒、plus 约 17 秒。
+引擎用百炼「通义万相」——Key 与聊天分开配：优先读 cloud_config.json 的
+`dashscope_api_key`，其次环境变量 DASHSCOPE_API_KEY；只有聊天本身也走百炼
+（base_url 含 dashscope.aliyuncs.com）时才复用 `api_key`，避免把 DeepSeek 等
+别家的 Key 误打到百炼报 InvalidApiKey。
+实测 wanx2.1-t2i-turbo 1024 图 9~13 秒、plus 约 17 秒。
 
 为什么不做本地 SD：本机出 1024 图要先起 WebUI、跑几十秒，日常"说一句出张图"
 的体验差得远；本地 Forge/SD 留作可选后端（BACKENDS 里先只放云）。
@@ -36,24 +39,41 @@ POLL = 3.0
 
 
 def _cfg():
+    """程序目录里的默认配置 + 数据目录里的用户配置；数据目录优先（用户改的是这份）。"""
+    merged = {}
     for p in (os.path.join(HERE, "cloud_config.json"),
               os.path.join(DATA, "cloud_config.json")):
         try:
             with open(p, encoding="utf-8") as f:
-                return json.load(f)
+                d = json.load(f)
+            if isinstance(d, dict):
+                merged.update(d)
         except Exception:
             continue
-    return {}
+    return merged
 
 
 def _key():
-    return str(_cfg().get("api_key") or "").strip()
+    """百炼出图 Key：dashscope_api_key（或环境变量）优先，聊天也走百炼才复用 api_key。"""
+    cfg = _cfg()
+    for name in ("dashscope_api_key", "create_api_key"):
+        v = str(cfg.get(name) or "").strip()
+        if v:
+            return v
+    v = str(os.environ.get("DASHSCOPE_API_KEY") or "").strip()
+    if v:
+        return v
+    base = str(cfg.get("base_url") or "")
+    if "dashscope.aliyuncs.com" in base:
+        return str(cfg.get("api_key") or "").strip()
+    return ""
 
 
 def _req(path, body=None, async_hdr=False, timeout=40):
     key = _key()
     if not key:
-        raise RuntimeError("没配 api_key（cloud_config.json）")
+        raise RuntimeError("没配百炼出图 Key：在 cloud_config.json 加 dashscope_api_key"
+                           "（或设环境变量 DASHSCOPE_API_KEY）；它和聊天 Key 分开")
     headers = {"Authorization": "Bearer " + key}
     data = None
     if body is not None:
@@ -70,7 +90,7 @@ def _req(path, body=None, async_hdr=False, timeout=40):
 HINTS = {
     "Arrearage": "百炼账号欠费或免费额度用尽（聊天模型也走这把 key，会一起停）。"
                  "去阿里云百炼控制台充值/查用量后再试",
-    "InvalidApiKey": "api_key 无效，检查 cloud_config.json 里的 api_key",
+    "InvalidApiKey": "百炼 Key 无效：检查 cloud_config.json 的 dashscope_api_key（别把 DeepSeek 等别家的 Key 填进来）",
     "InvalidParameter": "参数不对（模型名或尺寸不被接受）",
     "DataInspectionFailed": "提示词被内容审核拦了，换个说法",
     "Throttling": "调用太频繁，等几秒再点",

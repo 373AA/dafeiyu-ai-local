@@ -173,21 +173,22 @@ def hello(name):               # 前端 window.pywebview.api.hello('xx')
 
 ## ⚠️ B 站插件的额外前提
 
-`bili_pond` / `bili_whale` 不是独立实现，它们**复用 DSH 已有的 `bili-duty` 工作区**，
-默认路径 `~/.dsh/bili-duty/`（Windows 上是 `C:\Users\<你>\.dsh\bili-duty\`）。
-那里存放着登录态、判重表 `seen.md`、记忆、历史日报和日记。
+`bili_pond` / `bili_whale` 不是独立实现，它们**复用 `bili-duty` 工作区**。
+v2 默认走 `DSH_HOME`（`dsh_web/dshhome/`），所以工作区是
+`dsh_web/dshhome/bili-duty/`；源码里从 `dsh-bili-pond@1.3.14` 的 vendored
+`bilibili-mcp` 铺好了 `mcp_server.py`、`asr.py`、`duty.md`，并在 `.venv`
+装了 `requirements.txt`（`bilibili-api-python`、`mcp<2`、`qrcode[pil]`）。
+这里存放登录态 `bili_credential.json`、配置、判重表 `seen.md`、记忆、历史日报和日记。
 
-**如果你没有这个工作区，这两个插件跑不起来**——它们会找不到登录态和判重表。
-可以用环境变量指到别处：
-
-```bash
-set BILI_DUTY_HOME=E:\my-bili-workspace
-```
-
-没有 DSH 环境的话，建议直接在设置里把这两个插件关掉，其余四个插件不受影响。
+**还差最后一步：B 站扫码登录**（凭证不能代填）。启动后进「B站鱼塘」点扫码，
+或调用 `bili_login_qr` 后轮询 `bili_login_check`，成功后凭证落在
+`bili-duty/bili_credential.json`；`bili_whale`（养鱼）共用这份登录态。
+工作区可用 `BILI_DUTY_HOME` 指到别处；没登录时插件不会崩，只是无法拉 B 站数据。
 
 风控方面，`bili_whale` 默认**全部关闭**，开之前请自己想清楚——它带读/写预算、
 冷却时间和撞 412/429 自动熔断，但这些只是降低风险，不是免死金牌。
+
+外部账号/Key 的完整落点与补齐步骤见 [`docs/外部能力与Key配置.md`](docs/外部能力与Key配置.md)。
 
 ---
 

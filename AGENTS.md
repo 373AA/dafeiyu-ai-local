@@ -28,7 +28,7 @@
 
 1. `python -m py_compile 大肥鱼AI.py <新模块>`
 2. `tests\integration\split_selftest.py`（84 项 + G1 行数门禁）
-3. 13 个 integration 全过、`tests\integration\tooltest.py` 141/141
+3. 14 个 integration 全过、`tests\integration\tooltest.py` 141/141
 4. `python tools\e2e_preflight.py --json G:\dafeiyu_v2\logs\e2e-preflight.json` 无 FAIL（warning 为外部账号/历史日志缺口）
 5. `check-v2.ps1 -Deep` exit 0；重启后 8 端口 LISTEN，`main.err.log` / `proxy.err.log` 0 字节，`ui-error.log` 仅 `[diag]`
 5. 提交并 push，回填 `G:\dafeiyu_v2\README.md`、`E:\doubaozhuangyong\dafeiyu\备忘-未完成清单.md` 与当轮工作文档。

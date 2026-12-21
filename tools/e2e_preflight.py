@@ -209,7 +209,8 @@ def run(v2):
             ok = False
         rec("writable", name, ok, p)
 
-    # 7. 关键配置 & 外部能力缺口（缺失只记 warning）
+    # 7. 关键配置 & 外部能力缺口（只读；密钥只报是否配置，不打印内容）
+    cfg = {}
     cfg_path = os.path.join(data, "cloud_config.json")
     try:
         cfg = json.load(open(cfg_path, encoding="utf-8"))
@@ -231,20 +232,70 @@ def run(v2):
         rec("config", "api_config 可读", True, "非空字段=%d" % nkeys, warn_only=True)
     except Exception as e:
         rec("config", "api_config 可读", False, repr(e), warn_only=True)
-    # 外部账号/凭据：只检查配置文件存在性，不读取/打印密钥
-    ext_files = {
-        "qq": ["qq_config.json"], "bilibili": ["bili_config.json", "bilibili_config.json"],
-        "live": ["live_config.json"], "fish": ["fish_config.json", "aquarium.json"],
-        "tts": ["voice_profiles.json"], "tavern": ["tavern_resources.json"],
-    }
+
+    # 8. 外部能力：按真实落点检查，不再猜 config 文件名
+    from urllib.parse import urlparse
+    ext = {}
     gaps = []
-    for cap, names in ext_files.items():
-        found = [n for n in names if os.path.isfile(os.path.join(data, n))]
-        if not found:
-            gaps.append(cap)
-    report["info"]["external_caps_config"] = {"missing_or_manual_check": gaps}
+    base_url = str(cfg.get("base_url") or "")
+    chat_host = urlparse(base_url).hostname or ""
+    chat_is_dash = "dashscope.aliyuncs.com" in chat_host
+    own_dash = bool(str(cfg.get("dashscope_api_key") or cfg.get("create_api_key") or "").strip()
+                    or os.environ.get("DASHSCOPE_API_KEY"))
+    image_ok = own_dash or (chat_is_dash and bool(str(cfg.get("api_key") or "").strip()))
+    ext["image_create"] = {"ok": image_ok, "has_dashscope_api_key": own_dash,
+                           "chat_is_dashscope": chat_is_dash, "chat_host": chat_host}
+    if not image_ok:
+        gaps.append("出图缺百炼 Key：cloud_config.json 需加 dashscope_api_key（当前聊天 Key 属于 %s，不能混用）" % (chat_host or "未知"))
+
+    # B站：鱼塘 + 养鱼共用 dshhome/bili-duty（mcp_server + .venv + 扫码凭证）
+    dsh_root = os.environ.get("DSH_HOME") or os.path.join(src, "dsh_web", "dshhome")
+    bili_dir = os.path.join(dsh_root, "bili-duty")
+    bili_script = os.path.isfile(os.path.join(bili_dir, "mcp_server.py"))
+    bili_venv = os.path.isfile(os.path.join(bili_dir, ".venv", "Scripts", "python.exe"))
+    cred = os.path.join(bili_dir, "bili_credential.json")
+    bili_login = os.path.isfile(cred) and os.path.getsize(cred) > 2
+    bili_ok = bili_script and bili_venv and bili_login
+    ext["bilibili_and_whale"] = {"ok": bili_ok, "workspace": bili_script,
+                                 "venv": bili_venv, "logged_in": bili_login, "home": bili_dir}
+    if not bili_script:
+        gaps.append("B站鱼塘/养鱼缺工作区脚本：%s" % bili_dir)
+    elif not bili_venv:
+        gaps.append("B站鱼塘/养鱼缺 bili-duty/.venv（依赖 bilibili-api-python、mcp<2、qrcode）")
+    elif not bili_login:
+        gaps.append("B站未登录：工作区已就绪，需在界面点「扫码登录」或调用 bili_login_qr 扫码")
+
+    # 直播：不依赖外部账号/Key（本机模型 + Edge TTS），配置是 settings.json 里的 live_* 默认值
+    live_plugin = os.path.isfile(os.path.join(src, "plugins", "live_cast.py"))
+    ext["live_cast"] = {"ok": live_plugin, "external_account": False, "config": "settings.json 的 live_*（有默认值）"}
+    if not live_plugin:
+        gaps.append("直播插件文件缺失：plugins/live_cast.py")
+
+    # TTS：音色档案 + 本机 GPT-SoVITS 模型（无外部 Key）
+    voice_ok = False
+    voice_detail = {}
+    try:
+        vp = json.load(open(os.path.join(data, "voice_profiles.json"), encoding="utf-8"))
+        active = vp.get("active") or "olivia"
+        prof = next((p for p in vp.get("profiles") or [] if p.get("id") == active), None)
+        if prof:
+            md = ((prof.get("sovits") or {}).get("model_dir") or "")
+            voice_detail = {"active": active, "engine": prof.get("engine"),
+                            "model_dir": md, "model_dir_exists": bool(md and os.path.isdir(md))}
+            voice_ok = bool(md and os.path.isdir(md))
+    except Exception as e:
+        voice_detail = {"error": repr(e)}
+    ext["tts"] = dict(voice_detail, ok=voice_ok)
+    if not voice_ok:
+        gaps.append("TTS 音色档案或 GPT-SoVITS 模型目录缺失（data/voice_profiles.json）")
+
+    # QQ：按用户决定最后接入，这里只报 deferred，不算缺口
+    ext["qq"] = {"ok": True, "status": "deferred",
+                 "note": "按决定最后接入；配置在 settings.json 的 qq_*，需 NapCat/OneBot 在线"}
+    report["info"]["external_caps"] = ext
+    report["info"]["external_gaps"] = gaps
     if gaps:
-        report["warnings"].append("外部能力需人工确认账号/Key/只读边界：" + ",".join(gaps))
+        report["warnings"].append("外部能力待补：" + "；".join(gaps))
 
     try:
         os.rmdir(os.path.join(tmp, "data"))
