@@ -93,6 +93,11 @@ STAGE2B_GROUPS = {
         "lib_confidence", "lib_whitelist_scan", "lib_whitelist_apply",
         "assoc_candidates_list", "assoc_feedback", "lib_search_text", "lib_read_text",
     ],
+    "dfy_env_api": [
+        "get_time", "get_time_brief", "get_env",
+        "_last_cpu", "_cpu_percent", "_W32_LOCK", "_MEMSTATUSEX", "_LASTINPUTINFO", "_MS", "_LI",
+        "_mem_percent", "_idle_seconds", "_active_window", "_gpu_cache", "_gpu_info", "env_sense",
+    ],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()
@@ -182,7 +187,7 @@ try:
         ck("C4 runtime hook present: " + token, token in main_src)
     miss_expose_2b = [n for n in ("cloud_config_get", "create_t2i", "voice_profile_list",
                                   "check_update", "market_install", "plugin_forge_generate",
-                                  "lib_info", "assoc_status")
+                                  "lib_info", "assoc_status", "get_time", "env_sense")
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
