@@ -237,6 +237,7 @@ def run(v2):
     from urllib.parse import urlparse
     ext = {}
     gaps = []
+    disabled = []
     base_url = str(cfg.get("base_url") or "")
     chat_host = urlparse(base_url).hostname or ""
     chat_is_dash = "dashscope.aliyuncs.com" in chat_host
@@ -244,9 +245,11 @@ def run(v2):
                     or os.environ.get("DASHSCOPE_API_KEY"))
     image_ok = own_dash or (chat_is_dash and bool(str(cfg.get("api_key") or "").strip()))
     ext["image_create"] = {"ok": image_ok, "has_dashscope_api_key": own_dash,
-                           "chat_is_dashscope": chat_is_dash, "chat_host": chat_host}
+                           "chat_is_dashscope": chat_is_dash, "chat_host": chat_host,
+                           "status": "ok" if image_ok else "disabled_no_key"}
     if not image_ok:
-        gaps.append("出图缺百炼 Key：cloud_config.json 需加 dashscope_api_key（当前聊天 Key 属于 %s，不能混用）" % (chat_host or "未知"))
+        # 用户已明确停用百炼 Key：出图记 disabled，不作为阻塞缺口
+        disabled.append("出图（百炼 Key 已停用；恢复时在 cloud_config.json 配 dashscope_api_key）")
 
     # B站：鱼塘 + 养鱼共用 dshhome/bili-duty（mcp_server + .venv + 扫码凭证）
     dsh_root = os.environ.get("DSH_HOME") or os.path.join(src, "dsh_web", "dshhome")
@@ -254,7 +257,13 @@ def run(v2):
     bili_script = os.path.isfile(os.path.join(bili_dir, "mcp_server.py"))
     bili_venv = os.path.isfile(os.path.join(bili_dir, ".venv", "Scripts", "python.exe"))
     cred = os.path.join(bili_dir, "bili_credential.json")
-    bili_login = os.path.isfile(cred) and os.path.getsize(cred) > 2
+    bili_login = False
+    try:
+        cj = json.load(open(cred, encoding="utf-8"))
+        bili_login = bool(str(cj.get("sessdata") or "").strip()
+                          and str(cj.get("dedeuserid") or "").strip())
+    except Exception:
+        bili_login = False
     bili_ok = bili_script and bili_venv and bili_login
     ext["bilibili_and_whale"] = {"ok": bili_ok, "workspace": bili_script,
                                  "venv": bili_venv, "logged_in": bili_login, "home": bili_dir}
@@ -294,6 +303,7 @@ def run(v2):
                  "note": "按决定最后接入；配置在 settings.json 的 qq_*，需 NapCat/OneBot 在线"}
     report["info"]["external_caps"] = ext
     report["info"]["external_gaps"] = gaps
+    report["info"]["external_disabled"] = disabled
     if gaps:
         report["warnings"].append("外部能力待补：" + "；".join(gaps))
 
