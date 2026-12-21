@@ -418,10 +418,25 @@ def _mount_browser_from_host(reason):
     return n
 
 
+def _work_tools():
+    """阶段 4 可选工具（worktree_util / apply_patch）：默认关，DFY_WORK_MODE=1 才并入。"""
+    try:
+        import dfy_worktree
+        if dfy_worktree.enabled():
+            return list(dfy_worktree.tool_defs())
+    except Exception:
+        pass
+    return []
+
+
 def _all_tools():
-    """注册表 + 本轮挂载的宿主工具。"""
+    """注册表 + 本轮挂载的宿主工具 + 工作模式可选工具。"""
     mounted = _HOST_MOUNT["specs"]
-    return TOOLS + mounted if mounted else TOOLS
+    extra = []
+    if mounted:
+        extra.extend(mounted)
+    extra.extend(_work_tools())
+    return TOOLS + extra if extra else TOOLS
 
 
 MAX_READ_BYTES = 4 * 1024 * 1024   # read_file 单次最多读这么多字节
@@ -1288,7 +1303,20 @@ def default_impls():
         # dsh_task 只有宿主能真跑（要起 DSH 内核），这里只给个明确提示
         "dsh_task": lambda a: {"ok": False,
                                "error": "dsh_task 需要由主程序执行（宿主没注入实现）"},
+        # 阶段 4 可选工具：只有 DFY_WORK_MODE=1 时才会出现在 by_name/schemas 里
+        "worktree_util": lambda a: _impl_worktree_util(a),
+        "apply_patch": lambda a: _impl_apply_patch(a),
     }
+
+
+def _impl_worktree_util(a):
+    import dfy_worktree
+    return dfy_worktree.tool_worktree(a)
+
+
+def _impl_apply_patch(a):
+    import dfy_worktree
+    return dfy_worktree.tool_apply_patch(a)
 
 
 def _selftest():

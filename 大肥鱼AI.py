@@ -3722,7 +3722,7 @@ _AGENT_CANCEL = threading.Event()
 
 def _agent_impls():
     """后端工具执行器：直接用主程序里那几个胖实现，保证和界面里手点一致。"""
-    return {
+    impls = {
         "read_file": lambda a: read_file(str(a.get("path") or "")),
         "list_dir": lambda a: list_dir(str(a.get("path") or "") or None),
         "web_search": lambda a: web_search(str(a.get("query") or "")),
@@ -3747,6 +3747,14 @@ def _agent_impls():
         "swarm_task": lambda a: _swarm_tool_task(a),
         "swarm_ctl": lambda a: _swarm_tool_ctl(a),
     }
+    try:
+        import dfy_worktree as _wt
+        if _wt.enabled():
+            impls["worktree_util"] = lambda a: _wt.tool_worktree(a)
+            impls["apply_patch"] = lambda a: _wt.tool_apply_patch(a)
+    except Exception:
+        pass
+    return impls
 
 
 def _swarm_impls():
@@ -4212,8 +4220,8 @@ def agent_run(messages, model=None, max_steps=4, auto=False, allow=None,
         names = set(tool_names or ())
         schemas = [t for t in tool_schemas()
                    if not names or (t.get("function") or {}).get("name") in names]
-        msgs_in = [dict(m) for m in messages] if nested else _with_pet_bridge(_with_skill_cards(
-            [dict(m) for m in messages]))
+        msgs_in = [dict(m) for m in messages] if nested else _with_stage4_context(_with_pet_bridge(_with_skill_cards(
+            [dict(m) for m in messages])))
         r = _dfy_agent.run(msgs_in, chat,
                            tools=schemas, impls=_agent_impls(),
                            max_steps=int(max_steps or 4), cancel=ev, ask=ask,
@@ -4399,6 +4407,34 @@ def _with_pet_bridge(msgs):
         return out
     except Exception:
         return msgs
+
+
+def _with_project_doc(msgs):
+    """阶段 4：把当前项目约定的 AGENTS.md / 大肥鱼.md（≤4KB）挂到 system 上。"""
+    try:
+        import dfy_project_doc as _pd
+        return _pd.inject(msgs)
+    except Exception:
+        return msgs
+
+
+def _with_stage4_context(msgs):
+    """项目约定 + 工作模式工具说明（未开启时都原样返回）。"""
+    out = _with_project_doc(msgs)
+    try:
+        import dfy_worktree as _wt
+        blk = (_wt.context_hint() or "").strip()
+        if not blk:
+            return out
+        out = [dict(m) for m in out]
+        for m in out:
+            if m.get("role") == "system":
+                m["content"] = (m.get("content") or "").rstrip() + "\n\n" + blk
+                return out
+        out.insert(0, {"role": "system", "content": blk})
+        return out
+    except Exception:
+        return out
 
 
 def _rolecard_skill_handler(task_text):
@@ -5021,7 +5057,7 @@ def agent_send(messages, model=None, max_steps=4, auto=False, allow=None, opts=N
         return _tool_gate_ask(name, args, auto=auto, allowed=allowed, source="agent")
 
     try:
-        r = _dfy_agent.run_stream(_with_pet_bridge(_with_skill_cards([dict(m) for m in messages])), chat_stream,
+        r = _dfy_agent.run_stream(_with_stage4_context(_with_pet_bridge(_with_skill_cards([dict(m) for m in messages]))), chat_stream,
                                   tools=tool_schemas(), impls=_agent_impls(),
                                   max_steps=int(max_steps or 4),
                                   on_event=on_event, cancel=_AGENT_CANCEL, ask=ask,
