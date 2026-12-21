@@ -277,29 +277,24 @@ try:
                       if n not in expose_chunk]
     ck("C4 stage2b APIs still listed in window.expose", not miss_expose_2b, miss_expose_2b)
 
-    # ================= C5. 阶段 2c 执行单路径 / 旧循环开关 =================
+    # ================= C5. 阶段 2c 收尾：旧工作台循环/旧前端泵已物理移除，统一 agent_send =================
     import dfy_agent as _DA
-    saved_legacy = os.environ.pop("DFY_LEGACY_LOOP", None)
-    try:
-        ck("C5 legacy loop default off", _DA.legacy_loop_enabled() is False)
-        os.environ["DFY_LEGACY_LOOP"] = "1"
-        ck("C5 DFY_LEGACY_LOOP=1 enables legacy loop", _DA.legacy_loop_enabled() is True)
-        os.environ["DFY_LEGACY_LOOP"] = "0"
-        ck("C5 DFY_LEGACY_LOOP=0 keeps legacy loop off", _DA.legacy_loop_enabled() is False)
-    finally:
-        os.environ.pop("DFY_LEGACY_LOOP", None)
-        if saved_legacy is not None:
-            os.environ["DFY_LEGACY_LOOP"] = saved_legacy
-    ck("C5 main defines _legacy_loop_enabled guard", "def _legacy_loop_enabled()" in main_src)
-    ck("C5 agent_decide default-disabled guard", '"_legacy_disabled": True' in main_src)
-    ck("C5 _wb_chat_stream legacy guard", "旧工作台循环已停用" in main_src)
-    ck("C5 page load injects __DFY_LEGACY_LOOP", "__DFY_LEGACY_LOOP=%s" in main_src)
+    ck("C5 dfy_agent.legacy_loop_enabled removed", not hasattr(_DA, "legacy_loop_enabled"))
+    ck("C5 main legacy loop guard removed",
+       "def _legacy_loop_enabled()" not in main_src and "def _wb_chat_stream(" not in main_src)
+    ck("C5 agent_decide is thin stub", '"_legacy_removed": True' in main_src and "_parse_action" not in main_src)
+    ck("C5 page no longer injects __DFY_LEGACY_LOOP", "__DFY_LEGACY_LOOP=%s" not in main_src)
     _legacy_js = open(os.path.join(SRC, "web", "public", "legacy-app.js"), encoding="utf-8").read()
-    ck("C5 legacy-app defines _legacyLoopOn", "function _legacyLoopOn()" in _legacy_js)
-    ck("C5 _agentModeOn respects legacy switch",
-       "if(_legacyLoopOn())return false;" in _legacy_js and "return has;" in _legacy_js)
-    ck("C5 old workbench loop gated in UI",
-       "旧工作台循环已停用" in _legacy_js and "if(!_legacyLoopOn())" in _legacy_js)
+    ck("C5 legacy-app _legacyLoopOn removed", "function _legacyLoopOn()" not in _legacy_js)
+    ck("C5 _agentModeOn single path", "if(_legacyLoopOn())" not in _legacy_js
+       and "agent_send);" in _legacy_js)
+    ck("C5 old workbench screen loop removed", "await agentLoop(" not in _legacy_js
+       and "agent_decide(task" not in _legacy_js)
+    ck("C5 old frontend pump removed", "window.__dfyPump===" not in _legacy_js
+       and "window.__dfyPump(" not in _legacy_js)
+    _tools_ts = open(os.path.join(SRC, "web", "src", "modules", "tools.ts"), encoding="utf-8").read()
+    ck("C5 tools.ts stops exposing __dfyPump", "w.__dfyPump" not in _tools_ts
+       and "export async function pump(" not in _tools_ts)
     ck("C5 agent_send remains unified stream entry",
        "agent_send(_agArgs.messages" in _legacy_js and "_dfy_agent.run_stream(" in agent_src)
 

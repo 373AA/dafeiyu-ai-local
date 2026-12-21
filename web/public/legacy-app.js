@@ -1122,43 +1122,17 @@ function toggleSearch(){
     setTimeout(()=>{bar.classList.remove('show');txt.classList.remove('show');bar.style.width='0'},700);
   },900);
 }
-function _legacyLoopOn(){
-  try{
-    if(window.__DFY_LEGACY_LOOP===true)return true;
-    if(window.__DFY_LEGACY_LOOP===false)return false;
-    return localStorage.getItem('dfy_legacy_loop')==='1';
-  }catch(e){return false}
-}
 function toggleWb(){
   // 工作模式 = 任务内核跑进消息流（第 157 块）；开关交给 work 模块管
   const W=window.__dfyWork;
   if(W&&W.toggle){W.toggle();return}
-  if(!_legacyLoopOn()){
-    addSysMsg('旧工作台循环已停用：默认统一走新循环；如确需旧看屏循环，设置 DFY_LEGACY_LOOP=1 后重启。');
-    return;
-  }
-  wbOn=!wbOn;
   const M=window.__dfySettings;
-  const p=(M&&!M.legacyOn())?M.wbPlan(wbOn):null;
-  const b=document.getElementById('wbBtn');
-  b.textContent=p?p.label:(wbOn?'工作模式（点我停）':'工作模式');
-  b.classList.toggle('on',wbOn);
-  if(p){
-    wbStop=p.stop;
-    try{window.pywebview.api[p.call]();}catch(e){}
-    addSysMsg(p.tip);
+  if(M&&typeof M.wbPlan==='function'&&!M.legacyOn()){
+    const p=M.wbPlan(false);
+    addSysMsg((p&&p.tip)||'工作模式已合并到新工作任务模式。');
     return;
   }
-  if(wbOn){
-    wbStop=false;
-    try{window.pywebview.api.wb_reset();}catch(e){}
-    addSysMsg('🖥 工作模式已开启：用读图模型看屏幕。每步操作会先问你确认再执行；随时点上面按钮停，停止会立即中断模型。');
-  }
-  else{
-    wbStop=true;
-    try{window.pywebview.api.wb_cancel();}catch(e){}
-    addSysMsg('⏹ 工作模式已停止');
-  }
+  addSysMsg('旧工作台循环已移除：请直接发送任务，由新工作任务模式（agent_send）执行。');
 }
 function addSysMsg(text){msgs.push({role:'assistant',content:text,think:'',ts:Date.now()});render();saveCurrentChat();}
 // —— 深度思考：插件存状态，这里只做开关和外观 ——
@@ -1294,49 +1268,8 @@ async function toggleDeepThink(){
   }catch(e){addSysMsg(onMod?M.failTipE(e):('⚠️ 切换失败：'+e))}
 }
 async function agentLoop(task){
-  if(!_legacyLoopOn()){
-    addSysMsg('旧工作台循环已停用：默认统一走新循环；如确需旧看屏循环，设置 DFY_LEGACY_LOOP=1 后重启。');
-    busy=false;toggleBtn();return;
-  }
-  const M=window.__dfyAgentLoop;
-  const onMod=!!(M&&!M.legacyOn());
-  let history='';
-  try{await window.pywebview.api.wb_reset();}catch(e){}
-  for(let step=1;step<=8;step++){
-    if(wbStop){addSysMsg(onMod?M.STOP:'⏹ 已停止');break;}
-    addSysMsg(onMod?M.stepSay(step):('👀 第'+step+'步：正在看屏幕分析…'));
-    let act;
-    try{act=await window.pywebview.api.agent_decide(task,history,step);}
-    catch(e){addSysMsg(onMod?M.decideFail(e):('❌ 决策出错：'+e.message));break;}
-    if(wbStop||act._cancelled){addSysMsg(onMod?M.STOP:'⏹ 已停止');break;}
-    history+=(onMod?M.historyLine(step,act):('\n第'+step+'步：'+(act.reason||'')+' -> action='+(act.action||'')));
-    if(onMod?M.isDone(act):(act.action==='done'||!act.action)){addSysMsg(onMod?M.doneMsg(act):('✅ 任务完成：'+(act.reason||'')));break;}
-    const warn=onMod?M.warnOf(act):(act._dangerous?'⚠️ 检测到危险操作（涉及删除/支付/卸载/关机等），请仔细核对！\n\n':'');
-    const kind=onMod?M.kindOf(act):(act.action==='click'?'click':act.action==='type'?'type':act.action==='key'?'key':'none');
-    let desc='';
-    if(kind==='click'){
-      const sz=await window.pywebview.api.screen_size();
-      const x=Math.round((act.x||0.5)*sz.w),y=Math.round((act.y||0.5)*sz.h);
-      desc=onMod?M.descClick(x,y):('点击 ('+x+','+y+')');
-      if(confirm(onMod?M.confirmMsg(warn,desc,act.reason,true):(warn+'工作模式要执行：\n\n'+desc+'\n原因：'+(act.reason||'')+'\n\n确定执行？（取消则停止）'))){
-        await window.pywebview.api.mouse_click(x,y,'left');
-        addSysMsg(onMod?M.okMsgClick(desc,act.reason):('🖱 已'+desc+' —— '+(act.reason||'')));
-      }else{addSysMsg(onMod?M.CANCEL:'⏹ 你取消了，已停止');wbStop=true;try{window.pywebview.api.wb_cancel();}catch(e){}break;}
-    }else if(kind==='type'){
-      desc=onMod?M.descText(act):('输入：「'+(act.text||'')+'」');
-      if(confirm(onMod?M.confirmMsg(warn,desc,act.reason,false):(warn+'工作模式要执行：\n\n'+desc+'\n原因：'+(act.reason||'')+'\n\n确定执行？'))){
-        await window.pywebview.api.type_text(act.text||'');
-        addSysMsg(onMod?M.okMsgType(desc):('⌨ 已'+desc));
-      }else{addSysMsg(onMod?M.CANCEL:'⏹ 你取消了，已停止');wbStop=true;try{window.pywebview.api.wb_cancel();}catch(e){}break;}
-    }else if(kind==='key'){
-      desc=onMod?M.descText(act):('按键：'+(act.key||'enter'));
-      if(confirm(onMod?M.confirmMsg(warn,desc,act.reason,false):(warn+'工作模式要执行：\n\n'+desc+'\n原因：'+(act.reason||'')+'\n\n确定执行？'))){
-        await window.pywebview.api.press_key(act.key||'enter');
-        addSysMsg(onMod?M.okMsgKey(desc):('🔘 已'+desc));
-      }else{addSysMsg(onMod?M.CANCEL:'⏹ 你取消了，已停止');wbStop=true;try{window.pywebview.api.wb_cancel();}catch(e){}break;}
-    }
-    await new Promise(r=>setTimeout(r,1000));
-  }
+  // 阶段 2c：旧看屏循环已移除，统一走新工作任务模式（agent_send / dfy_agent.run_stream）
+  addSysMsg('旧工作台循环已移除：请直接发送任务，由新工作任务模式（agent_send）执行。');
   busy=false;toggleBtn();render();saveCurrentChat();
 }
 function toggleKb(){kbOn=!kbOn;const b=document.getElementById('kbBtn');b.textContent=kbOn?'知识库开':'知识库';b.classList.toggle('on',kbOn)}
@@ -3454,7 +3387,6 @@ async function send(){
       render();saveCurrentChat();busy=false;toggleBtn();_trend('time');return;
     }
   }
-  if(_steps.indexOf('web')>=0){_trk('web');msgs.push({role:'user',content:text,ts:Date.now()});render();saveCurrentChat();wbStop=false;try{await agentLoop(text)}finally{_trend('web')}return;}
   let userContent=text;
   let _imgPaths=[];                                  // 本轮要发给模型的图片（本地路径）
   let _imgB64=[];                                    // 图片 base64（走 Ollama 的 images 字段）
@@ -3583,15 +3515,9 @@ async function send(){
         ai.content=(ai.content||'')+(ai.content?'\n\n':'')+'⚠️ 错误：'+_r.error;
       }
     }else{
+      // 阶段 2c 收尾：旧前端 chatOnce + __dfyPump 路径已移除，只保留后端 agent 单路径
       window.__DFY_AGENT_ON=false;
-      _trk('stream');
-      const _res=await chatOnce(_body,ai,{think:dtThink});
-      if(_res.error)ai.content='⚠️ 错误：'+_res.error;
-      // 模型要工具：执行 → 回填 → 再请求，最多 4 步（步数上限在工具模块里）
-      if(!_res.error&&_res.tool_calls&&_res.tool_calls.length&&typeof window.__dfyPump==='function'){
-        try{await window.__dfyPump(_body,ai,_res.tool_calls,function(b,a){return chatOnce(b,a,{think:dtThink})},{maxSteps:4});}
-        catch(e){ai.content+=(ai.content?'\n\n':'')+'⚠️ 工具循环出错：'+(e&&e.message||e)}
-      }
+      ai.content=(ai.content||'')+'⚠️ 错误：后端 agent 接口不可用（agent_send 未就绪）';
     }
   }catch(e){ai.content+=(ai.content?'\n\n':'')+'⚠️ 错误：'+((e&&e.message)||e)}
   ai.pending=false;busy=false;toggleBtn();
@@ -3657,17 +3583,11 @@ async function send(){
 // ================= 后端 agent 循环（Python 侧）的事件入口 =================
 // 为什么搬到 Python：这里的 pump 挂在页面上，页面重载 / WebView2 还原 / 渲染抛错
 // 都会让它断在半路，留下一个永远 pending 的气泡。放到 Python 里，前端只负责画。
-// 单一路径，不同时跑两套：默认只走 Python 侧 agent_send(dfy_agent.run_stream)；
-// 只有 DFY_LEGACY_LOOP=1 才退回旧前端 chatOnce + __dfyPump。
+// 单一执行路径：只走 Python 侧 agent_send(dfy_agent.run_stream)；旧前端泵已移除。
 let _agCur=null,_agSeq=0,_agRenderT=0,_agQueue=[];
-// 阶段 2c 执行单路径：默认一律走 Python 侧 agent_send（dfy_agent.run_stream），
-// 旧路径 chatOnce + 前端 __dfyPump 只在 DFY_LEGACY_LOOP=1（后端注入
-// window.__DFY_LEGACY_LOOP=true）时启用；localStorage 的 dfy_legacy_pump 不再能绕过。
 function _agentModeOn(){
   try{
-    const has=!!(window.pywebview&&window.pywebview.api&&window.pywebview.api.agent_send);
-    if(_legacyLoopOn())return false;
-    return has;
+    return !!(window.pywebview&&window.pywebview.api&&window.pywebview.api.agent_send);
   }catch(e){return false}
 }
 function _agRender(){
@@ -3782,37 +3702,6 @@ window.__dfyOnAgent=function(kind,data){
   }catch(e){ console.warn('[agent] 事件处理出错',kind,e) }
   _agRender();
 };
-// 单轮请求：发一次、把流解析到底。工具循环要反复调用它。
-// 实现全在 src/modules/chat.ts：默认走 hooks 版 chatOnce；__DFY_LEGACY_CHAT 打开时
-// 走 rawOnce（老实现原样搬过去那份，直接改 ai.content / ai.meta）。
-async function chatOnce(body,ai,opts){
-  const _wantThink=!!(opts&&opts.think);
-  const M=window.__dfyChat;
-  if(!M||typeof M.chatOnce!=='function')return {tool_calls:[],stopped:true,error:'聊天模块没加载'};
-  if(typeof M.legacyOn==='function'&&M.legacyOn()&&typeof M.rawOnce==='function'){
-    return M.rawOnce({url:API+'/api/chat',body:body,
-      signal:(abortCtrl&&abortCtrl.signal)||undefined,
-      wantThink:_wantThink,ai:ai,onTick:updateLast,
-      applyUsage:ctxApplyUsage,model:MODEL});
-  }
-  let _calls=[];
-  const r=await M.chatOnce({url:API+'/api/chat',body:body,
-    signal:(abortCtrl&&abortCtrl.signal)||undefined,
-    hooks:{
-      onDelta:function(t){ai.content+=t},
-      onThink:function(t){if(_wantThink)ai.think+=t},
-      onToolCalls:function(c){_calls=c},
-      onTick:function(){updateLast()},
-      onUsage:function(u){
-        const _ms=Date.now()-(ai._t0||Date.now());
-        if(u&&u.prompt){ctxApplyUsage(u.prompt,u.eval||0,u.cache||0,_ms);
-          ai.meta={ctx:u.prompt,out:u.eval||0,cache:u.cache||0,ms:_ms,model:MODEL}}
-      }
-    }});
-  if(r.aborted){ai.content+='\n\n*[已停止]*';return {tool_calls:[],stopped:true,error:null}}
-  if(r.error)return {tool_calls:[],stopped:true,error:r.error};
-  return {tool_calls:r.tool_calls||[],stopped:false,error:null};
-}
 function exportChat(){let md='# 大肥鱼AI 对话记录\n\n';msgs.forEach(m=>{if(m.role==='user')md+='## 我\n\n'+m.content+'\n\n';else if(m.content)md+='## 大肥鱼AI\n\n'+m.content+'\n\n'});const blob=new Blob([md],{type:'text/markdown'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='大肥鱼对话.md';a.click()}
 // ================= 插入文件（📎 按钮 / 拖拽 共用；豆包式附件卡片） =================
 // 2026-12-18：WebView2 里拖拽的 File 拿不到 f.path，聊天框等于插不进文件；

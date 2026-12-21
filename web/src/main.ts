@@ -308,7 +308,7 @@ guard('legacyhits', () => installLegacyHits(), undefined);
         const w = window as unknown as Record<string, any>;
         const n = typeof w.__dfyToolSchemas === 'function' ? (w.__dfyToolSchemas() as unknown[]).length : -1;
         const api = (window as any).pywebview?.api;
-        api?.log_ui_error?.('diag', 'tools=' + typeof w.__dfyToolSchemas + ' n=' + n + ' pump=' + typeof w.__dfyPump);
+        api?.log_ui_error?.('diag', 'tools=' + typeof w.__dfyToolSchemas + ' n=' + n + ' pump=off');
       })
       .catch(() => undefined);
     // 只打日志，不弹窗：外观保持原样，不给用户添噪音

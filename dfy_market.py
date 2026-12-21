@@ -29,6 +29,11 @@ import urllib.parse
 import urllib.request
 
 import dfy_paths as _paths
+try:
+    import dfy_market_verify as _market_verify
+except Exception as _mve:
+    _market_verify = None
+    print("[market] 验签模块不可用：%r" % (_mve,))
 
 # ---------------------------------------------------------------- 路径
 
@@ -1438,6 +1443,29 @@ def _download(url, dest, timeout=240, max_mb=300):
     return total
 
 
+def _verify_pkg_file(path, name="", version="", integrity="", shasum=""):
+    """下载后验完整性 / 信任清单 / 可选 Ed25519 签名；校验模块缺失时 fail closed。"""
+    if _market_verify is None:
+        return {"ok": False, "error": "验签模块 dfy_market_verify 不可用，拒绝安装"}
+    try:
+        return _market_verify.verify_file(path, name=name, version=version,
+                                          integrity=integrity, shasum=shasum)
+    except Exception as e:
+        return {"ok": False, "error": "校验安装包异常：%r" % (e,)}
+
+
+def _extract_tar_safe(tf, work):
+    """解包前逐成员检查路径，拒绝绝对路径 / .. 穿越 / 设备文件。"""
+    root = os.path.abspath(work)
+    for m in tf.getmembers():
+        p = os.path.abspath(os.path.join(root, m.name))
+        if p != root and not p.startswith(root + os.sep):
+            raise RuntimeError("压缩包含越界路径：%s" % m.name)
+        if m.issym() or m.islnk() or m.isdev():
+            raise RuntimeError("压缩包含不支持的链接/设备条目：%s" % m.name)
+    tf.extractall(root)
+
+
 def _install_via_tarball(spec, name_hint=""):
     name, ver = _split_spec(spec)
     if not name:
@@ -1473,13 +1501,24 @@ def _install_via_tarball(spec, name_hint=""):
     except Exception as exc:
         return {"ok": False, "error": "下载失败：%s" % exc}
 
+    vr = _verify_pkg_file(tgz, name=name, version=ver,
+                          integrity=dist.get("integrity") or "",
+                          shasum=dist.get("shasum") or "")
+    if not vr.get("ok"):
+        try:
+            os.remove(tgz)
+        except Exception:
+            pass
+        log("tarball 校验失败 %s@%s：%s" % (name, ver, vr.get("error")), "WARN")
+        return {"ok": False, "error": "安装包校验失败：" + str(vr.get("error") or ""), "verify": vr}
+
     work = os.path.join(stage, "unpack-%s-%d" % (safe, int(time.time())))
     r = {"ok": False, "error": "解包失败"}
     try:
         import tarfile
         os.makedirs(work, exist_ok=True)
         with tarfile.open(tgz, "r:gz") as tf:
-            tf.extractall(work)
+            _extract_tar_safe(tf, work)
         pkg_dir = os.path.join(work, "package")
         if not os.path.isdir(pkg_dir):
             subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
@@ -1499,6 +1538,7 @@ def _install_via_tarball(spec, name_hint=""):
         r["engine"] = "tarball"
         r["from"] = "%s@%s" % (name, ver)
         r["bytes"] = size
+        r["verify"] = vr
         # dfy_dshsdk.install_dir 只写 bundles，不写 dependencies；顺手补上，
         # 让 profile 的 package.json 与实际安装一致（市场页/DSH 插件页都读它）
         try:
@@ -1559,10 +1599,14 @@ def _install_via_github(spec, name_hint=""):
             except Exception as exc:
                 last_err = "%s ← %s" % (rf, exc)
                 continue
+            vr = _verify_pkg_file(tgz, name=repo, version=rf if rf != "HEAD" else "")
+            if not vr.get("ok"):
+                last_err = "校验失败：%s" % (vr.get("error") or "")
+                continue
             import tarfile
             os.makedirs(work, exist_ok=True)
             with tarfile.open(tgz, "r:gz") as tf:
-                tf.extractall(work)
+                _extract_tar_safe(tf, work)
             subs = [d for d in os.listdir(work) if os.path.isdir(os.path.join(work, d))]
             pkg_dir = os.path.join(work, subs[0]) if len(subs) == 1 else work
             import dfy_dshsdk
@@ -1572,6 +1616,7 @@ def _install_via_github(spec, name_hint=""):
                 r["from"] = "github:%s/%s@%s" % (owner, repo, rf)
                 r["bytes"] = size
                 r["_spec"] = spec
+                r["verify"] = vr
                 return r
             last_err = r.get("error") or "落地失败"
         except Exception as exc:
@@ -1585,7 +1630,7 @@ def _install_via_github(spec, name_hint=""):
     return {"ok": False, "error": "github 下载/落地失败：%s" % last_err}
 
 
-def install(spec, name_hint=""):
+def _install_impl(spec, name_hint=""):
     """装一个插件。首选官方 DSH CLI（dsh plugin add），不行再回退 tarball / 暂存链路。"""
     spec = _guarded_spec(spec)
     if not spec:
@@ -1789,6 +1834,178 @@ def install(spec, name_hint=""):
         "need_restart": True,
         "tail": tail[-400:],
     }
+
+
+def _list_pkg_names(nm_dir):
+    """列出 node_modules 下的包名（含 @scope/pkg），用于事务差量回滚。"""
+    out = set()
+    try:
+        if not os.path.isdir(nm_dir):
+            return out
+        for n in os.listdir(nm_dir):
+            if n.startswith("."):
+                continue
+            p = os.path.join(nm_dir, n)
+            if not (os.path.isdir(p) or os.path.islink(p)):
+                continue
+            if n.startswith("@") and os.path.isdir(p) and not os.path.islink(p):
+                try:
+                    for c in os.listdir(p):
+                        cp = os.path.join(p, c)
+                        if os.path.isdir(cp) or os.path.islink(cp):
+                            out.add(n + "/" + c)
+                except Exception:
+                    pass
+            else:
+                out.add(n)
+    except Exception:
+        pass
+    return out
+
+
+def _remove_dir_or_link(path):
+    try:
+        os.rmdir(path)                 # junction / 空目录：先拆链接，避免钻进真实包删数据
+        return True
+    except Exception:
+        pass
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+            return True
+    except Exception:
+        pass
+    try:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+class _MarketTxn:
+    """安装事务快照：失败时把 profile/镜像/暂存目录恢复到安装前状态（原子回滚）。"""
+
+    def __init__(self):
+        self.active = True
+        self.files = {}
+        self.dirs = {}
+        roots = [STAGE_DIR]
+        for prof in dict.fromkeys([PROFILE] + list(MIRROR_PROFILES) + ["dfyweb"]):
+            if not prof:
+                continue
+            pdir = os.path.join(DSH_HOME, "profiles", prof)
+            if os.path.isdir(pdir):
+                roots.append(pdir)
+        for d in roots:
+            for fn in ("package.json", "cordis.patch.yml"):
+                p = os.path.join(d, fn)
+                self.files[p] = self._read_bytes(p)
+            nm = os.path.join(d, "node_modules")
+            self.dirs[nm] = _list_pkg_names(nm)
+        for p in (PROFILE_PKG, PATCH_FILE):
+            if p not in self.files:
+                self.files[p] = self._read_bytes(p)
+        # 镜像/主 profile 可能不在 roots（目录当时不存在）：记录其 node_modules 集合
+        for prof in dict.fromkeys([PROFILE] + list(MIRROR_PROFILES) + ["dfyweb"]):
+            if not prof:
+                continue
+            nm = os.path.join(DSH_HOME, "profiles", prof, "node_modules")
+            self.dirs.setdefault(nm, set())
+
+    @staticmethod
+    def _read_bytes(p):
+        try:
+            with open(p, "rb") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    def commit(self):
+        self.active = False
+
+    def rollback(self):
+        removed, restored = [], []
+        if not self.active:
+            return {"removed": removed, "restored": restored}
+        try:
+            for nm, before in self.dirs.items():
+                after = _list_pkg_names(nm)
+                for name in sorted(after - before):
+                    full = os.path.join(nm, *name.split("/"))
+                    if _remove_dir_or_link(full):
+                        removed.append(name)
+                        if name.startswith("@"):
+                            pass
+                    try:
+                        unlink_plugin_skills(name)
+                    except Exception:
+                        pass
+            for p, data in self.files.items():
+                try:
+                    if data is None:
+                        if os.path.isfile(p):
+                            os.remove(p)
+                            restored.append(os.path.basename(p))
+                    else:
+                        cur = self._read_bytes(p)
+                        if cur != data:
+                            os.makedirs(os.path.dirname(p), exist_ok=True)
+                            with open(p, "wb") as f:
+                                f.write(data)
+                            restored.append(os.path.basename(p))
+                except Exception:
+                    pass
+        except Exception as _e:
+            log("回滚异常：%r" % (_e,), "ERROR")
+        finally:
+            self.active = False
+        return {"removed": removed, "restored": restored}
+
+
+def _record_receipt(spec, r):
+    """把成功安装的来源、版本与校验结果写入 data/market_receipts.json（可审计）。"""
+    try:
+        p = os.path.join(_data_root(), "market_receipts.json")
+        d = _read_json(p, {}) or {}
+        name = str(r.get("name") or "").strip()
+        if not name:
+            return
+        v = r.get("verify") if isinstance(r.get("verify"), dict) else {}
+        d[name] = {"spec": str(spec or ""), "version": str(r.get("version") or ""),
+                   "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "sha256": v.get("sha256") or "",
+                   "digest": v.get("digest") or "absent",
+                   "trust": v.get("trust") or "unpinned",
+                   "signature": v.get("signature") or "not_configured"}
+        keep = sorted(d.items(), key=lambda kv: str((kv[1] or {}).get("at") or ""))[-200:]
+        _write_json(p, dict(keep))
+    except Exception as _e:
+        log("写安装收据失败（不致命）：%r" % (_e,), "WARN")
+
+
+def install(spec, name_hint=""):
+    """安装事务包装：失败/异常自动回滚，成功后写收据。签名与完整性校验见 dfy_market_verify。"""
+    txn = _MarketTxn()
+    try:
+        r = _install_impl(spec, name_hint)
+    except Exception as e:
+        rb = txn.rollback()
+        log("安装异常已回滚：%r" % (e,), "ERROR")
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "rolled_back": rb}
+    if not isinstance(r, dict):
+        r = {"ok": False, "error": "安装返回格式异常"}
+    if r.get("ok"):
+        txn.commit()
+        _record_receipt(spec, r)
+        return r
+    rb = txn.rollback()
+    r["rolled_back"] = rb
+    if rb.get("removed") or rb.get("restored"):
+        log("安装失败已回滚：removed=%s restored=%s"
+            % (",".join(rb.get("removed") or []) or "-", ",".join(rb.get("restored") or []) or "-"))
+    return r
 
 
 def uninstall(name):

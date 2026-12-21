@@ -165,15 +165,6 @@ def _rt_finish(rid, status, error="", answer="", steps=None):
         return None
 
 
-def legacy_loop_enabled():
-    """阶段 2c：旧工作台循环（agent_decide/_wb_chat_stream + 前端 chatOnce/__dfyPump）开关。
-
-    默认关闭：普通聊天与任务统一走 dfy_agent.run_stream（后端流式循环）。
-    设 DFY_LEGACY_LOOP=1 可临时切回旧路径，观察一周无回归后再删旧代码。
-    """
-    return str(os.environ.get("DFY_LEGACY_LOOP") or "").strip().lower() in ("1", "true", "yes", "on")
-
-
 def _loop_answer(msgs):
     """循环熔断后的收尾正文：优先沿用已有 assistant 文本，否则给一句兜底说明。"""
     for m in reversed(msgs or []):

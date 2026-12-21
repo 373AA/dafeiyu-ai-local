@@ -626,83 +626,6 @@ async function execOne(call: ToolCall): Promise<ToolMsg> {
   }
 }
 
-// ---------------------------------------------------------------- 循环
-type ChatOnce = (body: Any, ai: Any) => Promise<{ tool_calls: ToolCall[]; stopped?: boolean; error?: string }>;
-
-interface PumpOpts {
-  /** 步数上限：一轮用户提问最多连着调几次工具 */
-  maxSteps?: number;
-  onStep?: (n: number) => void;
-}
-
-let running = false;
-export function isRunning(): boolean {
-  return running;
-}
-
-/**
- * 工具循环：执行 → 回填 → 再请求，直到模型不再要工具（或到步数上限）。
- * 返回最终那条 assistant 消息，调用方据此收尾（存库、渲染、插件后处理）。
- */
-export async function pump(
-  baseBody: Any,
-  ai: Any,
-  calls: ToolCall[],
-  chatOnce: ChatOnce,
-  opts: PumpOpts = {}
-): Promise<void> {
-  const maxSteps = Math.max(1, Math.min(6, opts.maxSteps ?? 4));
-  const dfy = (window as Any).__dfy;
-  const msgs: Any[] = dfy?.msgs;
-  if (!Array.isArray(msgs)) return;
-
-  running = true;
-  // 新的一轮：让策略层的「这轮读过什么」从头算，跨轮累积会误伤
-  try {
-    void api()?.policy_round?.();
-  } catch {
-    /* 旁路 */
-  }
-  try {
-    for (let step = 1; step <= maxSteps; step++) {
-      if (!calls.length) break;
-      opts.onStep?.(step);
-
-      // assistant 的工具调用也进历史：下一轮请求必须原样带上，否则模型不知道
-      // 自己刚才调了什么、结果对应哪一次（OpenAI 协议要求 tool_call_id 对得上）
-      msgs.push({ role: 'assistant', content: '', tool_calls: calls, ts: Date.now() });
-      dfy?.render?.();
-
-      for (const c of calls) {
-        const out = await execOne(c);
-        msgs.push(out);
-        dfy?.render?.();
-      }
-
-      // 重建 messages：system 原样留着，历史重新生成（时间标记/去重都会重算）
-      const sys = (baseBody.messages || []).find((m: Any) => m.role === 'system');
-      const hist = typeof (window as Any).buildHistMsgs === 'function' ? (window as Any).buildHistMsgs() : [];
-      baseBody.messages = sys ? [sys, ...hist] : hist;
-
-      const res = await chatOnce(baseBody, ai);
-      if (res.error) {
-        ai.content = (ai.content || '') + `\n\n⚠️ 工具之后请求失败：${res.error}`;
-        break;
-      }
-      calls = res.tool_calls || [];
-      dfy?.saveCurrentChat?.();
-      if (res.stopped) break;
-    }
-    if (calls.length) {
-      // 到上限还有要调的工具：如实告诉用户，别装作完成了
-      (ai.content ||= '');
-      ai.content += `\n\n（工具调用到了 ${maxSteps} 步上限，先停在这里。要接着做就跟我说一声。）`;
-    }
-  } finally {
-    running = false;
-  }
-}
-
 // ---------------------------------------------------------------- 渲染
 /** tool 消息在聊天流里的样子：一行标题 + 可展开的原始输出 */
 export function toolBubble(m: Any): string {
@@ -772,10 +695,9 @@ export const stats = {
 export function exposeTools(): void {
   const w = window as Any;
   w.DFY = w.DFY || {};
-  w.DFY.tools = { list: TOOLS.map((t) => ({ name: t.name, label: t.label, level: t.level })), setPolicy, getPolicy, trustTool, syncPolicy, syncTools, pump, isRunning, toolSchemas, toolBubble, stats };
-  // send() 里直接取这个函数名，别改名
+  w.DFY.tools = { list: TOOLS.map((t) => ({ name: t.name, label: t.label, level: t.level })), setPolicy, getPolicy, trustTool, syncPolicy, syncTools, toolSchemas, toolBubble, stats };
+  // 阶段 2c：旧前端工具泵 pump 已移除，不再暴露 __dfyPump；统一走后端 agent_send
   w.__dfyToolSchemas = toolSchemas;
-  w.__dfyPump = pump;
   w.__dfyToolBubble = toolBubble;
   // 自检出口：真跑一次工具（走完整的 needsAsk → run → audit 链路），给端到端探针用
   w.__dfyToolRun = (name: string, args: Any) =>
