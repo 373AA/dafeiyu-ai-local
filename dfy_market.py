@@ -187,13 +187,20 @@ HOST_ENTRY_MJS = os.path.join(HOST_DIR, "host.mjs")
 
 
 def _node_candidates():
-    """node 可执行文件的候选路径 —— 优先用引擎自带的那份，保证可移植。"""
+    """node 可执行文件的候选路径 —— 优先用 v2 自带运行时，保证可移植。"""
     out = []
+    dfy_node = (os.environ.get("DFY_NODE") or "").strip()
+    if dfy_node:
+        out.append(dfy_node)
+    rt = os.path.join(_THIS_DIR, "dsh_web", "dshhome", "dsh-runtimes",
+                      "dsh-primary-runtime", "dependencies", "node", "bin", "node.exe")
+    out.append(rt)
+    out.append(os.path.join(_DEPLOY_ROOT, "node", "node.exe"))
     eng = (os.environ.get("DFY_ENGINE_DIR") or "").strip() or os.path.join(_DEPLOY_ROOT, "engine")
     out.append(os.path.join(eng, "resources", "runtime", "primary-runtime",
                             "dependencies", "node", "bin", "node.exe"))
     out.append(os.path.join(NODE_DIR, "node.exe"))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _find_node():
@@ -1371,17 +1378,32 @@ def _find_engine_cli():
     """定位内置引擎的 CLI 启动器，返回 (cli 路径, 引擎根目录)；找不到返回 ("", "")。
 
     查找顺序（都不依赖用户电脑上是否装过 DSH）：
+      0. v2 自带的官方 DSH CLI（dsh_web\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js）
       1. DFY_ENGINE_DIR 环境变量（由 dfy_paths 导出）
       2. 程序目录下的 engine（安装包形态：engine 与主程序同级）
       3. DSH_HOME 的兄弟目录 engine（源码形态：两者并列在同一部署根下）
       4. 数据根的兄弟目录 engine（部署根\\data 与 部署根\\engine 并列）
 
-    第 4 条是 2026-12-07 补的：本机 DSH_HOME 解析到 E:\\DSH-home（老机器的完整副本），
-    于是「DSH_HOME 的兄弟」变成 E:\\engine（不存在），而引擎其实躺在部署根
-    D:\\本地部署大肥鱼环境\\engine —— 结果市场明明有引擎却一直走回退安装链路。
+    第 0 条是 2026-12-21 补的：v2 的 `engine` 目录为空，实际随产品运行的
+    官方 CLI 在 dsh_web\\node_modules 里；插件安装必须走它自己的
+    `dsh plugin --profile <p> add`，才能让 bundles/依赖解析与 DSH 本体一致。
     """
     if _ENGINE_CACHE["cli"] is not None:
         return _ENGINE_CACHE["cli"], _ENGINE_CACHE["root"]
+    official_cands = [
+        (os.path.join(_THIS_DIR, "dsh_web", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+         os.path.join(_THIS_DIR, "dsh_web")),
+    ]
+    try:
+        dsh_web = os.path.dirname(os.path.abspath(DSH_HOME))
+        official_cands.append(
+            (os.path.join(dsh_web, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"), dsh_web))
+    except Exception:
+        pass
+    for cli, root in official_cands:
+        if os.path.isfile(cli):
+            _ENGINE_CACHE["cli"], _ENGINE_CACHE["root"] = cli, root
+            return cli, root
     cands = []
     env = (os.environ.get("DFY_ENGINE_DIR") or "").strip()
     if env:
@@ -1423,8 +1445,25 @@ def _noise_strip(text):
     ).strip()
 
 
+def _win_symlink_preload():
+    """返回本机 Windows 符号链接 EBADF 兜底脚本路径；没有则空串。"""
+    if os.name != "nt":
+        return ""
+    p = os.path.join(_THIS_DIR, "tools", "win_symlink_ebadf.cjs")
+    return p if os.path.isfile(p) else ""
+
+
+def _prepend_env_path(env, parts):
+    seen = []
+    for p in parts:
+        if p and os.path.isdir(p) and p not in seen:
+            seen.append(p)
+    if seen:
+        env["PATH"] = os.pathsep.join(seen + [env.get("PATH", "")])
+
+
 def _install_via_engine(cli, spec, name_hint=""):
-    """用内置引擎原生安装插件。落点、依赖解析、patch 全部交给引擎自己。"""
+    """用内置/官方 DSH CLI 原生安装插件。落点、依赖解析、patch 全部交给 CLI 自己。"""
     env = dict(os.environ)
     env["DSH_HOME"] = DSH_HOME
     # 引擎内部是 pnpm/npm 装的：默认 registry 是 npmjs.org，国内经常 404/超时
@@ -1437,12 +1476,40 @@ def _install_via_engine(cli, spec, name_hint=""):
         env["npm_config_store_dir"] = _ensure_pnpm_conf().get("store") or ""
     except Exception:
         pass
-    # .cmd 必须经 cmd.exe 解释；参数以列表传给 subprocess，不做字符串拼接
-    cmd = ["cmd", "/c", cli, "plugin", "--profile", PROFILE, "add", spec]
+    # 官方 CLI 是 .js（用 node 执行）；旧 engine 包是 .cmd（经 cmd.exe 解释）
+    is_js = cli.lower().endswith((".js", ".mjs", ".cjs"))
+    node = _find_node() if is_js else ""
+    # 官方 CLI 的 `plugin` 子命令会去 PATH 找 `pnpm`；运行时目录没有 pnpm.cmd，
+    # 需要先用 doctor 的垫片生成（直指 v2 runtime 的 node + pnpm.cjs）。
+    shim_dir = os.path.join(_THIS_DIR, "dsh_host", "bin")
+    if is_js and not os.path.isfile(os.path.join(shim_dir, "pnpm.cmd")):
+        try:
+            import dfy_dsh_doctor as _d
+            _d._write_shims()
+        except Exception as _e:
+            log("生成 pnpm 垫片失败（继续尝试已有 PATH）：%r" % _e, "WARN")
+    prepend = [shim_dir]
+    if node and os.path.isfile(node):
+        prepend.append(os.path.dirname(node))
+    _prepend_env_path(env, prepend)
+    if shim_dir and os.path.isdir(shim_dir):
+        env["PNPM_HOME"] = shim_dir
+    # 本机 Windows 建符号链接会「已创建但报 EBADF」：给 pnpm 的 node 进程加预加载兜底
+    fix_js = _win_symlink_preload()
+    if is_js and fix_js:
+        no = (env.get("NODE_OPTIONS") or "").strip()
+        if "win_symlink_ebadf.cjs" not in no:
+            token = ("--require=%s" % fix_js) if " " not in fix_js else ('--require="%s"' % fix_js)
+            env["NODE_OPTIONS"] = (no + " " + token).strip()
     if _is_git_spec(spec):
         env = _git_env(env)
         log("git 类条目走代理：%s" % GIT_PROXY)
-    log("引擎安装：%s" % spec)
+    if is_js:
+        cmd = [node, cli, "plugin", "--profile", PROFILE, "add", spec]
+    else:
+        # .cmd 必须经 cmd.exe 解释；参数以列表传给 subprocess，不做字符串拼接
+        cmd = ["cmd", "/c", cli, "plugin", "--profile", PROFILE, "add", spec]
+    log("引擎安装（%s）：%s" % ("official" if is_js else "engine", spec))
     t0 = time.time()
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200,
@@ -1495,9 +1562,9 @@ def _install_via_engine(cli, spec, name_hint=""):
 
 # ---------------------------------------------------------------- tarball 直落
 #
-# 本机 pnpm 建目录符号链接会 EBADF（管理员也一样），所以「引擎原生安装」在这台
-# 机器上必然失败。绕开它：直接从 registry 下 tarball、解包、按目录装进 DSH 工作
-# 区的 profile。cordis 插件本质是「能 require 到的包 + 一条 bundle 挂载」，不需要 pnpm。
+# 官方 DSH CLI 失败时的备用链路：直接从 registry 下 tarball、解包、按目录装进
+# DSH 工作区的 profile（不依赖 pnpm，适合离线/网络受限或引擎缺位的场景）。
+# cordis 插件本质是「能 require 到的包 + 一条 bundle 挂载」。
 
 
 def _split_spec(spec):
@@ -1687,7 +1754,7 @@ def _install_via_github(spec, name_hint=""):
 
 
 def install(spec, name_hint=""):
-    """装一个插件。首选 tarball 直落（本机 pnpm 必挂），不行再走引擎 / 暂存链路。"""
+    """装一个插件。首选官方 DSH CLI（dsh plugin add），不行再回退 tarball / 暂存链路。"""
     spec = _guarded_spec(spec)
     if not spec:
         return {"ok": False, "error": "安装目标不合法：%s" % (spec or "(空)")}
@@ -1746,24 +1813,12 @@ def install(spec, name_hint=""):
             return gr
         log("github 直落未成功，回退 npm+git：%s" % str(gr.get("error"))[:200], "WARN")
 
-    # ---------- 首选：registry tarball → 解包 → 装进 DSH 工作区 profile ----------
-    try:
-        tr = _install_via_tarball(spec, name_hint)
-    except Exception as _e:
-        tr = {"ok": False, "error": "tarball 直落异常：%r" % (_e,)}
-    if tr.get("ok"):
-        tr["need_restart"] = False
-        tr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
-        log("tarball 直落成功：%s（%.1f MB）" % (tr.get("from"), (tr.get("bytes") or 0) / 1048576.0))
-        return tr
-    log("tarball 直落未成功，回退引擎链路：%s" % str(tr.get("error"))[:200], "WARN")
-
-    # ---------- 次选：内置引擎原生安装（100% 兼容，含 UI 槽位类插件）----------
-    # git/github 类条目不进引擎链路：这条路上是 pnpm，本机 pnpm 建链接必挂
-    # （EBADF），白等十几分钟还可能留下半装状态。直接交给下面的 npm+git 链路。
+    # ---------- 首选：官方 DSH CLI 原生安装（与 DSH 本体同一条链路）----------
+    # git/github 类条目不进引擎链路：codeload 直落更稳（npm/git 会被 ssh 简写
+    # 和代理配置坑到）；其余 registry 包走官方 pnpm 安装。
     cli, _root = _find_engine_cli()
     if cli and _is_git_spec(spec):
-        log("git 类条目跳过引擎链路，直接走 npm+git：%s" % spec)
+        log("git 类条目跳过引擎链路，直接走 github 直落/npm+git：%s" % spec)
         cli = None
     if cli:
         r = _install_via_engine(cli, spec, name_hint)
@@ -1811,7 +1866,19 @@ def install(spec, name_hint=""):
             except Exception as _e2:
                 log("装后重启宿主失败（不致命，可手动重启）：%r" % _e2, "WARN")
             return r
-        log("引擎安装未成功，回退暂存+自测链路：%s" % str(r.get("error"))[:200], "WARN")
+        log("引擎安装未成功，回退 tarball 直落：%s" % str(r.get("error"))[:200], "WARN")
+
+    # ---------- 次选：registry tarball → 解包 → 装进 DSH 工作区 profile ----------
+    try:
+        tr = _install_via_tarball(spec, name_hint)
+    except Exception as _e:
+        tr = {"ok": False, "error": "tarball 直落异常：%r" % (_e,)}
+    if tr.get("ok"):
+        tr["need_restart"] = False
+        tr["note"] = "已装进 DSH 工作区（%s），下次运行任务就生效" % PROFILE
+        log("tarball 直落成功：%s（%.1f MB）" % (tr.get("from"), (tr.get("bytes") or 0) / 1048576.0))
+        return tr
+    log("tarball 直落未成功，回退暂存+自测链路：%s" % str(tr.get("error"))[:200], "WARN")
 
     # ---------- 回退：npm 暂存 + 临时宿主自测（引擎缺失或损坏时）----------
     _stage_pkgjson()
