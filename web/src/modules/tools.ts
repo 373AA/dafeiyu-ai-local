@@ -403,7 +403,11 @@ export async function syncTools(api?: Any): Promise<{
     //   pet_character / pet_speak → 主程序 _petdd_api（《桌面日常》桌宠 MCP 桥，见 dfy_petdd.py）
     //   swarm_task / swarm_ctl → 主程序 _swarm_tool_task / _swarm_tool_ctl（蜂群编排，见 dfy_swarm.py；
     //     主对话 agent_send 走 Python 侧 _agent_impls 执行，前端只有「🐝 蜂群监工」面板 swarm.ts）
-    const BACKEND_ONLY = new Set(['pet_character', 'pet_speak', 'swarm_task', 'swarm_ctl']);
+    //   worktree_util / apply_patch → 阶段 4 可选工具，仅 DFY_WORK_MODE=1（或 DFY_DSH_WORK_MODE=1）时由
+    //     主程序 _agent_impls 注入执行（见 dfy_worktree.py），默认关闭，前端不注册执行器
+    const BACKEND_ONLY = new Set([
+      'pet_character', 'pet_speak', 'swarm_task', 'swarm_ctl', 'worktree_util', 'apply_patch'
+    ]);
     // 后端有、前端没有执行器 → 不能塞进 schemas（模型调了会空转），只报出来
     const missingLocal = [...meta.keys()].filter((n) => !localNames.includes(n) && !BACKEND_ONLY.has(n));
     // 前端有、后端没有 → 多半是两边改名了，这才是真正要防的错位
