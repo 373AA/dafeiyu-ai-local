@@ -164,6 +164,7 @@ STAGE2B_GROUPS = {
         "_swarm_tool_task", "_swarm_tool_ctl",
     ],
     "dfy_win_api": ["_win_hwnd", "_grab_window", "_llmdown_half_server"],
+    "dfy_wiki": ["wiki_status", "wiki_build", "wiki_verify", "wiki_read_page", "wiki_conflicts", "watcher_loop"],
 }
 
 main_src = open(os.path.join(SRC, "大肥鱼AI.py"), encoding="utf-8").read()

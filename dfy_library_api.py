@@ -198,12 +198,23 @@ def assoc_feedback(cid, useful=True):
 
 
 def lib_search_text(query, top=6):
-    """library_search 工具的实现：返回给模型看的文本（pywebview 暴露 + agent 循环共用）。"""
+    """library_search 工具的实现：返回给模型看的文本（pywebview 暴露 + agent 循环共用）。
+
+    若命中资料库 Wiki 主题页（从库），在最前面附一段「Wiki 主题页命中」（异常静默，不影响原检索）。
+    """
     try:
         import dfy_library as L
-        return L.search_text(query, top)
+        res = L.search_text(query, top)
     except Exception as e:
         return "资料库检索失败：%s: %s" % (type(e).__name__, e)
+    try:
+        import dfy_wiki as W
+        wt = (W.hint(query) or {}).get("text") or ""
+        if wt:
+            return wt + "\n\n" + res
+    except Exception:
+        pass
+    return res
 
 
 def lib_read_text(rel, offset=0, chars=4000):
