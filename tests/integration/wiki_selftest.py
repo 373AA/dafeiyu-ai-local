@@ -57,11 +57,12 @@ VALID = ("## 现状\n"
          "- 本地主模型端口 8090，start-v2 拉起进程 [S2]\n"
          "## 冲突与待确认\n"
          "- 来源对文件数说法不一：209 个文件 vs 未给数量 [S1][S2]\n")
-calls = {"n": 0, "mode": "ok"}
+calls = {"n": 0, "mode": "ok", "last": None}
 
 
 def fake_chat(scene, messages):
     calls["n"] += 1
+    calls["last"] = messages
     if calls["mode"] == "bad":
         return "## 现状\n- 这条引用了不存在的标签 [S99]\n## 关键事实\n- x\n## 冲突与待确认\n- 暂无\n"
     return VALID
@@ -114,6 +115,12 @@ v1 = W.verify(cfg)
 ck("T16 活文档新增段落 → lib 标 stale、ops 不受影响", "lib" in (v1.get("stale") or []) and "ops" not in (v1.get("stale") or []), v1.get("stale"))
 r2 = W.build(["lib"], force=True)
 ck("T17 重编 stale 页后恢复 ok", r2.get("ok") and r2["built"][0]["status"] == "ok", r2)
+ck("T17b 重编证据强制带上新增/变化块（must，delta slots）",
+   calls["last"] is not None and "向量维度固定 1024" in calls["last"][1]["content"]
+   and "本轮新增/变更" in calls["last"][1]["content"],
+   (calls["last"][1]["content"][-400:] if calls["last"] else None))
+st_lib = json.load(open(W.STATE_PATH, encoding="utf-8"))["pages"]["lib"]
+ck("T17c state 记录 matched 列表", isinstance(st_lib.get("matched"), list) and len(st_lib["matched"]) >= 2, st_lib.get("matched"))
 v2 = W.verify(cfg)
 ck("T18 重编后 verify 归零", v2.get("stale") == [], v2.get("stale"))
 
