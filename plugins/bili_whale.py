@@ -51,7 +51,40 @@ DEFAULTS = {
     "topicBlacklist": "",
     "requireConfirm": True,
     "pendingTtlHours": 24,
+    "watchBvids": "",
 }
+
+# 守评论：只盯主人指定的视频（最多 5 个，每个 BV 扫描都要额外请求，别贪多招风控）
+_BV_RE = re.compile(r"(?i)(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])")
+_WATCH_MAX = 5
+
+
+def _parse_watch_bvids(raw):
+    """把 watchBvids 配置解析成去重后的 BV 列表；返回 (合法列表, 非法 token, 是否超限)。"""
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+    else:
+        parts = [x for x in re.split(r"[,，\s]+", str(raw or "").strip()) if x]
+    out, seen, bad = [], set(), []
+    overflow = False
+    for p in parts:
+        m = _BV_RE.search(str(p).strip())
+        if not m:
+            bad.append(str(p).strip())
+            continue
+        bv = "BV" + m.group(0)[2:]
+        if bv in seen:
+            continue
+        if len(out) >= _WATCH_MAX:
+            overflow = True
+            continue
+        seen.add(bv)
+        out.append(bv)
+    return out, bad, overflow
+
+
+def _watch_bvids():
+    return _parse_watch_bvids(_cfg.get("watchBvids") or "")[0]
 
 # 水评 / 广告：这些用规则挡掉，不花 token
 _SPAM_RE = re.compile(r"(加微|加v|威信|微信[:：\s]*[a-zA-Z0-9_-]{5,}|代做|代写|代练|刷单|"
@@ -101,6 +134,9 @@ def _load_cfg():
         for k, v in d.items():
             if k in DEFAULTS:
                 _cfg[k] = v
+    # 旧配置里的 watchBvids 统一清洗成规范 BV 列表（忽略非法/超限项）
+    _bv, _bad, _over = _parse_watch_bvids(_cfg.get("watchBvids") or "")
+    _cfg["watchBvids"] = ",".join(_bv)
     # 主人的 UID：没填过就从 whale 配置里的 owner.mid / self.mid 推
     if not _cfg.get("ownerUid"):
         w = C.whale_cfg()
@@ -132,6 +168,84 @@ def _dm_seen_load():
 
 def _dm_seen_save(state):
     C._write_json(_dm_seen_path(), state)
+
+
+def _guard_state_path():
+    return _ctx.plugin_data(PLUGIN_ID, "guard_cursor.json") if _ctx else C.home("dfy_guard_cursor.json")
+
+
+def _guard_state_load():
+    """守评论游标：@ 通道（id/time）与指定视频评论水位（bvid→ctime）。"""
+    d = C._read_json(_guard_state_path(), None)
+    if not isinstance(d, dict):
+        return {"atId": 0, "atTime": 0, "ctimes": {}}
+    raw = d.get("ctimes") if isinstance(d.get("ctimes"), dict) else {}
+    ctimes = {}
+    for k, v in raw.items():
+        try:
+            if str(k):
+                ctimes[str(k)] = int(v or 0)
+        except Exception:
+            pass
+    try:
+        at_id = int(d.get("atId") or 0)
+    except Exception:
+        at_id = 0
+    try:
+        at_time = int(d.get("atTime") or 0)
+    except Exception:
+        at_time = 0
+    return {"atId": at_id, "atTime": at_time, "ctimes": ctimes}
+
+
+def _guard_state_save(state):
+    C._write_json(_guard_state_path(), state)
+
+
+def _scan_args(watch=None, state=None):
+    """拼 bili_guard_scan 入参：带上守评论 BV 与上一轮水位，避免每轮重复扫旧评论。"""
+    watch = _watch_bvids() if watch is None else list(watch)
+    state = _guard_state_load() if state is None else state
+    ctimes = state.get("ctimes") or {}
+    args = {
+        "max_pages": 3,
+        "since_at_id": int(state.get("atId") or 0),
+        "since_at_time": int(state.get("atTime") or 0),
+        "since_ctimes": {bv: int(ctimes.get(bv) or 0) for bv in watch},
+    }
+    if watch:
+        args["bvids"] = watch
+    return args
+
+
+def _guard_state_absorb(state, r):
+    """把 guard_scan 返回的 at_cursor 和各视频最新评论 ctime 合并进游标。"""
+    d = _parse_obj(r)
+    if not isinstance(d, dict):
+        return state
+    cur = d.get("at_cursor")
+    if isinstance(cur, dict):
+        try:
+            cid = int(cur.get("id") or 0)
+            ctime = int(cur.get("time") or 0)
+            if cid:
+                state["atId"] = cid
+            if ctime:
+                state["atTime"] = ctime
+        except Exception:
+            pass
+    ctimes = state.setdefault("ctimes", {})
+    for c in d.get("comments") or []:
+        if not isinstance(c, dict):
+            continue
+        bv = str(c.get("bvid") or "")
+        try:
+            ts = int(c.get("ctime") or 0)
+        except Exception:
+            ts = 0
+        if bv and ts > int(ctimes.get(bv) or 0):
+            ctimes[bv] = ts
+    return state
 
 
 def _pending_path():
@@ -323,6 +437,10 @@ def _score(c):
     if c.get("_from_at"):
         score += 60
         reasons.append("@ 了我")
+    # 主人指定守的视频：普通评论也要有资格进入候选（否则 max 只有 35 分，永远够不到 40）
+    if not c.get("_from_at") and str(c.get("bvid") or "") in _watch_bvids():
+        score += 25
+        reasons.append("守的视频")
     if len(text.strip()) >= 12:
         score += 20
         reasons.append("有话说")
@@ -545,7 +663,9 @@ def _poll_once(manual=False):
             note.append("评论读不了：%s" % r)
         else:
             guard.spend_read()
-            ok, r = b.call("bili_guard_scan", {"max_pages": 3}, timeout=180)
+            watch = _watch_bvids()
+            state = _guard_state_load()
+            ok, r = b.call("bili_guard_scan", _scan_args(watch, state), timeout=180)
             if ok:
                 err = _bridge_error(r)
                 if err:
@@ -609,6 +729,8 @@ def _poll_once(manual=False):
                         replied.append({"rpid": c.get("rpid"), "text": ans})
                     else:
                         note.append("写回复失败：%s" % (err3 or str(rr)[:60]))
+                # 游标在本轮处理完后落盘：即使回复额度/过滤跳过，也不重复抓同一批旧评论
+                _guard_state_save(_guard_state_absorb(state, r))
 
     _last["lastPollAt"] = time.strftime("%H:%M")
     _last["lastPollNote"] = "；".join(note) or ("处理了 %d 条指令：%s" % (
@@ -639,6 +761,7 @@ def whale_status():
             "listening": bool(_thread and _thread.is_alive()),
             "window": _window_text(), "inWindow": _in_window(),
             "ownerUid": _cfg.get("ownerUid") or "",
+            "watchList": _watch_bvids(),
             "cfg": dict(_cfg), "risk": r,
             "repliedToday": len(_replied()["rpid"]),
             "pendingCount": len(_pending_load()),
@@ -657,6 +780,13 @@ def whale_config(key=None, value=None):
         return {"ok": False, "error": "没有这个配置项：%s" % key}
     if value is None:
         return {"ok": True, "key": key, "value": _cfg.get(key)}
+    if key == "watchBvids":
+        vals, bad, overflow = _parse_watch_bvids(value)
+        if bad:
+            return {"ok": False, "error": "不是有效 BV 号：%s" % "、".join(bad[:3])}
+        if overflow:
+            return {"ok": False, "error": "守评论最多配置 %d 个视频（每个都要额外请求，太多容易招风控）" % _WATCH_MAX}
+        value = ",".join(vals)
     dv = DEFAULTS[key]
     try:
         if isinstance(dv, bool):
@@ -670,7 +800,10 @@ def whale_config(key=None, value=None):
     with _lock:
         _cfg[key] = v
         _save_cfg()
-    return {"ok": True, "key": key, "value": v}
+    out = {"ok": True, "key": key, "value": v}
+    if key == "watchBvids":
+        out["items"] = _watch_bvids()
+    return out
 
 
 def whale_poll(manual=1):
@@ -745,7 +878,9 @@ def whale_scan():
     if not ok:
         return {"ok": False, "error": why}
     guard.spend_read()
-    ok, r = C.bridge().call("bili_guard_scan", {"max_pages": 3}, timeout=180)
+    watch = _watch_bvids()
+    state = _guard_state_load()
+    ok, r = C.bridge().call("bili_guard_scan", _scan_args(watch, state), timeout=180)
     if not ok:
         return {"ok": False, "error": str(r)[:200]}
     err = _bridge_error(r)
@@ -760,7 +895,7 @@ def whale_scan():
                     "worth": s >= _WORTH_MIN,
                     "text": str(c.get("content") or c.get("text") or "")[:160]})
     out.sort(key=lambda x: -x["score"])
-    return {"ok": True, "count": len(out), "items": out}
+    return {"ok": True, "count": len(out), "items": out, "watch": watch}
 
 
 def whale_pending():

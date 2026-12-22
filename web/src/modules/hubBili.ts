@@ -38,6 +38,8 @@ export function whaleMountHtml(): string {
     '<div class="pg-card"><div class="pg-h"><span>监听</span></div>' +
     '<label class="pg-chk"><input type="checkbox" id="wDm" onchange="hubWSet(\'listenDm\',this.checked)"> 听私信</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wCm" onchange="hubWSet(\'listenComment\',this.checked)"> 守评论</label>' +
+    '<div class="pg-row"><input class="pg-input" id="wWatchBvids" placeholder="守评论的视频 BV 号（逗号/空格分隔，最多 5 个；留空=只扫 @）" onchange="hubWStr(\'watchBvids\',this.value)"></div>' +
+    '<div class="pg-note" style="margin:2px 0 6px">填了 BV 后每轮会扫这些视频的新评论（也可直接粘贴视频链接）；留空只看 @ 提及。</div>' +
     '<label class="pg-chk"><input type="checkbox" id="wRep" onchange="hubWSet(\'replyEnabled\',this.checked)"> 允许回复</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wConfirm" onchange="hubWSet(\'requireConfirm\',this.checked)"> 回复前人工确认</label>' +
     '<label class="pg-chk"><input type="checkbox" id="wTopic" onchange="hubWSet(\'topicFilterEnabled\',this.checked)"> 主题黑名单过滤</label>' +

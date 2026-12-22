@@ -5105,6 +5105,7 @@ _hubViews.bili_whale={
     pgTxt('wStat',[
       '监听：'+(s.listening?'在听':'停着')+'　作息窗口：'+(s.window||'未设置')+'（现在'+(s.inWindow?'可以动':'不该动')+'）',
       '今天回了 '+(s.repliedToday||0)+' 条　待确认 '+(s.pendingCount||0)+' 条　主人 UID：'+(s.ownerUid||'没认出来'),
+      '守视频：'+(s.watchList&&s.watchList.length?s.watchList.join('、'):'未配置（只扫 @ 通道）'),
       '主题过滤：'+(c.topicFilterEnabled?'开':'关')+'　回复前确认：'+(c.requireConfirm?'开':'关'),
       '上次检查：'+(s.lastPollAt?pgWhen(s.lastPollAt):'还没检查')+(s.lastPollNote?'　'+s.lastPollNote:''),
       rk.blocked?('⚠ 风控冷却，还剩 '+Math.round((rk.blockedLeftSec||0)/60)+' 分钟'):'风控正常'
@@ -5115,6 +5116,7 @@ _hubViews.bili_whale={
     cb('wConfirm',c.requireConfirm);cb('wTopic',c.topicFilterEnabled);
     const nm=function(id,v){const e=document.getElementById(id);if(e&&document.activeElement!==e)e.value=v};
     nm('wPoll',c.pollMinutes);nm('wPerDay',c.replyPerDay);nm('wTopicList',c.topicBlacklist||'');
+    nm('wWatchBvids',c.watchBvids||'');
   }
 };
 async function hubWSet(k,v){
