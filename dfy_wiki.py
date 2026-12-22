@@ -14,6 +14,7 @@
   config.json / pages/<topic>.md / index.md / conflicts.json / state.json
 """
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -129,12 +130,34 @@ def _read_text(path):
         return ""
 
 
+_IO_LOCK = threading.RLock()      # 保护临时文件写 + os.replace（同进程多线程写者）
+_STATE_LOCK = threading.RLock()   # 保护 build/verify 的状态读-改-写（防并发丢失更新）
+
+
+def _atomic_write(path, text):
+    """唯一临时名 + 重试替换：Windows 下 os.replace 遇目标被读者占用会抛 PermissionError（压测实测 21/40）。"""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    with _IO_LOCK:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        last = None
+        for i in range(8):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as ex:
+                last = ex
+                time.sleep(0.02 * (i + 1))
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise last
+
+
 def _write_text(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    _atomic_write(path, text)
 
 
 def _load_json(path, default):
@@ -146,11 +169,7 @@ def _load_json(path, default):
 
 
 def _save_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    _atomic_write(path, json.dumps(obj, ensure_ascii=False, indent=1))
 
 
 def _topic_by_id(cfg, tid):
@@ -635,6 +654,28 @@ def verify(cfg=None):
     st = _load_state()
     pages = st.get("pages") or {}
     if not pages:
+        # 自愈：state.json 丢失/损坏但磁盘上已有页面 → 全部标 stale 并落回 state，交给 watcher/手动重编恢复。
+        # （压测 E4 实测：旧逻辑直接返回空 stale，watcher 永远看不到待办，Wiki 层静默失效。）
+        healed = {}
+        for t in (cfg.get("topics") or []):
+            tid = t.get("id")
+            if not tid:
+                continue
+            try:
+                if os.path.isfile(_page_path(tid)):
+                    st["pages"][tid] = {"status": "stale", "title": t.get("title") or tid, "built_at": 0,
+                                        "error": "state 丢失（自愈标记），待重编", "sources": [],
+                                        "match_sig": "", "chars": 0, "matched": []}
+                    healed[tid] = {"status": "stale", "prev": "missing", "missing": 0, "changed": 0,
+                                   "match_changed": True, "healed": True}
+            except Exception:
+                pass
+        if healed:
+            st["last_verify"] = int(time.time())
+            _save_state(st)
+            _render_index(cfg, st)
+            return {"ok": True, "pages": healed, "stale": list(healed.keys()), "chunks": 0,
+                    "ts": int(time.time()), "healed": True}
         return {"ok": True, "pages": {}, "stale": [], "chunks": 0, "ts": int(time.time())}
     chunks = collect_chunks(cfg)
     by_rel = {}
@@ -668,6 +709,20 @@ def verify(cfg=None):
     _render_index(cfg, st)
     stale = [tid for tid, v in out.items() if v["status"] == "stale"]
     return {"ok": True, "pages": out, "stale": stale, "chunks": len(chunks), "ts": int(time.time())}
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def w(*a, **k):
+        with _STATE_LOCK:
+            return fn(*a, **k)
+    return w
+
+
+# build/verify 串行化：watcher 线程与 expose（wiki_build/wiki_verify）可能并发读写同一份 state。
+# 不锁的话「双线程 build 不同主题」后写者会用旧快照覆盖前者的 pages 记录（丢失更新窗口）。
+build = _locked(build)
+verify = _locked(verify)
 
 
 # ============================================================ 对外接口（expose）

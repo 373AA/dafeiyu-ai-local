@@ -140,6 +140,47 @@ st = W.status()
 ck("T21 status 列出 2 页且 enabled", st.get("ok") and len(st.get("pages") or []) == 2 and st.get("enabled") is True, st.get("pages"))
 ck("T22 非法 topic id 拒绝", W.read_page("../x").get("ok") is False)
 
+# ---- 8. 压测回归：并发写者 / state 损坏自愈 ----
+import threading as _th
+_exc = []
+
+
+def _v():
+    try:
+        for _ in range(3):
+            W.verify()
+    except Exception as ex:
+        _exc.append("%s: %s" % (type(ex).__name__, ex))
+
+
+def _b():
+    try:
+        W.build(["lib"], force=True)
+    except Exception as ex:
+        _exc.append("%s: %s" % (type(ex).__name__, ex))
+
+
+_ths = [_th.Thread(target=_v) for _ in range(4)] + [_th.Thread(target=_b) for _ in range(2)]
+[t.start() for t in _ths]
+[t.join() for t in _ths]
+try:
+    _st_ok = json.load(open(W.STATE_PATH, encoding="utf-8"))
+except Exception:
+    _st_ok = None
+ck("T23 并发 verify/build（4+2 线程）不抛异常且 state 合法", not _exc and isinstance(_st_ok, dict)
+   and (_st_ok.get("pages") or {}).get("lib", {}).get("status") == "ok", _exc[:3])
+
+open(W.STATE_PATH, "w", encoding="utf-8").write('{"pages": {"lib": {"status": "ok"')
+v20 = W.verify()
+s20 = W.status()
+_healed_pages = [p for p in s20.get("pages") or [] if p.get("status") == "stale"]
+ck("T24 state 损坏 → verify 自愈标 stale 并交 watcher 重编", v20.get("healed") is True and sorted(v20.get("stale") or []) == ["lib", "ops"]
+   and len(_healed_pages) == 2, (v20.get("stale"), v20.get("healed")))
+r24 = W.build(None)
+v24 = W.verify()
+ck("T24b 自愈后全量重编 → 恢复 ok、verify 归零", all(b["status"] == "ok" for b in r24.get("built") or []) and v24.get("stale") == [],
+   (r24.get("built"), v24.get("stale")))
+
 print("\n== wiki_selftest: PASS %d / FAIL %d ==" % (len(PASS), len(FAIL)))
 try:
     shutil.rmtree(TMP, ignore_errors=True)
