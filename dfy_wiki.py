@@ -764,16 +764,13 @@ def watcher_loop():
             interval = max(60, int(cfg.get("watcher_interval_s") or 600))
             if cfg.get("enabled", True):
                 sig = docs_signature(cfg)
-                stale = []
                 if sig != last_sig:
                     last_sig = sig
                     v = verify(cfg)
-                    stale = v.get("stale") or []
-                    for tid in stale:
+                    for tid in (v.get("stale") or []):
                         print("[Wiki] verify 发现 stale：%s（%s）" % (tid, (v.get("pages") or {}).get(tid)))
                 recs = (_load_state().get("pages") or {})
-                failed = [t for t, r in recs.items() if (r.get("status") or "") == "failed"]
-                todo = list(dict.fromkeys(list(stale) + failed))
+                todo = [t for t, r in recs.items() if (r.get("status") or "") in ("stale", "failed")]
                 backoff = int(cfg.get("failure_backoff_s") or 300)
                 if todo and (time.time() - last_try) >= backoff:
                     last_try = time.time()
