@@ -78,5 +78,5 @@ $p = Start-Process -FilePath $PyW -ArgumentList '大肥鱼AI.py' -WorkingDirecto
   -RedirectStandardOutput $mainLog -RedirectStandardError $mainErr
 Start-Sleep -Seconds 3
 Write-Host ("[v2] 主程序已拉起 pid={0}  DFY_DATA_DIR={1}" -f $p.Id, $env:DFY_DATA_DIR)
-Write-Host '[v2] DSH 网页（6812）由主程序内点开 DSH 界面时按需拉起（0.3.0-rc.3，profile=dfyweb）。'
+Write-Host '[v2] DSH 网页（6812）由主程序内点开 DSH 界面时按需拉起（0.3.0-rc.5，profile=dfyweb）。'
 Write-Host '[v2] 停止：& G:\dafeiyu_v2\stop-v2.ps1'
