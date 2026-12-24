@@ -36,6 +36,48 @@ ROOT = DATA / "dshwork"
 ROOT.mkdir(parents=True, exist_ok=True)
 HIST = ROOT / "sessions.jsonl"
 
+# 工作区本地档的推理强度（工作模式手动档，默认 high）。存在 data 下，由「新工作任务」
+# 面板读写；_local_provider_yaml 写成模型 reasoningEfforts + provider 默认 reasoning，
+# initialize 时再显式带 reasoningEffort（正在跑的会话按 _sig_of 指纹自动重建换挡）。
+EFFORT_CHOICES = (("off", "关"), ("low", "低"), ("high", "高"), ("xhigh", "极高"))
+EFFORT_DEFAULT = "high"
+
+
+def _effort_file() -> pathlib.Path:
+    return DATA / "work_effort.json"
+
+
+def _effort() -> str:
+    try:
+        raw = json.loads(_effort_file().read_text(encoding="utf-8")) or {}
+        lv = str(raw.get("level") or "").strip().lower()
+        if lv in dict(EFFORT_CHOICES):
+            return lv
+    except Exception:
+        pass
+    return EFFORT_DEFAULT
+
+
+def effort_info() -> dict:
+    return {"ok": True, "level": _effort(), "default": EFFORT_DEFAULT,
+            "levels": [{"id": k, "label": v} for k, v in EFFORT_CHOICES]}
+
+
+def set_effort(level: str = "") -> dict:
+    lv = str(level or "").strip().lower()
+    if lv not in dict(EFFORT_CHOICES):
+        return {"ok": False, "error": "不支持的推理强度：%s（可选 off/low/high/xhigh）" % lv}
+    try:
+        p = _effort_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"level": lv}, ensure_ascii=False) + "\n", encoding="utf-8")
+    except Exception as exc:
+        return {"ok": False, "error": "保存失败：%s" % str(exc)[:200]}
+    # profile 里的 provider 默认档同步成新值；已在跑的会话下次提交时按指纹自动换内核
+    ensure_profile()
+    return {"ok": True, "level": lv}
+
+
 DSH_HOME = pathlib.Path(os.environ.get("DFY_DSH_HOME") or (HERE / "dsh_web" / "dshhome"))
 DSH_BIN = DSH_HOME.parent / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
 
@@ -488,6 +530,8 @@ def _target() -> dict:
            "cloud": cloud if provider == "cloud" else {}}
     # 本地档位/上下文/输出上限也进指纹：启动器换了档位，内核下次提交自动重建
     out["local"] = info
+    # 推理强度只对本地 basalt 生效（cloud 段没声明 reasoningEfforts，乱传会被内核拒）
+    out["reasoning"] = _effort() if provider == "basalt" else ""
     return out
 
 
@@ -513,6 +557,7 @@ def _sig_of(t: dict) -> tuple:
     except Exception:
         patch_sig = ""
     return (t.get("provider"), t.get("model"), cl.get("base_url"),
+            t.get("reasoning") or "",
             len(str(cl.get("api_key") or "")), hash(str(cl.get("api_key") or "")),
             hash(ds_key), cloud_models,
             tuple(sorted((str(k), str(v)) for k, v in loc.items())),
@@ -615,6 +660,7 @@ def _local_provider_yaml(info: dict) -> str:
         "        baseURL: " + _yaml_str(BASALT_BASE),
         "        defaultContextWindow: %d" % ctx,
         "        defaultMaxTokens: %d" % maxt,
+        "        reasoning: " + _effort(),
         "        models:",
         "          - id: " + _yaml_str(info.get("model") or "qwen4-quality"),
         "            name: " + _yaml_str(info.get("name") or "Qwen4 本地"),
@@ -622,6 +668,12 @@ def _local_provider_yaml(info: dict) -> str:
         "            maxTokens: %d" % maxt,
         "            input: " + ("[text, image]" if vis else "[text]"),
         "            supportsVision: " + ("true" if vis else "false"),
+        "            reasoningEfforts:",
+        # 键必须是 DSH 的 THINKING_LEVELS；off 写 "none" 才能真正关思考（写 null 会被理解成"支持但不发"）
+        '              "off": "none"',
+        "              low: low",
+        "              high: high",
+        "              xhigh: xhigh",
     ]
     return "\n".join(L)
 
@@ -731,6 +783,8 @@ def info() -> dict:
         "node": NODE if pathlib.Path(NODE).exists() else "",
         "bun": BUN if pathlib.Path(BUN).exists() else "",
         "cwd": CWD, "runs": len(_JOBS), "dir": str(ROOT),
+        "provider": _target().get("provider") or "",
+        "effort": _effort(),
         "subagents": _subagent_cfg(),
     }
 
@@ -1257,9 +1311,12 @@ class _Rt:
                          name="sdk-read-" + self.key).start()
         threading.Thread(target=self._drain, args=(p,), daemon=True).start()
         try:
-            self._call("initialize", {"cwd": CWD, "provider": t["provider"],
-                                      "model": t["model"],
-                                      "capabilities": {"userQuestions": True}},
+            init_p = {"cwd": CWD, "provider": t["provider"],
+                      "model": t["model"],
+                      "capabilities": {"userQuestions": True}}
+            if t.get("reasoning"):
+                init_p["reasoningEffort"] = t["reasoning"]
+            self._call("initialize", init_p,
                        timeout=90, bypass=True)
             try:
                 self._call("session/resume", {"sessionId": self.sid}, timeout=30, bypass=True)
@@ -2287,6 +2344,7 @@ def status() -> dict:
     t = _target()
     return {"ok": True, "profile": PROFILE,
             "provider": t.get("provider"), "model": t.get("model"),
+            "effort": t.get("reasoning") or "",
             "sessions": rts, "jobs": len(_JOBS)}
 
 
@@ -2379,6 +2437,9 @@ def _selftest():
     chk("_local_provider_yaml builds basalt block",
         "      basalt:" in lp and 'apiKeyEnv: BASALT_API_KEY' in lp and "contextWindow: 32768" in lp
         and "supportsVision: true" in lp and "input: [text, image]" in lp, lp[:200])
+    chk("_local_provider_yaml declares reasoningEfforts",
+        "reasoningEfforts:" in lp and '"off": "none"' in lp and "high: high" in lp
+        and "        reasoning: " in lp, lp[:260])
 
     chk("_norm_args sorts & drops description",
         _norm_args({"b": 1, "a": 2, "description": "x"}) == '{"a":2,"b":1}'
@@ -2430,6 +2491,14 @@ def _selftest():
         chk("_sync_trash copied to DFY_BIN_DIR", (pathlib.Path(tmp) / "bin" / "dfy-trash.ps1").is_file())
         res2 = ensure_profile()
         chk("ensure_profile idempotent", res2.get("ok") and pf.read_text(encoding="utf-8") == txt, res2)
+        chk("effort default high in temp data", _effort() == "high", _effort())
+        r = set_effort("low")
+        txt2 = pf.read_text(encoding="utf-8")
+        chk("set_effort writes level + rebuilds profile",
+            r.get("ok") and _effort() == "low" and "        reasoning: low" in txt2
+            and _local_provider_yaml({"model": "qwen4-speed"}).find("reasoning: low") > 0, r)
+        chk("set_effort rejects unknown", set_effort("ultra").get("ok") is False)
+        set_effort("high")
     except Exception as e:
         import traceback
         traceback.print_exc()

@@ -81,6 +81,22 @@ def dshwork_info():
     return _dss.info()
 
 
+def dshwork_effort_get():
+    """工作区本地档当前的推理强度（off/low/high/xhigh，默认 high）。"""
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dss.effort_info()
+
+
+def dshwork_effort_set(level=""):
+    """切换工作区本地档推理强度；已在跑的会话下一次提交时按指纹自动重建内核。"""
+    g = _dsw_guard()
+    if g:
+        return g
+    return _dss.set_effort(str(level or ""))
+
+
 def dshwork_run(task, session_id="", delivery="queue"):
     g = _dsw_guard()
     if g:

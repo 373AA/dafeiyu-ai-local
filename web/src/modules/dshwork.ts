@@ -18,6 +18,7 @@ let sid = '';
 let branchCtx = '';
 let parentSid = '';
 let histRows: any[] = [];
+let effort = 'high';
 
 function api(): any {
   return (window as any).pywebview?.api || {};
@@ -71,6 +72,12 @@ function ensureSkin(): void {
     '.dsw-ta{width:100%;height:150px;resize:none;border-radius:10px;border:1px solid rgba(255,255,255,.12);',
     '  background:#10151c;color:#dbe6f5;padding:10px 12px;font-size:13px;line-height:1.6;font-family:inherit;outline:none}',
     '.dsw-ta:focus{border-color:rgba(76,154,255,.55)}',
+    '.dsw-eff{display:flex;align-items:center;gap:8px}',
+    '.dsw-eff .dsw-lb{flex:0 0 auto}',
+    '.dsw-sel{flex:1 1 auto;min-width:0;height:30px;border-radius:8px;border:1px solid rgba(255,255,255,.12);',
+    '  background:#10151c;color:#dbe6f5;font-size:12px;padding:0 8px;font-family:inherit;outline:none;cursor:pointer}',
+    '.dsw-sel:focus{border-color:rgba(76,154,255,.55)}',
+    '.dsw-sel:disabled{color:#6d7b8d;cursor:default}',
     '.dsw-go{height:40px;border-radius:10px;border:0;background:#2f6fed;color:#fff;font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit}',
     '.dsw-go:hover{background:#3b7bf5}',
     '.dsw-go:disabled{background:#24354f;color:#7f93ad;cursor:default}',
@@ -146,6 +153,13 @@ function ensureSkin(): void {
     '        <span id="dswBranchTxt" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>',
     '        <span id="dswBranchX" style="cursor:pointer;color:#8b98ab;flex:0 0 auto">取消</span>',
     '      </div>',
+    '      <div class="dsw-eff" id="dswEffWrap">',
+    '        <span class="dsw-lb">思考强度</span>',
+    '        <select class="dsw-sel" id="dswEffort">',
+    '          <option value="off">关</option><option value="low">低</option>',
+    '          <option value="high">高</option><option value="xhigh">极高</option>',
+    '        </select>',
+    '      </div>',
     '      <button class="dsw-go" id="dswGo">运行</button>',
     '      <div class="dsw-tip" id="dswTip">本机内核 · 无需 key · Ctrl+Enter 运行</div>',
     '      <div class="dsw-lb" style="margin-top:4px">最近跑过</div>',
@@ -196,6 +210,8 @@ function ensureSkin(): void {
   byId('dswNew')?.addEventListener('click', () => { reset(); });
   byId('dswGo')?.addEventListener('click', () => { void run(); });
   byId('dswBranchX')?.addEventListener('click', () => { cancelBranch(); });
+  const efSel = byId('dswEffort') as HTMLSelectElement | null;
+  efSel?.addEventListener('change', () => { void saveEffort(efSel.value); });
 
   const ta = byId('dswTask') as HTMLTextAreaElement | null;
   ta?.addEventListener('keydown', (e) => {
@@ -337,6 +353,29 @@ function stepDom(kind: string, text: string): string {
   return '<div class="' + cls + '">' + icon + esc(text) + '</div>';
 }
 
+// 思考强度（推理强度）：只对工作区本地档（Basalt）生效，手动选档，默认 高。
+const EFFORT_NAMES: Record<string, string> = { off: '关', low: '低', high: '高', xhigh: '极高' };
+
+async function loadEffort(): Promise<void> {
+  const sel = byId('dswEffort') as HTMLSelectElement | null;
+  if (!sel) return;
+  const r = await call('dshwork_effort_get');
+  if (r && r.ok && r.level) {
+    effort = String(r.level);
+    const lv = Array.isArray(r.levels) ? r.levels : [];
+    const opts = lv.map((x: any) => '<option value="' + esc(x.id) + '">' + esc(x.label) + '</option>').join('');
+    if (opts && sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; }
+    sel.value = effort;
+  }
+}
+
+async function saveEffort(lv: string): Promise<void> {
+  effort = lv;
+  const r = await call('dshwork_effort_set', lv);
+  if (r && r.ok) tip('思考强度：' + (EFFORT_NAMES[lv] || lv) + ' · 下一次任务生效');
+  else tip('没改成功：' + ((r && r.error) || '未知'), true);
+}
+
 function reset(): void {
   if (timer) { clearInterval(timer); timer = 0; }
   jid = '';
@@ -364,6 +403,14 @@ async function refreshHead(): Promise<void> {
   sub.textContent = (ok ? '本机内核' : '内核不可用') +
     (model ? ' · ' + model : '') + ' · 免 key';
   sub.title = (r && r.dir) || '';
+  // 思考强度只对本地档（basalt）生效；云端档由云端模型决定，下拉置灰免得误导
+  const local = !r || !r.provider || r.provider === 'basalt';
+  const sel = byId('dswEffort') as HTMLSelectElement | null;
+  if (sel) {
+    sel.disabled = !local;
+    sel.title = local ? '工作区本地模型的思考强度（默认 高）；切换后下一次任务生效'
+      : '仅本地档生效（当前是云端档）';
+  }
 }
 
 // ---- 支线（第 132 块）----
@@ -576,6 +623,7 @@ export function open(): void {
   if (b) b.classList.add('on');
   document.body.classList.add('dsw-on');
   void refreshHead();
+  void loadEffort();
   void loadHist();
   const ta = byId('dswTask') as HTMLTextAreaElement | null;
   if (ta && !ta.value) setTimeout(() => ta.focus(), 60);
@@ -604,6 +652,6 @@ export function install(): void {
   w.__dfyDshwork = {
     open, close, run, reset, stats,
     openPlugins, closePlugins, renderPlugins,
-    version: '0.2.0',
+    version: '0.3.0',
   };
 }

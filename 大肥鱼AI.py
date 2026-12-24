@@ -203,6 +203,7 @@ import dfy_dshwork_api as _dshwork_api
 from dfy_dshwork_api import (
     _dshui, dsh_ui_open, dsh_ui_close, dsh_ui_stop,
     _dss, dsh_mode_info, _dsw_guard, dshwork_info, dshwork_run, dshwork_steer,
+    dshwork_effort_get, dshwork_effort_set,
     dshwork_task, dshwork_poll, dshwork_cancel, dshwork_cancel_session, dshwork_hist,
     dshwork_open, dshquestion_poll, dshquestion_answer, dshquestion_cancel,
     dshwork_plugins, dshwork_install_folder, dshwork_install_file,
@@ -1917,6 +1918,7 @@ window.expose(*([_safe_api(_f) for _f in (
               create_info, create_t2i, create_list, create_image, create_thumbs, create_open,
               dshwork_info, dshwork_run, dshwork_poll, dshwork_cancel, dshwork_cancel_session, dshwork_hist, dshwork_open, dshwork_task,
               dshwork_steer,  dsh_mode_info,
+              dshwork_effort_get, dshwork_effort_set,
               dshwork_open_file, dshquestion_poll, dshquestion_answer, dshquestion_cancel,
               charcard_list, charcard_import_dialog, charcard_import_path, charcard_get,
               charcard_activate, charcard_clear, charcard_delete, charcard_greeting, charcard_active,
