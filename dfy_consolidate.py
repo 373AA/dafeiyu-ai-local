@@ -839,7 +839,9 @@ def run(reason="manual", force=False, now=None, use_model=None, transcript_overr
         x["status"] = "pending"
         x["created"] = now
         x["run_id"] = ""
-    forget = _forget_candidates(items, now, c)
+    # 2026-12-22 冲突取代：已失效旧条（superseded_by）不再参与遗忘候选/质量矛盾统计，免得每晚重复报已解决的冲突
+    active_items = [x for x in items if not x.get("superseded_by")]
+    forget = _forget_candidates(active_items, now, c)
     run_id = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
     for x in cands:
         x["run_id"] = run_id
@@ -862,7 +864,7 @@ def run(reason="manual", force=False, now=None, use_model=None, transcript_overr
         pass
     # ---- 记忆质量指标（类脑二期；四期：陈旧阈值走 SM-2，use_model 时加本地 NLI 判矛盾）----
     try:
-        q = _quality(items, now, c, use_model=bool(um))
+        q = _quality(active_items, now, c, use_model=bool(um))
     except Exception:
         q = {}
     # ---- 分层滚动摘要（类脑四期 P1）----

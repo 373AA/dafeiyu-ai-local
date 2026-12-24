@@ -20,6 +20,12 @@ try:
 except Exception:
     _consol = None
 
+# 记忆冲突/取代判定（2026-12-22）：新条是否把旧说法作废。模型/模块不在时静默跳过，不影响写入。
+try:
+    import dfy_mem_conflict as _memconf
+except Exception:
+    _memconf = None
+
 
 MEM_KINDS = ("profile", "pref", "project", "fact", "topic")
 _MEM_KIND_RULES = (
@@ -108,7 +114,7 @@ def _mem_norm_items(items):
         k = str(it.get("kind") or "")
         if k not in MEM_KINDS:
             k = _mem_kind_of(t)
-        out.append({
+        rec = {
             "id": str(it.get("id") or ("m%d" % int(time.time() * 1000))),
             "text": t[:120], "kind": k,
             "scope": str(it.get("scope") or "global")[:60],
@@ -118,7 +124,17 @@ def _mem_norm_items(items):
             # pin = 用户特意要求记住的那几条：不受话题相关性淘汰，每轮都带。
             # 必须在这里显式重建，save_memory 会把 items 过一遍本函数，漏字段等于写不进去。
             "pin": bool(it.get("pin")),
-        })
+        }
+        # 记忆冲突取代（2026-12-22）：旧条不删只标失效；新条记下它取代了谁。
+        # 同样必须显式重建，否则 save_memory 一过就丢。
+        if it.get("superseded_by"):
+            rec["superseded_by"] = str(it.get("superseded_by"))[:40]
+            rec["superseded_at"] = int(it.get("superseded_at") or 0)
+            rec["supersede_why"] = str(it.get("supersede_why") or "")[:80]
+        sup = it.get("supersedes")
+        if isinstance(sup, list) and sup:
+            rec["supersedes"] = [str(x)[:40] for x in sup if str(x).strip()][:8]
+        out.append(rec)
     return out[:120]
 
 def save_memory(mem):
@@ -126,8 +142,9 @@ def save_memory(mem):
         os.makedirs(os.path.dirname(MEMORY_FILE), exist_ok=True)
         mem = dict(mem or {})
         mem["items"] = _mem_norm_items(mem.get("items") or [])
-        # facts 是投影，不是第二个真源：老调用点（桌宠同步、摘要面板）读它
-        mem["facts"] = [it["text"] for it in mem["items"]]
+        # facts 是投影，不是第二个真源：老调用点（桌宠同步、摘要面板）读它。
+        # 已被新说法取代的旧条不再投影出去——不能把作废的旧地址/旧公司名再喂给桌宠。
+        mem["facts"] = [it["text"] for it in mem["items"] if not it.get("superseded_by")]
         mem["updated"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         tmp = MEMORY_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -141,17 +158,55 @@ def save_memory(mem):
     except Exception as e:
         return str(e)
 
+def _mem_date(it):
+    """这条记忆的「记下日期」YYYY-MM-DD（本地时区）。
+
+    迁移来的老条目（src=migrated）的 ts 是迁移时按顺序倒推的假时间（00:00 整、一日一条），
+    不能当真实日期用，返回空串不显示。
+    """
+    try:
+        if not isinstance(it, dict) or str(it.get("src") or "") == "migrated":
+            return ""
+        ts = int(it.get("ts") or 0)
+        if ts <= 0:
+            return ""
+        if ts > 100000000000:      # 毫秒
+            ts = ts / 1000.0
+        return time.strftime("%Y-%m-%d", time.localtime(ts))
+    except Exception:
+        return ""
+
+
+def _mem_supersede_check(mem, new_item, use_llm=True):
+    """新条入库后检查它是否取代旧条：旧条标 superseded_by/at/why，新条记 supersedes。不删除旧条。
+
+    失败静默返回 []，不影响写入主流程。
+    """
+    try:
+        if _memconf is None or not isinstance(new_item, dict):
+            return []
+        res = _memconf.detect(new_item, mem.get("items") or [], use_llm=use_llm)
+        if not res.get("ids"):
+            return []
+        return _memconf.apply(mem, new_item, res)
+    except Exception:
+        return []
+
+
 def memory_add(text, kind=None, scope="global", tags=None, pin=True):
     """手动加一条记忆；和已有条目太像就返回已有的。
 
     pin 默认 True：能走到这个入口的（面板手写、设置页添加）都是用户主动要记的，
     性质上就该每轮都带，不该被"和这句话题不相关"淘汰。
+    2026-12-22：写入后跑冲突检测——命中则把旧条标失效（返回里 superseded 列出被取代的旧条）。
     """
     t = (text or "").strip()
     if not t:
         return {"ok": False, "error": "empty"}
     m = load_memory()
     for it in m["items"]:
+        if it.get("superseded_by"):
+            continue                      # 已失效的旧条不算重复：不能因为旧说法还在就把新说法挡回去
         if _mem_sim(t, it["text"]) >= 0.62:
             # 已经存在的条目，用户又主动说了一次，就地升级成"特意记住"
             if pin and not it.get("pin"):
@@ -165,13 +220,16 @@ def memory_add(text, kind=None, scope="global", tags=None, pin=True):
           "ts": int(time.time() * 1000), "src": "manual", "pin": bool(pin)}
     m["items"].append(it)
     if len(m["items"]) > 60:
-        # 淘汰只动 fact/topic：画像、偏好、以及用户特意要求记住的，不能因为聊得多被挤掉
-        keep = [x for x in m["items"] if x["kind"] in ("profile", "pref") or x.get("pin")]
-        soft = [x for x in m["items"] if x["kind"] not in ("profile", "pref") and not x.get("pin")]
+        # 淘汰只动 fact/topic：画像、偏好、以及用户特意要求记住的，不能因为聊得多被挤掉；
+        # 已失效的旧条视同可淘汰（soft），不占长期名额。
+        keep = [x for x in m["items"] if not x.get("superseded_by") and (x["kind"] in ("profile", "pref") or x.get("pin"))]
+        soft = [x for x in m["items"] if x.get("superseded_by") or (x["kind"] not in ("profile", "pref") and not x.get("pin"))]
         soft.sort(key=lambda x: x.get("ts") or 0)
         m["items"] = (keep + soft[-40:])[:60]
+    dead = _mem_supersede_check(m, it)
     save_memory(m)
-    return {"ok": True, "item": it}
+    return {"ok": True, "item": it,
+            "superseded": [{"id": x.get("id"), "text": x.get("text")} for x in dead]}
 
 def memory_delete(mid):
     m = load_memory()
@@ -191,6 +249,7 @@ def memory_update(mid, text=None, kind=None, scope=None, pin=None):
             break
     if not hit:
         return {"ok": False, "error": "not_found"}
+    old_text = str(hit.get("text") or "")
     if text is not None and str(text).strip():
         hit["text"] = str(text).strip()[:120]
     if pin is not None:
@@ -206,6 +265,60 @@ def memory_update(mid, text=None, kind=None, scope=None, pin=None):
     elif scope:
         hit["scope"] = str(scope)[:60]
     hit["ts"] = int(time.time() * 1000)
+    dead = []
+    if str(hit.get("text") or "") != old_text:
+        # 面板把文字改成「公司搬到深圳总部」这类更新说法时，也让它去作废旧条
+        dead = _mem_supersede_check(m, hit)
+    save_memory(m)
+    return {"ok": True, "item": hit,
+            "superseded": [{"id": x.get("id"), "text": x.get("text")} for x in dead]}
+
+
+def memory_supersede(old_id, new_id="", why="manual"):
+    """手动把一条旧记忆标为已失效（被 new_id 取代；不给 new_id 就只标失效）。不删除旧条。"""
+    m = load_memory()
+    old = next((x for x in m["items"] if str(x.get("id")) == str(old_id)), None)
+    if not old:
+        return {"ok": False, "error": "not_found"}
+    new = None
+    if str(new_id or "").strip():
+        new = next((x for x in m["items"] if str(x.get("id")) == str(new_id)), None)
+        if not new:
+            return {"ok": False, "error": "new_not_found"}
+    res = {"ids": [str(old_id)], "why": str(why or "手动标记失效")[:80], "via": "manual"}
+    hit = []
+    if _memconf is not None and new is not None:
+        hit = _memconf.apply(m, new, res)
+    if not hit:
+        old["superseded_by"] = str(new_id) if new is not None else "manual"
+        old["superseded_at"] = int(time.time() * 1000)
+        old["supersede_why"] = str(why or "手动标记失效")[:80]
+    save_memory(m)
+    return {"ok": True, "item": old}
+
+
+def memory_unsupersede(mid):
+    """恢复一条被标失效的记忆（撤销取代），并把它从新条的 supersedes 里摘掉。"""
+    m = load_memory()
+    hit = None
+    for x in m["items"]:
+        if str(x.get("id")) == str(mid):
+            hit = x
+            break
+    if not hit:
+        return {"ok": False, "error": "not_found"}
+    by = str(hit.get("superseded_by") or "")
+    for k in ("superseded_by", "superseded_at", "supersede_why"):
+        hit.pop(k, None)
+    if by:
+        for x in m["items"]:
+            sup = x.get("supersedes")
+            if isinstance(sup, list) and str(mid) in [str(y) for y in sup]:
+                left = [y for y in sup if str(y) != str(mid)]
+                if left:
+                    x["supersedes"] = left
+                else:
+                    x.pop("supersedes", None)
     save_memory(m)
     return {"ok": True, "item": hit}
 
@@ -224,6 +337,8 @@ def _mem_locked(fn):
 memory_add = _mem_locked(memory_add)
 memory_delete = _mem_locked(memory_delete)
 memory_update = _mem_locked(memory_update)
+memory_supersede = _mem_locked(memory_supersede)
+memory_unsupersede = _mem_locked(memory_unsupersede)
 
 _mem_vec_cache = {}          # text -> 向量；同一句话只算一次
 
@@ -240,7 +355,8 @@ def memory_rank(query, top=8):
             return {"ok": False}
         mem = load_memory()
         cand = [it for it in mem["items"]
-                if it.get("kind") in ("fact", "topic", "project") and it.get("text")]
+                if it.get("kind") in ("fact", "topic", "project") and it.get("text")
+                and not it.get("superseded_by")]
         if not cand:
             return {"ok": True, "items": []}
         import hashlib
@@ -279,12 +395,14 @@ def memory_rank(query, top=8):
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-def memory_search(query, scope=None, top=8):
+def memory_search(query, scope=None, top=8, track=True):
     """给模型用的记忆检索：把匹配到的记忆**原文**交回去。
 
     memory_rank 只回 id+分数（前端自己拿本地副本对文本），模型看不到内容。
     这条是「用户问『我之前跟你说过什么 / 工作任务里定过什么』」时走的路：
     默认翻全部（含 DSH 池），也可以只要 scope=dsh 单独翻工作区那摞。
+    已被新说法取代的失效旧条（superseded_by）不返回；每条带 date（记下日期）与 ts，
+    同一件事冲突时以较新者为准。track=False 给抽检用：不写召回记录、不影响遗忘曲线。
     """
     try:
         q = str(query or "").strip()
@@ -301,7 +419,8 @@ def memory_search(query, scope=None, top=8):
             if want.startswith("proj:"):
                 return s == want
             return True
-        cand = [it for it in mem["items"] if it.get("text") and _keep(it)]
+        # 已被新说法取代的失效旧条不参与检索；返回里带 date，冲突时以日期较新者为准。
+        cand = [it for it in mem["items"] if it.get("text") and not it.get("superseded_by") and _keep(it)]
         if not cand:
             return {"ok": True, "items": [], "total": 0}
         vec = {}
@@ -338,7 +457,8 @@ def memory_search(query, scope=None, top=8):
             return s / (2.0 / (_K + 1.0))
         def _score(it):
             return _base_score(it) * float(rw.get(str(it.get("id") or ""), 1.0))
-        ranked = sorted(cand, key=_score, reverse=True)
+        # 同分时新的在前：冲突的两条同时被搜出来时，别让旧说法因为排在前面被模型当成答案
+        ranked = sorted(cand, key=lambda it: (_score(it), float(it.get("ts") or 0)), reverse=True)
         if q:
             # 有关键词时，分数为 0 的（完全不相干）不要占名额——除非用户就想看全部
             ranked = [x for x in ranked if _score(x) > 0.02] or ranked
@@ -346,12 +466,14 @@ def memory_search(query, scope=None, top=8):
         for it in ranked[:max(1, min(20, int(top or 8)))]:
             out.append({"id": it.get("id"), "text": it["text"], "kind": it.get("kind") or "fact",
                         "scope": it.get("scope") or "global", "pin": bool(it.get("pin")),
-                        "ts": it.get("ts") or 0, "score": round(_score(it), 3),
+                        "ts": it.get("ts") or 0, "date": _mem_date(it),
+                        "date_approx": str(it.get("src") or "") == "migrated",
+                        "score": round(_score(it), 3),
                         "recency_w": float(rw.get(str(it.get("id") or ""), 1.0))})
         dsh_n = len([x for x in mem["items"] if (x.get("scope") or "") == "dsh"])
-        # 类脑：召回时间回写给夜间巩固的遗忘曲线（失败不影响检索）
+        # 类脑：召回时间回写给夜间巩固的遗忘曲线（失败不影响检索）；抽检/探测传 track=False 不记账
         try:
-            if _consol is not None:
+            if _consol is not None and track:
                 _consol.note_recall([x.get("id") for x in out if x.get("id")])
         except Exception:
             pass
@@ -628,6 +750,8 @@ def _mem_pref_already_global(s, cur):
     说明是长期倾向，才跟着进全局（M2 门槛）。
     """
     for x in (cur or {}).get("items", []):
+        if x.get("superseded_by"):
+            continue
         if x.get("kind") == "pref" and x.get("scope") == "global" and \
                 _mem_sim(s, str(x.get("text") or "")) >= 0.62:
             return True
@@ -723,6 +847,8 @@ def _reflect_memory_locked(conv_text, scope="global"):
             # 现在重复命中就续期（刷新 ts，软淘汰的时钟也从头算），显式要求过的顺手补 pin。
             dup = None
             for it in cur["items"]:
+                if it.get("superseded_by"):
+                    continue                       # 已失效的旧说法不续期、不复活
                 if _mem_sim(s, it["text"]) >= 0.62 or _mem_contained(s, it["text"]):
                     dup = it
                     break
@@ -753,20 +879,23 @@ def _reflect_memory_locked(conv_text, scope="global"):
             else:
                 sc = "global"
             # 画像/偏好重复了也认，但不许堆：同一类超过 12 条就丢最老的
-            cur["items"].append({"id": "m%d_%d" % (int(time.time() * 1000), added),
-                                 "text": s[:120], "kind": k,
-                                 "scope": sc, "tags": [],
-                                 "ts": int(time.time() * 1000), "src": "reflect",
-                                 "pin": pinned})
+            new_it = {"id": "m%d_%d" % (int(time.time() * 1000), added),
+                      "text": s[:120], "kind": k,
+                      "scope": sc, "tags": [],
+                      "ts": int(time.time() * 1000), "src": "reflect",
+                      "pin": pinned}
+            cur["items"].append(new_it)
             added += 1
             local_new.append(s)
+            # 新条若在宣告某件旧事变了（公司搬了/换工作了/不再…），旧条标失效但不删；失败静默
+            _mem_supersede_check(cur, new_it)
             # 一次提炼最多新增 6 条：模型偶尔会把整段对话逐句抄成十几条，
             # 一次灌进记忆库等于把上下文搬进长期记忆，最典型的漂移源。
             if added >= 6:
                 break
         if added or touched:
             for k in ("profile", "pref"):
-                same = [it for it in cur["items"] if it["kind"] == k]
+                same = [it for it in cur["items"] if it["kind"] == k and not it.get("superseded_by")]
                 if len(same) > 12:
                     # 只丢没标星的：用户特意交代的那几条不该被"同类太多"这条规则误伤
                     soft = [x for x in same if not x.get("pin")]
@@ -774,9 +903,10 @@ def _reflect_memory_locked(conv_text, scope="global"):
                     drop = set(id(x) for x in soft[:over])
                     cur["items"] = [x for x in cur["items"] if id(x) not in drop]
             if len(cur["items"]) > 60:
-                # pin 的条目等同画像/偏好：用户特意交代的事不能因为聊得多被挤掉
-                keep = [x for x in cur["items"] if x["kind"] in ("profile", "pref") or x.get("pin")]
-                soft = [x for x in cur["items"] if x["kind"] not in ("profile", "pref") and not x.get("pin")]
+                # pin 的条目等同画像/偏好：用户特意交代的事不能因为聊得多被挤掉；
+                # 已失效的旧条视同可淘汰，不占长期名额。
+                keep = [x for x in cur["items"] if not x.get("superseded_by") and (x["kind"] in ("profile", "pref") or x.get("pin"))]
+                soft = [x for x in cur["items"] if x.get("superseded_by") or (x["kind"] not in ("profile", "pref") and not x.get("pin"))]
                 soft.sort(key=lambda x: x.get("ts") or 0)
                 cur["items"] = (keep + soft[-40:])[:60]
             save_memory(cur)

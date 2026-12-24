@@ -69,7 +69,10 @@ export function apply(ctx) {
       description:
         "Search your own long-term memory (profile, preferences, conclusions saved in the DSH workspace). "
         + "Call this when the task needs the user's background, something agreed earlier, or notes left in the workspace. "
-        + "Do not answer from impression. Returns matching memory items with their original text.",
+        + "Do not answer from impression. Returns matching memory items with their original text, "
+        + "a date field (YYYY-MM-DD when it was recorded; empty for legacy migrated items) and ts. "
+        + "If two returned items conflict about the same fact, trust the one with the newer date/ts; "
+        + "superseded items are already excluded.",
       parameters: {
         query: { type: "string", required: true, description: "Keywords to look up, e.g. \"液冷机房\", \"Revit 课程\"." },
         scope: { type: "string", description: "all (default) / dsh (workspace only) / global (global only)." },

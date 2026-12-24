@@ -126,6 +126,7 @@ try:
         "memory_rank": lambda q, top=60: {"ok": True, "items": [{"id": it["id"], "score": 0.8} for it in mem["items"]]},
         "_mem_sim": lambda q, t: 0.5,
         "_consol": C,
+        "_mem_date": lambda it: "",   # 2026-12-22 memory_search 新增日期字段依赖；本探针不测日期
     }
     exec(compile(ast.Module(body=fn, type_ignores=[]), "<大肥鱼AI.memory_search>", "exec"), ns)
     ms = ns["memory_search"]

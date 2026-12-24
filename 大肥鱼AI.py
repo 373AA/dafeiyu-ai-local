@@ -163,7 +163,7 @@ from dfy_memory_api import (
     MEM_KINDS, _MEM_KIND_RULES, _MEM_CHITCHAT, _MEM_JUNK, _MEM_EVENT, _MEM_CODE,
     _MEM_PREF, _MEM_DEIXIS, _MEM_VAGUE, _MEM_ACTION, _MEM_ONESHOT, _MEM_EXPLICIT,
     _mem_kind_of, _default_memory, _mem_migrate, load_memory, _mem_norm_items,
-    save_memory, memory_add, memory_delete, memory_update, _mem_locked,
+    save_memory, memory_add, memory_delete, memory_update, memory_supersede, memory_unsupersede, _mem_locked,
     _mem_vec_cache, memory_rank, memory_search, _sync_pet_memory, remember_fact,
     _olivia_memory_add, _olivia_mood_extras, _mem_explicit_pin, _mem_key,
     _mem_sim, _mem_contained, _mem_clean, _mem_grounded, _mem_pick_kind,
@@ -1926,7 +1926,7 @@ window.expose(*([_safe_api(_f) for _f in (
               voice_call_ensure, voice_call_open, voice_call_status,
               gen_title, open_folder, open_external_url,  save_avatar, save_setting, load_setting,
               path_exists,
-              load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_rank, pet_mutter, read_mood,
+              load_memory, save_memory, remember_fact, reflect_memory, memory_search, memory_add, memory_delete, memory_update, memory_supersede, memory_unsupersede, memory_rank, pet_mutter, read_mood,
                  
               gen_persona, test_persona, get_time, get_time_brief, get_env, list_dir, env_sense, model_caps,
                 check_update, do_update, update_status,
@@ -2557,6 +2557,14 @@ def _boot_consolidate():
             if _consol is not None and _consol.nightly_due():
                 r = _consol.run(reason="nightly")
                 print("[巩固] 夜间巩固：%s" % (r.get("summary") or r.get("skipped") or r))
+            # 记忆隔日抽检（2026-12-22）：≥36h 跑一次，只读 memory.json，报告写 consolidate/audit-*.json
+            try:
+                import dfy_memory_audit as _memaudit
+                if _memaudit.due():
+                    ar = _memaudit.run_audit(n=5, use_llm=True)
+                    print("[抽检] 记忆隔日抽检：%s" % _memaudit.line_of(ar))
+            except Exception as _ae:
+                print("[抽检] 失败：%r" % (_ae,))
         except Exception as _e:
             print("[巩固] 夜间巩固失败：%r" % (_e,))
         time.sleep(300)

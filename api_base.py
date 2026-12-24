@@ -394,16 +394,22 @@ def local_block(c=None):
     h = local_health(c, timeout=0.8) if local_backend(c) == "llamacpp" else None
     h = h or {}
     served = str(h.get("model") or "").strip()
-    # 界面和主对话都以 8090 实际加载的档位为准：配置里可能还记着上一次选的档位，
-    # 直接发错名字虽然后端会兜底，但设置页下拉、上下文上限和测试连接都会对不上。
-    if served:
+    ids = basalt_serve_ids(c) if local_backend(c) == "llamacpp" else []
+    multi = len(ids) > 1
+    # 单档配置：界面和主对话都以 8090 实际加载的档位为准（服务端说了算）。
+    # 路由模式（一份配置多档）：served 只是"当前热着的"，保留用户选的档，交给 Basalt 自己热切。
+    if served and not multi:
         model = served
+    elif multi and model and model not in ids:
+        model = served or (ids[0] if ids else model)
     return {
         "endpoint": llamacpp_url(c),
         "model": model,
         "key": str(c.get("local_key") or "sk-basalt-local").strip(),
         "models": locals_,
         "served": served,
+        "ids": ids,
+        "multi": multi,
         "alive": bool(h),
         "loaded": bool(h.get("loaded")),
         "loading": bool(h.get("loading")),
@@ -610,6 +616,33 @@ def served_model(c=None, timeout=2.0):
     return mid
 
 
+_SERVE_IDS = {"t": 0.0, "ids": []}
+
+
+def basalt_serve_ids(c=None, timeout=1.5):
+    """8090 对外提供的全部 alias（10 秒缓存）。
+
+    单档配置只回一个；`router.json`（一份配置列多档）会回多个——这时"实际加载的
+    那一个"只是当前热着的，不能拿来覆盖用户在肥鱼里选的档。
+    """
+    now = time.time()
+    if now - _SERVE_IDS["t"] < 10 and _SERVE_IDS["ids"]:
+        return list(_SERVE_IDS["ids"])
+    ids = []
+    try:
+        req = urllib.request.Request(llamacpp_url(c).rstrip("/") + "/models")
+        with _LOCAL_OPENER.open(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        for m in (d.get("data") or []):
+            mid = str((m or {}).get("id") or "").strip()
+            if mid:
+                ids.append(mid)
+    except Exception:
+        ids = []
+    _SERVE_IDS.update(t=now, ids=ids)
+    return list(ids)
+
+
 _HEALTH = {"t": 0.0, "d": None}
 
 
@@ -685,6 +718,10 @@ def normalize_model(model=None, c=None):
             return main
         return name
     if local_backend(c) == "llamacpp" and not enabled(c) and is_basalt_model(name, c):
+        ids = basalt_serve_ids(c)
+        # 路由模式：名字在 8090 的清单里就放行，让 Basalt 按请求的 model 热切
+        if name and len(ids) > 1 and name in ids:
+            return name
         served = served_model(c)
         if served:
             return served

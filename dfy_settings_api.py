@@ -167,10 +167,13 @@ def cloud_config_get():
     # 就把 local_model 落盘成同一档，设置页/主对话/工作模式/下次冷启动都按它走。
     try:
         _served = str(c["local"].get("served") or "").strip()
+        _multi = bool(c["local"].get("multi"))
         _old_lm = str(c.get("local_model") or "").strip()
         _known = any(str(m.get("id") or "") == _served for m in (c.get("models") or [])
                      if isinstance(m, dict))
-        if _served and _served != _old_lm and _known:
+        # 路由模式（8090 一份配置多档）下 served 只是"当前热着的那一档"，
+        # 不能拿它把用户选的 local_model 覆盖掉，否则在肥鱼里永远切不动。
+        if _served and not _multi and _served != _old_lm and _known:
             api_base.save_config({"local_model": _served})
             c["local_model"] = _served
     except Exception:
